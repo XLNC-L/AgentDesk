@@ -1,51 +1,183 @@
 using System.Diagnostics;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
+using AgentDesk.Core.Contract;
 
 namespace AgentDesk.Agent;
 
 /// <summary>
 /// 跑在子会话内的 agent daemon。
 /// <para>
-/// P0 只做两件事：自报会话号、写心跳文件（主端据此判断 agent 是否活着）。
-/// P1 在这里接入：WGC 采集、SendInput 注入、UIA 树导出、与 Host 的帧流通道。
+/// 反向连接 Host 的 Agent 通道（子会话与主会话共享回环网络），
+/// 之后由 Host 转发"抓屏 / 点击 / 输入"指令。心跳文件用于故障排查。
 /// </para>
 /// </summary>
 internal static class Program
 {
-    private static int Main(string[] args)
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    private static int Main()
     {
         var sessionId = Process.GetCurrentProcess().SessionId;
         var directory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDesk", "agent");
         Directory.CreateDirectory(directory);
-
         var heartbeatPath = Path.Combine(directory, $"agent-{Environment.ProcessId}.json");
 
         Console.WriteLine($"AgentDesk.Agent pid={Environment.ProcessId} session={sessionId}");
-        Console.WriteLine($"heartbeat -> {heartbeatPath}");
 
+        var heartbeat = new Thread(() => Heartbeat(heartbeatPath, sessionId));
+        heartbeat.IsBackground = true;
+        heartbeat.Start();
+
+        var endpoint = WaitEndpoint(TimeSpan.FromSeconds(90));
+        if (endpoint is null)
+        {
+            Console.WriteLine("没有等到 Host 的 agent 通道端点文件，退出。");
+            return 2;
+        }
+
+        return RunLoop(endpoint, sessionId);
+    }
+
+    private static IpcEndpoint? WaitEndpoint(TimeSpan timeout)
+    {
+        var deadline = DateTime.Now + timeout;
+        while (DateTime.Now < deadline)
+        {
+            var endpoint = AgentEndpointStore.Load();
+            if (endpoint is not null)
+            {
+                return endpoint;
+            }
+
+            Thread.Sleep(500);
+        }
+
+        return null;
+    }
+
+    private static int RunLoop(IpcEndpoint endpoint, int sessionId)
+    {
+        var deadline = DateTime.Now + TimeSpan.FromSeconds(30);
+        while (DateTime.Now < deadline)
+        {
+            try
+            {
+                var client = new TcpClient();
+                client.Connect("127.0.0.1", endpoint.Port);
+                return Serve(client, endpoint, sessionId);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("连接 Host 失败，重试：" + ex.Message);
+                Thread.Sleep(1000);
+            }
+        }
+
+        return 3;
+    }
+
+    private static int Serve(TcpClient client, IpcEndpoint endpoint, int sessionId)
+    {
+        using (client)
+        {
+            var stream = client.GetStream();
+            var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            var reader = new StreamReader(stream, new UTF8Encoding(false));
+
+            writer.WriteLine(JsonSerializer.Serialize(new
+            {
+                token = endpoint.Token,
+                command = AgentCommands.Hello,
+                arguments = new { pid = Environment.ProcessId, session = sessionId },
+            }, Json));
+
+            Console.WriteLine("已连上 Host agent 通道");
+
+            while (true)
+            {
+                var line = reader.ReadLine();
+                if (line is null)
+                {
+                    Console.WriteLine("Host 断开");
+                    return 0;
+                }
+
+                string reply;
+                try
+                {
+                    using var document = JsonDocument.Parse(line);
+                    var command = document.RootElement.GetProperty("command").GetString() ?? string.Empty;
+                    var arguments = document.RootElement.TryGetProperty("arguments", out var args) ? args : default;
+
+                    if (command == AgentCommands.Ping)
+                    {
+                        reply = JsonSerializer.Serialize(new { ok = true, message = "pong" }, Json);
+                    }
+                    else if (command == AgentCommands.Windows)
+                    {
+                        reply = JsonSerializer.Serialize(new { ok = true, data = AgentOps.ListWindows() }, Json);
+                    }
+                    else
+                    {
+                        var (ok, message) = AgentOps.Execute(command, arguments);
+                        reply = JsonSerializer.Serialize(new { ok, message }, Json);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogFailure(ex);
+                    reply = JsonSerializer.Serialize(new
+                    {
+                        ok = false,
+                        message = ex.GetType().Name + ": " + ex.Message,
+                    }, Json);
+                }
+
+                writer.WriteLine(reply);
+            }
+        }
+    }
+
+    private static void LogFailure(Exception ex)
+    {
+        try
+        {
+            var path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AgentDesk", "agent", $"agent-{Environment.ProcessId}.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.AppendAllText(path, $"[{DateTime.Now:HH:mm:ss}] {ex}{Environment.NewLine}");
+        }
+        catch (Exception)
+        {
+            // 日志写不进去也继续服务。
+        }
+    }
+
+    private static void Heartbeat(string path, int sessionId)
+    {
         while (true)
         {
             try
             {
-                var payload = JsonSerializer.Serialize(new
+                File.WriteAllText(path, JsonSerializer.Serialize(new
                 {
                     pid = Environment.ProcessId,
                     session = sessionId,
                     at = DateTime.Now.ToString("O"),
-                    capabilities = new[] { "heartbeat" },
-                });
-                File.WriteAllText(heartbeatPath, payload);
+                    capabilities = new[] { "capture", "input", "windows", "heartbeat" },
+                }, Json));
             }
             catch (Exception ex)
             {
                 Console.WriteLine("写心跳失败：" + ex.Message);
             }
-
-            // TODO(P1): 采集帧（Windows.Graphics.Capture / DXGI Desktop Duplication）
-            // TODO(P1): 注入输入（SendInput，含 Ctrl/Alt/Win 组合键）
-            // TODO(P1): 导出 UIA 树（窗口枚举 + AutomationElement 树）
-            // TODO(P1): 与 Host 建立帧流与命令通道
 
             Thread.Sleep(2000);
         }

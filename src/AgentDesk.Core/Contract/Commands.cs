@@ -9,7 +9,7 @@ public static class Commands
     /// <summary>创建并启动子会话。</summary>
     public const string Start = "start";
 
-    /// <summary>抓一张当前画面，返回 PNG 的文件路径。</summary>
+    /// <summary>抓一张当前画面（Host 侧的 RDP 画面），返回 PNG 的文件路径。</summary>
     public const string Snapshot = "snapshot";
 
     /// <summary>屏蔽/放开本机鼠标键盘进入子会话。参数：<c>{"blocked":true}</c></summary>
@@ -20,6 +20,32 @@ public static class Commands
 
     /// <summary>让 Host 退出（会先注销会话）。</summary>
     public const string Shutdown = "shutdown";
+
+    // ---- 以下命令转发给子会话内的 Agent ----
+
+    /// <summary>Agent 通道状态。</summary>
+    public const string AgentStatus = "agentStatus";
+
+    /// <summary>让 Agent 抓一张子会话真实桌面，返回 PNG 路径。</summary>
+    public const string AgentCapture = "agentCapture";
+
+    /// <summary>移动 Agent 的指针。参数：<c>{"x":0,"y":0}</c></summary>
+    public const string AgentMove = "agentMove";
+
+    /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle"}</c></summary>
+    public const string AgentClick = "agentClick";
+
+    /// <summary>输入文本。参数：<c>{"text":"..."}</c></summary>
+    public const string AgentType = "agentType";
+
+    /// <summary>组合键。参数：<c>{"keys":"Ctrl+S"}</c></summary>
+    public const string AgentKey = "agentKey";
+
+    /// <summary>枚举子会话的顶层窗口。</summary>
+    public const string AgentWindows = "agentWindows";
+
+    /// <summary>在子会话里启动程序。参数：<c>{"path":"notepad.exe","arguments":""}</c></summary>
+    public const string AgentShell = "agentShell";
 }
 
 /// <summary>状态快照。</summary>

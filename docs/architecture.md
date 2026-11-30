@@ -67,14 +67,36 @@ Idle
 
 单实例：Host 用全局互斥体保证只有一个实例；App 发现端点文件不存在或端口连不上时提示 Host 未运行。
 
-## 5. 约束校验
+## 5. Agent 通道（P1）
+
+子会话里没有"外部控制入口"，所以它必须自己长出"手和眼"。
+
+- 方向：**Agent 反向连 Host**。Agent 由计划任务拉进子会话后，读 `%LOCALAPPDATA%\AgentDesk\agent.endpoint`（同一用户的 profile，两个会话共享文件系统）拿到端口和令牌，连回 `127.0.0.1`。这样 Host 不用跨会话找进程，也不需要防火墙放行。
+- 传输：与 IPC 同一套形态，环回 TCP + 令牌 + 行分隔 JSON；Agent 连上后先发 `hello`（pid、会话号），Host 校验令牌后登记为当前 agent。
+- Host 侧命令（前缀 `agent*`）转发给 Agent：
+
+| IPC 命令 | Agent 命令 | 说明 |
+| --- | --- | --- |
+| `agentStatus` | — | 通道是否连通、agent pid、所在会话 |
+| `agentCapture` | `capture` | Agent 在会话内 `BitBlt` 整屏写 PNG，拿到的是**真实桌面**而不是缩放后的 RDP 画面 |
+| `agentWindows` | `windows` | `EnumWindows` 枚举顶层窗口：标题 / 类名 / pid / 矩形 |
+| `agentMove` | `move` | 绝对坐标移指针（换算成虚拟桌面 0..65535） |
+| `agentClick` | `click` | 左/右/中键点击 |
+| `agentType` | `type` | `KEYEVENTF_UNICODE` 直接输入文本，绕开输入法 |
+| `agentKey` | `key` | `Ctrl+Shift+S` 这类组合键 |
+| `agentShell` | `shell` | 在子会话里 `CreateProcess` 启动程序 |
+
+- 输入天然隔离：这些 `SendInput` 调用发生在子会话的窗口站里，事件只会进子会话的输入队列，主桌面的鼠标键盘完全不受影响。这正是普通 UIA/消息路线做不到的部分。
+- 为什么 `shell` 用 `UseShellExecute=false`：`ShellExecuteEx` 在子会话里会抛 `Operation is not valid due to the current state of the object`（找不到交互式 shell 状态），`CreateProcess` 正常。
+
+## 6. 约束校验
 
 `AgentDesk.Core.SessionConstraints` 在创建会话前强制校验：
 
 - 子会话 `DesktopWidth/Height` **必须等于主屏分辨率**（否则图标缓存对刷，见 limitations 第 1 条）
 - 主屏分辨率从 `Screen.PrimaryScreen.Bounds` 取，不用注册表猜测
 
-## 6. 设计决策记录
+## 7. 设计决策记录
 
 见 [docs/adr](adr/)：
 

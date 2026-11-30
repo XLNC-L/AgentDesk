@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AgentDesk.Core.Contract;
+using AgentDesk.Host.Agent;
 using AgentDesk.Session;
 using AgentDesk.Session.Interop;
 
@@ -24,6 +25,7 @@ internal sealed class IpcServer
     };
 
     private readonly SessionController _controller;
+    private readonly AgentChannel _agent;
     private readonly Action<string> _log;
     private readonly Action _shutdown;
     private readonly string _shotDirectory;
@@ -32,9 +34,15 @@ internal sealed class IpcServer
     private string _token = string.Empty;
     private Task? _loop;
 
-    public IpcServer(SessionController controller, Action<string> log, Action shutdown, string shotDirectory)
+    public IpcServer(
+        SessionController controller,
+        AgentChannel agent,
+        Action<string> log,
+        Action shutdown,
+        string shotDirectory)
     {
         _controller = controller;
+        _agent = agent;
         _log = log;
         _shutdown = shutdown;
         _shotDirectory = shotDirectory;
@@ -125,7 +133,11 @@ internal sealed class IpcServer
                 }
                 catch (Exception ex)
                 {
-                    response = JsonSerializer.Serialize(new ResponseDto(false, ex.Message), JsonOptions);
+                    // 这里必须留堆栈：吞掉异常会让"命令失败"看起来像是 Agent 侧返回的。
+                    _log("IPC 处理失败：" + ex);
+                    response = JsonSerializer.Serialize(
+                        new ResponseDto(false, ex.GetType().Name + ": " + ex.Message),
+                        JsonOptions);
                 }
 
                 var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
@@ -189,8 +201,74 @@ internal sealed class IpcServer
             case Commands.Start:
                 return JsonSerializer.Serialize(new ResponseDto(false, "P0 阶段会话在 Host 启动时自动创建"), JsonOptions);
 
+            case Commands.AgentStatus:
+                return JsonSerializer.Serialize(_agent.Status(), JsonOptions);
+
+            case Commands.AgentCapture:
+                var shotPath = Path.Combine(_shotDirectory, $"agent-{DateTime.Now:HHmmssfff}.png");
+                return Forward(AgentCommands.Capture, new { path = shotPath });
+
+            case Commands.AgentMove:
+                return Forward(AgentCommands.Move, new
+                {
+                    x = Int(arguments, "x"),
+                    y = Int(arguments, "y"),
+                });
+
+            case Commands.AgentClick:
+                return Forward(AgentCommands.Click, new
+                {
+                    x = Int(arguments, "x"),
+                    y = Int(arguments, "y"),
+                    button = arguments.TryGetProperty("button", out var button) ? button.GetString() : "left",
+                });
+
+            case Commands.AgentType:
+                return Forward(AgentCommands.Type, new
+                {
+                    text = arguments.TryGetProperty("text", out var text) ? text.GetString() : string.Empty,
+                });
+
+            case Commands.AgentKey:
+                return Forward(AgentCommands.Key, new
+                {
+                    keys = arguments.TryGetProperty("keys", out var keys) ? keys.GetString() : string.Empty,
+                });
+
+            case Commands.AgentWindows:
+                return Forward(AgentCommands.Windows, null);
+
+            case Commands.AgentShell:
+                return Forward(AgentCommands.Shell, new
+                {
+                    path = arguments.TryGetProperty("path", out var image) ? image.GetString() : string.Empty,
+                    arguments = arguments.TryGetProperty("arguments", out var extra) ? extra.GetString() : string.Empty,
+                });
+
             default:
                 return JsonSerializer.Serialize(new ResponseDto(false, "未知命令：" + command), JsonOptions);
         }
+    }
+
+    private string Forward(string agentCommand, object? arguments)
+    {
+        try
+        {
+            return _agent.Send(agentCommand, arguments);
+        }
+        catch (Exception ex)
+        {
+            _log($"转发 {agentCommand} 失败：{ex}");
+            return JsonSerializer.Serialize(
+                new ResponseDto(false, ex.GetType().Name + ": " + ex.Message),
+                JsonOptions);
+        }
+    }
+
+    private static int Int(JsonElement arguments, string name)
+    {
+        return arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty(name, out var value)
+            ? (int)Math.Round(value.GetDouble())
+            : 0;
     }
 }

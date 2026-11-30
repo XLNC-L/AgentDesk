@@ -1,0 +1,101 @@
+using System.Text.Json;
+
+namespace AgentDesk.Core.Contract;
+
+/// <summary>Host 与子会话内 Agent 之间的命令名。传输与 Host IPC 相同：环回 TCP + 令牌 + 行分隔 JSON。</summary>
+public static class AgentCommands
+{
+    /// <summary>Agent 连上后的第一条消息，带 pid / 会话号。</summary>
+    public const string Hello = "hello";
+
+    /// <summary>保活探测。</summary>
+    public const string Ping = "ping";
+
+    /// <summary>抓一张整屏画面。参数：<c>{"path":"..."}</c>，返回实际写入的路径。</summary>
+    public const string Capture = "capture";
+
+    /// <summary>移动鼠标到绝对坐标。参数：<c>{"x":0,"y":0}</c></summary>
+    public const string Move = "move";
+
+    /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle"}</c></summary>
+    public const string Click = "click";
+
+    /// <summary>输入文本（走 KEYEVENTF_UNICODE，不受输入法影响）。参数：<c>{"text":"..."}</c></summary>
+    public const string Type = "type";
+
+    /// <summary>按组合键。参数：<c>{"keys":"Ctrl+Shift+S"}</c></summary>
+    public const string Key = "key";
+
+    /// <summary>枚举顶层窗口。返回 title / class / pid / rect。</summary>
+    public const string Windows = "windows";
+
+    /// <summary>在子会话里启动一个程序。参数：<c>{"path":"notepad.exe","arguments":""}</c></summary>
+    public const string Shell = "shell";
+}
+
+/// <summary>Agent 通道端点（端口 + 令牌），写入 <c>%LOCALAPPDATA%\AgentDesk\agent.endpoint</c>。</summary>
+public static class AgentEndpointStore
+{
+    public static string FilePath => EndpointStore.FilePathFor("agent.endpoint");
+
+    public static void Save(IpcEndpoint endpoint) => EndpointStore.Save(FilePath, endpoint);
+
+    public static IpcEndpoint? Load() => EndpointStore.Load(FilePath);
+
+    public static void Delete() => EndpointStore.Delete(FilePath);
+}
+
+/// <summary>Agent 通道状态。</summary>
+public sealed record AgentStatusDto(
+    bool Connected,
+    int Pid,
+    int Session,
+    string? Error)
+{
+    public static AgentStatusDto Offline(string? error = null) => new(false, 0, 0, error);
+}
+
+internal static class EndpointStore
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
+
+    public static string FilePathFor(string fileName) => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AgentDesk",
+        fileName);
+
+    public static void Save(string filePath, IpcEndpoint endpoint)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
+        File.WriteAllText(filePath, JsonSerializer.Serialize(endpoint, Json));
+    }
+
+    public static IpcEndpoint? Load(string filePath)
+    {
+        try
+        {
+            return File.Exists(filePath)
+                ? JsonSerializer.Deserialize<IpcEndpoint>(File.ReadAllText(filePath), Json)
+                : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    public static void Delete(string filePath)
+    {
+        try
+        {
+            File.Delete(filePath);
+        }
+        catch (Exception)
+        {
+            // 删除失败无副作用。
+        }
+    }
+}

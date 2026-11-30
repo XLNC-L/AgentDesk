@@ -1,5 +1,6 @@
 using AgentDesk.Core;
 using AgentDesk.Core.Contract;
+using AgentDesk.Host.Agent;
 using AgentDesk.Host.Ipc;
 using AgentDesk.Session;
 using AgentDesk.Session.Interop;
@@ -40,8 +41,13 @@ internal static class Program
         var controller = new SessionController(window, BuildOptions(), Logger.Write);
         controller.StateChanged += state => Logger.Write("状态 -> " + state);
 
+        // Agent 通道必须在拉起 Agent 之前就准备好（Agent 连的是端点文件里的端口）。
+        var agentChannel = new AgentChannel(Logger.Write);
+        agentChannel.Start();
+
         var server = new IpcServer(
             controller,
+            agentChannel,
             Logger.Write,
             () => Application.Exit(),
             Path.Combine(local, "shots"));
@@ -62,6 +68,7 @@ internal static class Program
         window.FormClosing += (_, _) =>
         {
             server.Stop();
+            agentChannel.Stop();
             try
             {
                 controller.Logoff();

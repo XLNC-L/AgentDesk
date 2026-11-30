@@ -36,6 +36,36 @@ internal sealed class IpcServer
     private Task? _loop;
     private volatile bool _watchMode;
 
+    /// <summary>纯粹的查询类命令：不算"agent 干了什么"，不参与最近动态。</summary>
+    private static readonly HashSet<string> QueryCommands = new(StringComparer.Ordinal)
+    {
+        Commands.Status,
+        Commands.AgentStatus,
+        Commands.Environment,
+        Commands.WatchMode,
+        Commands.SetInputBlock,
+    };
+
+    /// <summary>会产生可见结果的动作：状态层优先显示这一条，而不是"又在移动鼠标"。</summary>
+    private static readonly HashSet<string> ActionCommands = new(StringComparer.Ordinal)
+    {
+        Commands.Start,
+        Commands.Snapshot,
+        Commands.Logoff,
+        Commands.EnvironmentFix,
+        Commands.AgentCapture,
+        Commands.AgentClick,
+        Commands.AgentType,
+        Commands.AgentKey,
+        Commands.AgentShell,
+    };
+
+    private readonly object _activityGate = new();
+    private string? _lastCommand;
+    private long _lastCommandAt;
+    private string? _lastAction;
+    private long _lastActionAt;
+
     public IpcServer(
         SessionController controller,
         AgentChannel agent,
@@ -194,6 +224,30 @@ internal sealed class IpcServer
         }
     }
 
+    /// <summary>
+    /// 记一条"最近动态"给画中画状态层用。只进内存、不落盘，所以 <c>agentMove</c> /
+    /// <c>agentWheel</c> 也能算进来（日志里看不到它们，但状态层能显示"正在移动鼠标"）。
+    /// </summary>
+    private void RecordActivity(string command)
+    {
+        if (QueryCommands.Contains(command))
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        lock (_activityGate)
+        {
+            _lastCommand = command;
+            _lastCommandAt = now;
+            if (ActionCommands.Contains(command))
+            {
+                _lastAction = command;
+                _lastActionAt = now;
+            }
+        }
+    }
+
     private bool IsTokenValid(string? candidate)
     {
         if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(_token))
@@ -214,6 +268,8 @@ internal sealed class IpcServer
             _log("IPC 命令：" + command);
         }
 
+        RecordActivity(command);
+
         // 观看模式下 Host 自己兜底拦截，客户端就算绕过界面也发不进去。
         if (_watchMode && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentType or Commands.AgentKey)
         {
@@ -229,13 +285,29 @@ internal sealed class IpcServer
         switch (command)
         {
             case Commands.Status:
+                string? lastCommand;
+                long lastCommandAt;
+                string? lastAction;
+                long lastActionAt;
+                lock (_activityGate)
+                {
+                    lastCommand = _lastCommand;
+                    lastCommandAt = _lastCommandAt;
+                    lastAction = _lastAction;
+                    lastActionAt = _lastActionAt;
+                }
+
                 var status = new StatusDto(
                     _controller.State.ToString(),
                     (int)_controller.ChildSessionId,
                     ChildSessionApi.IsEnabled(out var enabled) && enabled,
                     _controller.InputBlocked,
                     _watchMode,
-                    _controller.LastError);
+                    _controller.LastError,
+                    lastCommand,
+                    lastCommandAt,
+                    lastAction,
+                    lastActionAt);
                 return JsonSerializer.Serialize(status, JsonOptions);
 
             case Commands.WatchMode:

@@ -157,6 +157,8 @@ internal sealed class SurfaceSession : ApplicationContext
     private int _rdpResizes;         // 画面控件被改过几次尺寸（用来证明拖拽期间不再反复重拉伸）
     private readonly AgentBadge _badge = new();
     private readonly System.Windows.Forms.Timer _status = new() { Interval = 500 };
+    private readonly IpcClient _statusClient = new();
+    private volatile bool _statusBusy;   // 上一次 status 还没回来，别叠着发
     private bool _badgeOn = true;    // 画中画里显不显示 agent 状态层
     private int _badgeCorner;        // 0 左上、1 左下
     private string _badgeText = "";
@@ -337,76 +339,89 @@ internal sealed class SurfaceSession : ApplicationContext
     }
 
     /// <summary>
-    /// 读 Host 日志的最后一条输入命令，判断 agent 此刻在不在干活。
-    /// 这是过渡数据源：等 Host 的 Core 契约能改的时候（要重启提权进程）换成结构化字段，
-    /// 现在只读文件尾巴，成本可以忽略，也不用动正在跑的后台服务。
+    /// 每 500 ms 问一次 Host 的 <c>status</c>，把它记的"最近动态"画到角标上。
+    /// <para>
+    /// 走 IPC 而不是读 <c>host.log</c>：日志里高频的 <c>agentMove</c> / <c>agentWheel</c>
+    /// 根本不落盘，读日志永远只能看到"上一次点击"，显示不出"正在移动鼠标"。
+    /// </para>
+    /// <para>
+    /// 这里只在画中画 + 状态层开着时才跑，平时一个请求都不发。查询丢到后台线程，
+    /// Host 卡住也不会把 RDP 的绘制线程一起拖住（<see cref="_statusBusy"/> 防止叠着发）。
+    /// </para>
     /// </summary>
     private void RefreshBadge()
     {
-        if (!_pip || !_badgeOn)
+        if (!_pip || !_badgeOn || _statusBusy || !_badge.IsHandleCreated)
         {
             return;
         }
 
-        var logPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "AgentDesk", "logs", "host.log");
-
-        string command = "";
-        var age = TimeSpan.MaxValue;
-
-        try
+        _statusBusy = true;
+        Task.Run(() =>
         {
-            if (File.Exists(logPath))
+            string? command = null;
+            var commandAt = 0L;
+            string? action = null;
+            var actionAt = 0L;
+
+            try
             {
-                using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                var length = (int)Math.Min(stream.Length, 8192);
-                stream.Seek(-length, SeekOrigin.End);
-                var buffer = new byte[length];
-                var read = stream.Read(buffer, 0, length);
-                var lines = Encoding.UTF8.GetString(buffer, 0, read).Split('\n');
-
-                for (var index = lines.Length - 1; index >= 0; index--)
-                {
-                    var line = lines[index].Trim();
-                    const string markerText = "IPC 命令：";
-                    var marker = line.IndexOf(markerText, StringComparison.Ordinal);
-                    if (marker < 0)
-                    {
-                        continue;
-                    }
-
-                    var name = line[(marker + markerText.Length)..].Trim();
-                    if (name is "status" or "agentStatus" or "snapshot" or "environment" or "watchMode")
-                    {
-                        continue;
-                    }
-
-                    if (TimeSpan.TryParse(line[..Math.Min(12, marker)].Trim(), out var at))
-                    {
-                        age = DateTime.Now.TimeOfDay - at;
-                        if (age < TimeSpan.Zero)
-                        {
-                            age += TimeSpan.FromDays(1);
-                        }
-                    }
-
-                    command = name;
-                    break;
-                }
+                var status = _statusClient.Send<StatusDto>(Commands.Status);
+                command = status.LastCommand;
+                commandAt = status.LastCommandAtUnixMs;
+                action = status.LastAction;
+                actionAt = status.LastActionAtUnixMs;
             }
-        }
-        catch
-        {
-            // 读不到日志就当作"没有动态"，不影响画面。
-        }
+            catch
+            {
+                // Host 没跑 / 正在重启：当作没有动态，下一轮再问。
+            }
 
-        var busy = command.Length > 0 && age < TimeSpan.FromSeconds(20);
-        var text = busy
-            ? $"分身 · 工作中 · {command} · {Ago(age)}"
-            : command.Length > 0
-                ? $"分身 · 待命 · 上次 {command} · {Ago(age)}"
-                : "分身 · 空闲";
+            try
+            {
+                _frame.BeginInvoke(new Action(() =>
+                {
+                    _statusBusy = false;
+                    ApplyActivity(command, commandAt, action, actionAt);
+                }));
+            }
+            catch
+            {
+                // 窗口已经关了，忽略。
+            }
+        });
+    }
+
+    /// <summary>把最近动态翻成一句话。刻意不放坐标，一行就够。</summary>
+    private void ApplyActivity(string? command, long commandAt, string? action, long actionAt)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var actionAge = AgeOf(actionAt, now);
+        var anyAge = AgeOf(commandAt, now);
+
+        string text;
+        bool busy;
+
+        if (!string.IsNullOrEmpty(action) && actionAge < TimeSpan.FromSeconds(20))
+        {
+            busy = true;
+            text = $"分身 · 正在{Verb(action)} · {Ago(actionAge)}";
+        }
+        else if (!string.IsNullOrEmpty(command) && anyAge < TimeSpan.FromSeconds(20))
+        {
+            busy = true;
+            text = $"分身 · 工作中 · {Ago(anyAge)}";
+        }
+        else if (!string.IsNullOrEmpty(action))
+        {
+            busy = false;
+            text = $"分身 · 待命 · 上次{Verb(action)} · {Ago(actionAge)}";
+        }
+        else
+        {
+            busy = false;
+            text = "分身 · 空闲";
+        }
 
         if (text != _badgeText || busy != _badgeBusy)
         {
@@ -417,9 +432,30 @@ internal sealed class SurfaceSession : ApplicationContext
         }
     }
 
+    private static TimeSpan AgeOf(long unixMs, long nowMs)
+        => unixMs <= 0 ? TimeSpan.MaxValue : TimeSpan.FromMilliseconds(Math.Max(0, nowMs - unixMs));
+
+    /// <summary>命令名翻成人话。上下文里"分身"已经说清楚了在哪儿，这里只说做了什么。</summary>
+    private static string Verb(string command) => command switch
+    {
+        Commands.AgentClick => "点击",
+        Commands.AgentType => "输入文字",
+        Commands.AgentKey => "按键",
+        Commands.AgentMove => "移动鼠标",
+        Commands.AgentWheel => "滚动",
+        Commands.AgentCapture => "截屏",
+        Commands.Snapshot => "截屏",
+        Commands.AgentShell => "启动程序",
+        Commands.Start => "启动分身",
+        Commands.Logoff => "注销分身",
+        Commands.EnvironmentFix => "修复环境",
+        _ => command,
+    };
+
     private static string Ago(TimeSpan age)
     {
         if (age == TimeSpan.MaxValue) return "";
+        if (age.TotalSeconds < 2) return "刚刚";
         if (age.TotalSeconds < 60) return $"{(int)age.TotalSeconds} 秒前";
         if (age.TotalMinutes < 60) return $"{(int)age.TotalMinutes} 分钟前";
         return $"{(int)age.TotalHours} 小时前";

@@ -14,6 +14,14 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        // 没提权就不让进：宁可在门口说清楚，也不要进来后满屏"访问被拒绝"。
+        if (!Elevation.IsElevated())
+        {
+            Elevation.ShowAdminRequired();
+            Exit();
+            return;
+        }
+
         try
         {
             _window = new MainWindow();

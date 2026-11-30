@@ -64,13 +64,23 @@ public static class Commands
 }
 
 /// <summary>状态快照。</summary>
+/// <para>
+/// 后四个字段是给画中画状态层用的"最近动态"：<see cref="LastCommand"/> 是最近一条有意义的命令
+/// （含 <c>agentMove</c> / <c>agentWheel</c> 这类高频动作，它们不落日志但会更新这里），
+/// <see cref="LastAction"/> 是最近一条"看得见结果"的动作（点击、输入、截屏、启动程序…）。
+/// 时间戳统一是 Unix 毫秒，Surface 自己算"几秒前"，不用跟着刷新频率抖。
+/// </para>
 public sealed record StatusDto(
     string State,
     int ChildSessionId,
     bool ChildSessionsEnabled,
     bool InputBlocked,
     bool WatchMode,
-    string? LastError);
+    string? LastError,
+    string? LastCommand = null,
+    long LastCommandAtUnixMs = 0,
+    string? LastAction = null,
+    long LastActionAtUnixMs = 0);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

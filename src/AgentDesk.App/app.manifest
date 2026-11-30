@@ -4,8 +4,9 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- UI 永不提权：所有需要管理员的动作都经由 AgentDesk.Host。 -->
-        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+        <!-- 控制台本身就要管理员：子会话、贴桌面的原生画面在普通权限下都会被拒。
+             双击即由系统弹提权确认，拒绝则不启动；Host 由它直接起，不再二次弹 UAC。 -->
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

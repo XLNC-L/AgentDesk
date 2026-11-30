@@ -256,8 +256,9 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 用 UAC 拉起 Host。控制台自己是 asInvoker，只有 Host 需要管理员，
-    /// 所以这里用 ShellExecute 的 runas 动作，弹一次系统授权框。
+    /// 拉起 Host。控制台自己已经是管理员了（app.manifest 要求），所以这里直接起，
+    /// 不再走 ShellExecute 的 runas——否则每个会话都会再弹一次 UAC。
+    /// 只有真的没提权时（被别的启动器硬拉起来的兜底路径）才用 runas 补一次。
     /// </summary>
     private void LaunchHost()
     {
@@ -268,16 +269,20 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        var elevated = Elevation.IsElevated();
+
         try
         {
             Process.Start(new ProcessStartInfo
             {
                 FileName = host,
                 WorkingDirectory = Path.GetDirectoryName(host),
-                UseShellExecute = true,
-                Verb = "runas",
+                UseShellExecute = !elevated,
+                Verb = elevated ? null : "runas",
             });
-            ActionText.Text = "已请求启动后台服务：在 UAC 弹窗里点「是」，约 10 秒后会话就绪。";
+            ActionText.Text = elevated
+                ? "后台服务已启动（继承管理员权限，不弹 UAC），约 10 秒后会话就绪。"
+                : "已请求启动后台服务：在 UAC 弹窗里点「是」，约 10 秒后会话就绪。";
         }
         catch (System.ComponentModel.Win32Exception)
         {

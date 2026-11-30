@@ -29,7 +29,7 @@ AgentDesk.Agent    子会话内   采集 / 注入 / UIA / 心跳（无界面）
 
 规则：
 
-1. **只有 Host 是管理员。** App 绝不提权，避免每次启动弹 UAC；Host 可以注册成开机自启的计划任务。
+1. **App 与 Host 都是管理员，但只在门口提权一次。** `AgentDesk.App` 的清单是 `requireAdministrator`，双击由系统弹确认，拒绝就不启动；Host 由它直接拉起、继承管理员令牌，所以不会中途再弹 UAC。
 2. **会话创建必须经由 RDP 控件。** 子会话不能凭空创建，只能由"现有会话里的 RDP 控件 + `ConnectToChildSession`"产生，所以 Host 内部要有一个隐藏的控件窗口。
 3. **输入屏蔽必须在提权端执行。** `EnableWindow(false)` 作用于子会话的 `Input Capture Window`；普通权限进程会被 UIPI 拒绝（`ERROR_ACCESS_DENIED`）。
 4. **画面不走 RDP 像素。** RDP 画面是编码后的、有伪影和延迟，只适合给人看；agent 的视觉输入由会话内 daemon 用 WGC/DXGI 抓原始帧。

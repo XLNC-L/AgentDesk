@@ -5,33 +5,105 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="AgentDesk">
 
-    <Grid Padding="24" RowSpacing="12">
+    <Grid x:Name="RootGrid" RequestedTheme="Dark" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="48" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Spacing="4">
-            <TextBlock Text="AgentDesk" FontSize="26" FontWeight="SemiBold" />
-            <TextBlock Text="后台子会话控制台 · P2 实时预览" Opacity="0.7" FontSize="12" />
-        </StackPanel>
+        <!-- 标题栏：AppTitleBar 只负责拖动，前景层放可交互控件 -->
+        <Grid Grid.Row="0">
+            <Grid x:Name="AppTitleBar" />
+            <Grid Padding="12,0,150,0" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
-            <Button Content="刷新状态" Click="OnRefreshClick" />
-            <Button x:Name="PreviewButton" Content="开始预览" Click="OnTogglePreviewClick" />
-            <Button Content="抓一帧" Click="OnSingleFrameClick" />
-            <Button Content="注销会话" Click="OnLogoffClick" />
-        </StackPanel>
+                <Border Width="24" Height="24" CornerRadius="12"
+                        Background="{ThemeResource AccentFillColorDefaultBrush}">
+                    <FontIcon Glyph="&#xE7F4;" FontSize="12" />
+                </Border>
 
-        <Border Grid.Row="2" CornerRadius="8" Padding="2"
-                Background="Black"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-            <Image x:Name="PreviewImage" Stretch="Uniform" />
-        </Border>
+                <TextBlock Grid.Column="1" Text="AgentDesk 桌面分身"
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           VerticalAlignment="Center" />
 
-        <TextBlock Grid.Row="3" x:Name="StatusText" Text="未连接 Host。"
-                   TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="12" />
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <Button x:Name="PreviewButton" Content="暂停预览" Click="OnTogglePreviewClick" />
+                    <Button Content="抓一帧" Click="OnSingleFrameClick" />
+                    <Button Content="注销会话" Click="OnLogoffClick" />
+                </StackPanel>
+            </Grid>
+        </Grid>
+
+        <!-- 画面区 -->
+        <Grid Grid.Row="1" Padding="16,0,16,8">
+            <Border CornerRadius="8" Background="#0B0B0B"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <Grid>
+                    <Image x:Name="PreviewImage" Stretch="Uniform" />
+
+                    <Grid x:Name="OverlayHost" Background="#B3000000">
+                        <Border MaxWidth="560" CornerRadius="8" Padding="28,26"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <StackPanel Spacing="14">
+                                <Border Width="64" Height="64" CornerRadius="32" HorizontalAlignment="Center"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                    <FontIcon x:Name="CardIcon" Glyph="&#xE7F4;" FontSize="26"
+                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Border>
+
+                                <TextBlock x:Name="CardTitle" Text="子会话等待启动"
+                                           Style="{StaticResource SubtitleTextBlockStyle}"
+                                           HorizontalAlignment="Center" TextAlignment="Center" />
+
+                                <TextBlock x:Name="CardSubtitle"
+                                           Text="会话在后台运行，画面会在这里显示。"
+                                           Style="{StaticResource BodyTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" TextAlignment="Center" />
+
+                                <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                        CornerRadius="4" Padding="16,12">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock x:Name="CardInfoTitle" Text="RDP 未连接"
+                                                   Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="CardInfoLine" Text="—"
+                                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+                                    <Button x:Name="CardPrimaryButton" Content="开始预览"
+                                            Style="{StaticResource AccentButtonStyle}"
+                                            Click="OnTogglePreviewClick" />
+                                    <HyperlinkButton Content="刷新状态" Click="OnRefreshClick" />
+                                </StackPanel>
+
+                                <TextBlock Text="连接成功后，此处会自动切换为子会话画面；输入事件只进入子会话，不抢主桌面鼠标键盘。"
+                                           Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                           TextWrapping="Wrap" TextAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <TextBlock Grid.Row="2" x:Name="StatusText" Text="未连接 Host。"
+                   Margin="16,0,16,10"
+                   Style="{StaticResource CaptionTextBlockStyle}"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   TextWrapping="Wrap" IsTextSelectionEnabled="True" />
     </Grid>
 </Window>

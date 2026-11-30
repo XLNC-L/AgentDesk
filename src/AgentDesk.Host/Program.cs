@@ -65,8 +65,25 @@ internal static class Program
             }
         };
 
+        // 健康检查：子会话可能被系统注销（锁屏、RDP 连接断掉等），Host 必须知道，不能一直报 Running。
+        var guard = new System.Windows.Forms.Timer { Interval = 3000 };
+        guard.Tick += (_, _) =>
+        {
+            if (controller.State is not (SessionState.Running or SessionState.Ready or SessionState.Launching))
+            {
+                return;
+            }
+
+            if (!ChildSessionApi.TryGetId(out _))
+            {
+                controller.MarkLost("子会话已不存在（可能被注销或 RDP 连接已断开）");
+            }
+        };
+        guard.Start();
+
         window.FormClosing += (_, _) =>
         {
+            guard.Stop();
             server.Stop();
             agentChannel.Stop();
             try

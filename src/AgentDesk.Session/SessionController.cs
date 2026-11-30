@@ -148,6 +148,24 @@ public sealed class SessionController
         return path;
     }
 
+    /// <summary>
+    /// 会话在 Host 不知情的情况下消失（被系统注销、RDP 连接断掉等）。
+    /// 由外部健康检查调用，把状态机拉回 Failed，避免继续对外宣称 Running。
+    /// </summary>
+    public void MarkLost(string reason)
+    {
+        if (State is SessionState.Failed or SessionState.LoggedOff)
+        {
+            return;
+        }
+
+        _log($"子会话 {ChildSessionId} 已消失：{reason}");
+        LastError = reason;
+        ChildSessionId = 0;
+        InputBlocked = false;
+        Transition(SessionState.Failed);
+    }
+
     /// <summary>注销会话并清理临时任务。</summary>
     public void Logoff()
     {

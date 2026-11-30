@@ -94,7 +94,17 @@ internal sealed class AgentChannel
 
             _agent.ReceiveTimeout = timeoutMs;
             var request = JsonSerializer.Serialize(new { command, arguments }, Json);
-            _writer.WriteLine(request);
+
+            try
+            {
+                _writer.WriteLine(request);
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            {
+                // 写失败说明链路已断（多半是子会话被注销），别再对外宣称"已连入"。
+                DisposeAgent();
+                throw new InvalidOperationException("Agent 连接已断开（子会话可能已注销）", ex);
+            }
 
             var line = _reader.ReadLine();
             if (line is null)

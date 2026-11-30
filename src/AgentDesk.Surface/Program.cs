@@ -114,6 +114,17 @@ internal sealed class SurfaceSession : ApplicationContext
     private const int WmAppBounds = 0x8000 + 1;
     private const int WmAppVisible = 0x8000 + 2;
     private const int WmAppPip = 0x8000 + 3;
+    private const int WmAppRestore = 0x8000 + 4;
+
+    // 画中画的可塑范围：始终 16:9，宽 480–1280（高 270–720）。再小看不清里面，再大就盖满屏幕。
+    private const int PipMinWidth = 480;
+    private const int PipMaxWidth = 1280;
+
+    /// <summary>拖动边缘的判定宽度：贴着画面外沿 8 像素以内算改大小，往里算搬窗口。</summary>
+    private const int PipEdgeBand = 8;
+
+    /// <summary>按下之后指针要挪过这么远才算拖动，否则当普通点击。</summary>
+    private const int PipDragThreshold = 5;
 
     private readonly IntPtr _parent;
     private readonly int _desktopWidth;
@@ -129,6 +140,17 @@ internal sealed class SurfaceSession : ApplicationContext
     private bool _connectStarted;
     private bool _connectFailuresReported;
     private bool _pip;
+
+    private enum DragKind { None, Pending, Move, Resize }
+
+    private readonly Panel _bar = new();
+    private readonly Button _restore = new();
+    private readonly System.Windows.Forms.Timer _hover = new() { Interval = 220 };
+    private DragKind _drag;
+    private int _dragEdges;          // 位标记：1 左、2 右、4 上、8 下
+    private bool _suppressBar;       // 正在拖：浮层先别冒出来
+    private Point _dragStart;
+    private Rectangle _dragBounds;
 
     public SurfaceSession(IntPtr parent, Rectangle bounds, int desktopWidth, int desktopHeight)
     {
@@ -146,6 +168,7 @@ internal sealed class SurfaceSession : ApplicationContext
         _rdp.Dock = DockStyle.Fill;
         _rdp.BackColor = Color.Black;
         _frame.Controls.Add(_rdp);
+        BuildPipBar();
 
         // 顶层但没有边框：只是"贴在控制台画面区上的一块玻璃"。
         // 不加 WS_EX_TRANSPARENT：跨进程的鼠标穿透系统不给，所以自己接事件再转发。
@@ -178,17 +201,36 @@ internal sealed class SurfaceSession : ApplicationContext
             }
             else if (message.Msg == WmAppPip)
             {
-                // 画中画＝只播放画面：置顶、且不再把任何鼠标事件注入子会话。
+                // 画中画＝独立的一扇小窗：控制台会把自己藏起来，所以这里必须切断 owner 关系，
+                // 否则 owner 一隐藏，这扇窗跟着一起消失。
                 _pip = message.WParam.ToInt64() != 0;
-                SetWindowPos(
-                    _frame.Handle,
-                    _pip ? HwndTopmost : HwndNotTopmost,
-                    0, 0, 0, 0,
-                    SwpNoMove | SwpNoSize | SwpNoActivate);
-                Program.Log(_pip ? "画中画：置顶，输入已停止转发" : "画中画关闭：恢复窗口内显示与输入");
+                _suppressBar = false;
+                if (_pip)
+                {
+                    SetWindowLongPtr(_frame.Handle, GwlpHWndParent, 0);
+                    SetWindowPos(_frame.Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+                    PlaceBar();
+                    _bar.Visible = true;
+                    _bar.BringToFront();
+                    Program.Log("画中画：独立置顶小窗，输入已停止转发（可拖窗口、拖边缩放）");
+                }
+                else
+                {
+                    _bar.Visible = false;
+                    _drag = DragKind.None;
+                    _dragEdges = 0;
+                    ReleaseCapture();
+                    SetWindowPos(_frame.Handle, HwndNotTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+                    SetWindowLongPtr(_frame.Handle, GwlpHWndParent, parent.ToInt64());
+                    Program.Log("画中画关闭：回到控制台，恢复输入转发");
+                }
             }
         };
         Program.Log($"控件窗口 0x{_rdp.Handle.ToInt64():X}，画面窗口 0x{_frame.Handle.ToInt64():X}，owner=0x{parent.ToInt64():X}");
+
+        // 鼠标一落到画面上就把「恢复原样」浮层亮出来，移出去再收起来。
+        _hover.Tick += (_, _) => TrackHover();
+        _hover.Start();
 
         _connectTimer.Tick += (_, _) =>
         {
@@ -205,8 +247,79 @@ internal sealed class SurfaceSession : ApplicationContext
     {
         _watch.Stop();
         _connectTimer.Stop();
+        _hover.Stop();
         _input.Dispose();
         base.ExitThreadCore();
+    }
+
+    /// <summary>画中画右上角的浮层：只有一个「恢复原样」，浮在画面之上，随窗口缩放贴回右上角。</summary>
+    private void BuildPipBar()
+    {
+        _restore.Text = "恢复原样";
+        _restore.Dock = DockStyle.Fill;
+        _restore.FlatStyle = FlatStyle.Flat;
+        _restore.FlatAppearance.BorderSize = 0;
+        _restore.BackColor = Color.FromArgb(52, 52, 56);
+        _restore.ForeColor = Color.White;
+        _restore.Font = new Font("Microsoft YaHei UI", 9F);
+        _restore.Cursor = Cursors.Hand;
+        _restore.Click += (_, _) =>
+        {
+            Program.Log("画中画：用户点了「恢复原样」");
+            _bar.Visible = false;
+            PostMessage(_parent, WmAppRestore, IntPtr.Zero, IntPtr.Zero);
+        };
+
+        _bar.Size = new Size(112, 34);
+        _bar.BackColor = Color.FromArgb(44, 44, 48);
+        _bar.Visible = false;
+        _bar.Controls.Add(_restore);
+
+        _frame.Controls.Add(_bar);
+    }
+
+    private void PlaceBar()
+    {
+        var client = _frame.ClientSize;
+        _bar.Size = new Size(112, 34);
+        _bar.Location = new Point(Math.Max(8, client.Width - _bar.Width - 12), 12);
+        _bar.BringToFront();
+
+        var region = CreateRoundRectRgn(0, 0, _bar.Width + 1, _bar.Height + 1, 10, 10);
+        if (region == IntPtr.Zero)
+        {
+            return;
+        }
+
+        var previous = _bar.Region;
+        _bar.Region = Region.FromHrgn(region);
+        DeleteObject(region);   // Region.FromHrgn 会自己复制一份，原本的 hrgn 要还回去。
+        previous?.Dispose();
+    }
+
+    private void TrackHover()
+    {
+        if (!_pip || _suppressBar)
+        {
+            return;
+        }
+
+        var over = _frame.Bounds.Contains(Cursor.Position);
+        if (over == _bar.Visible)
+        {
+            return;
+        }
+
+        if (over)
+        {
+            PlaceBar();
+            _bar.BringToFront();
+            _bar.Visible = true;
+        }
+        else
+        {
+            _bar.Visible = false;
+        }
     }
 
     private void Connect()
@@ -436,9 +549,10 @@ internal sealed class SurfaceSession : ApplicationContext
     /// <summary>把画面窗口里的鼠标事件换算成子会话坐标，再交给后台线程注入。</summary>
     private void HandleMouse(IntPtr window, int message, IntPtr wParam, IntPtr lParam)
     {
-        // 画中画是"只播放画面"：这一层就把输入掐掉，一个事件都不往后走。
+        // 画中画里，鼠标只用来搬这扇窗、拖边改大小，一个事件都不往子会话送。
         if (_pip)
         {
+            HandlePipMouse(window, message, wParam);
             return;
         }
 
@@ -487,6 +601,154 @@ internal sealed class SurfaceSession : ApplicationContext
         }
     }
 
+    /// <summary>
+    /// 画中画里的鼠标只有两种用途：拖画面搬窗口、贴着边拖改大小。左键之外一律不理。
+    /// 按下只记位置，等指针真的挪开几个像素才认成拖动——不然一次普通点击也会把窗口带跑。
+    /// 捕获设在按下时那个子窗口上，这样拖到窗口外面针脚也不会丢。
+    /// </summary>
+    private void HandlePipMouse(IntPtr window, int message, IntPtr wParam)
+    {
+        var point = ScreenPoint();
+
+        switch (message)
+        {
+            case WmMouseMove:
+                if (_drag == DragKind.None)
+                {
+                    UpdatePipCursor(point);
+                    break;
+                }
+
+                if (_drag == DragKind.Pending)
+                {
+                    var moved = Math.Abs(Cursor.Position.X - _dragStart.X)
+                                + Math.Abs(Cursor.Position.Y - _dragStart.Y);
+                    if (moved < PipDragThreshold)
+                    {
+                        break;
+                    }
+
+                    _drag = _dragEdges != 0 ? DragKind.Resize : DragKind.Move;
+
+                    // 拖的时候先把浮层收起来：它贴在右上角，正好压在角上那条缩放区，
+                    // 松手落在它上面还会误触「恢复原样」。
+                    _bar.Visible = false;
+                    _suppressBar = true;
+                    Program.Log($"画中画拖拽开始：{(_drag == DragKind.Resize ? "改大小" : "搬窗口")} edges={_dragEdges}");
+                }
+
+                DragPip(point);
+                break;
+
+            case WmLButtonDown:
+                _dragStart = Cursor.Position;
+                _dragBounds = _frame.Bounds;
+                _dragEdges = Edges(point);
+                _drag = DragKind.Pending;
+                SetCapture(window);
+                break;
+
+            case WmLButtonUp:
+                if (_drag != DragKind.None)
+                {
+                    if (_drag != DragKind.Pending)
+                    {
+                        Program.Log($"画中画尺寸/位置：{_frame.Bounds.X},{_frame.Bounds.Y} {_frame.Bounds.Width}×{_frame.Bounds.Height}");
+                    }
+
+                    _drag = DragKind.None;
+                    _dragEdges = 0;
+                    _suppressBar = false;
+                    ReleaseCapture();
+                }
+
+                break;
+        }
+    }
+
+    /// <summary>返回贴着的边：1 左、2 右、4 上、8 下，0 表示在画面中间。</summary>
+    private int Edges(Point client)
+    {
+        var size = _frame.ClientSize;
+        var edges = 0;
+        if (client.X <= PipEdgeBand) edges |= 1;
+        if (client.X >= size.Width - PipEdgeBand) edges |= 2;
+        if (client.Y <= PipEdgeBand) edges |= 4;
+        if (client.Y >= size.Height - PipEdgeBand) edges |= 8;
+        return edges;
+    }
+
+    private void UpdatePipCursor(Point client)
+    {
+        var edges = Edges(client);
+        var left = (edges & 1) != 0;
+        var right = (edges & 2) != 0;
+        var top = (edges & 4) != 0;
+        var bottom = (edges & 8) != 0;
+
+        Cursor cursor;
+        if (left && top) cursor = Cursors.SizeNWSE;
+        else if (right && bottom) cursor = Cursors.SizeNWSE;
+        else if (right && top) cursor = Cursors.SizeNESW;
+        else if (left && bottom) cursor = Cursors.SizeNESW;
+        else if (left || right) cursor = Cursors.SizeWE;
+        else if (top || bottom) cursor = Cursors.SizeNS;
+        else cursor = Cursors.Default;
+
+        if (!ReferenceEquals(_rdp.Cursor, cursor))
+        {
+            _rdp.Cursor = cursor;
+        }
+    }
+
+    private void DragPip(Point client)
+    {
+        var current = Cursor.Position;
+        var dx = current.X - _dragStart.X;
+        var dy = current.Y - _dragStart.Y;
+        var area = Screen.FromPoint(current).WorkingArea;
+
+        if (_drag == DragKind.Move)
+        {
+            var x = Math.Clamp(_dragBounds.X + dx, area.Left, Math.Max(area.Left, area.Right - _dragBounds.Width));
+            var y = Math.Clamp(_dragBounds.Y + dy, area.Top, Math.Max(area.Top, area.Bottom - _dragBounds.Height));
+            SetWindowPos(_frame.Handle, HwndTopmost, x, y, 0, 0, SwpNoSize | SwpNoActivate);
+            return;
+        }
+
+        // 只按宽算，高永远跟 9:16 走——拉伸变形的话画面里的字就没法看了。
+        var target = _dragBounds.Width;
+        if ((_dragEdges & 2) != 0) target += dx;
+        if ((_dragEdges & 1) != 0) target -= dx;
+        if ((_dragEdges & 12) != 0)
+        {
+            var height0 = _dragBounds.Height;
+            if ((_dragEdges & 8) != 0) height0 += dy;
+            if ((_dragEdges & 4) != 0) height0 -= dy;
+            target = (int)Math.Round(height0 * 16.0 / 9.0);
+        }
+
+        // 上限不光看 1280：贴着屏幕边时别往屏幕外面长，否则窗口会被挤得往另一边跑。
+        var room = (_dragEdges & 1) != 0
+            ? _dragBounds.Right - area.Left
+            : area.Right - _dragBounds.X;
+        var upper = Math.Min(PipMaxWidth, room);
+        var width = Math.Clamp(target, PipMinWidth, Math.Max(PipMinWidth, upper));
+        var height = (int)Math.Round(width * 9.0 / 16.0);
+
+        var left = (_dragEdges & 1) != 0 ? _dragBounds.Right - width : _dragBounds.X;
+        var top = (_dragEdges & 4) != 0 ? _dragBounds.Bottom - height : _dragBounds.Y;
+        top = Math.Clamp(top, area.Top, Math.Max(area.Top, area.Bottom - height));
+
+        if (_frame.Bounds.Width != width || _frame.Bounds.Height != height)
+        {
+            ApplyRoundedRegion(width, height);
+            PlaceBar();
+        }
+
+        SetWindowPos(_frame.Handle, HwndTopmost, left, top, width, height, SwpNoActivate);
+    }
+
     private Point ToFramePoint(IntPtr window, IntPtr lParam)
     {
         var x = (int)(lParam.ToInt64() & 0xFFFF);
@@ -530,6 +792,15 @@ internal sealed class SurfaceSession : ApplicationContext
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCapture(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
     private delegate IntPtr WndProcDelegate(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 

@@ -36,6 +36,9 @@ public sealed partial class MainWindow : Window
     private const int GwlpWndProc = -4;
     private const int WmGetMinMaxInfo = 0x0024;
 
+    /// <summary>画面进程发回来的：用户在画中画里点了「恢复原样」。</summary>
+    private const int WmAppRestore = 0x8000 + 4;
+
     private readonly IpcClient _client = new();
     private readonly DispatcherTimer _probe = new();
     private readonly DispatcherTimer _follow = new();
@@ -143,6 +146,20 @@ public sealed partial class MainWindow : Window
 
     private IntPtr ClampWindowProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam)
     {
+        // 画中画把控制台藏起来了，用户只能从那扇小窗上按「恢复原样」回来。
+        if (message == WmAppRestore)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_pip)
+                {
+                    OnCompactClick(this, new RoutedEventArgs());
+                }
+            });
+
+            return IntPtr.Zero;
+        }
+
         var result = CallWindowProcW(_previousProc, hwnd, message, wParam, lParam);
         if (message != WmGetMinMaxInfo || lParam == IntPtr.Zero)
         {
@@ -637,6 +654,14 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async void OnProbeTick(object? sender, object e)
     {
+        // 画中画期间控制台是藏起来的：画面进程要是挂了，得把人叫回来，不能留一扇黑窗。
+        if (_pip && !_surface.IsRunning)
+        {
+            WriteDebug("画中画期间画面进程不在了：收回控制台");
+            ApplyPip();
+            return;
+        }
+
         if (_previewing || _userPaused)
         {
             return;
@@ -937,8 +962,9 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 画中画：主窗口尺寸不动（改尺寸会把标题栏按钮挤出去），画面浮成一扇贴在工作区右下角的
-    /// 置顶小窗，只播放画面——不接收操作、不能拖、不能改大小；再点一次菜单项收回控制台。
+    /// 画中画：控制台整体收起来，画面浮成屏幕上一扇独立的置顶小窗。小窗上鼠标一动就冒出
+    /// 右上角的「恢复原样」，按住画面能挪位置、贴边能改大小（480–1280 宽，恒定 16:9）。
+    /// 小窗里照样一个事件都不往子会话送。
     /// </summary>
     private void OnCompactClick(object sender, RoutedEventArgs e)
     {
@@ -947,33 +973,61 @@ public sealed partial class MainWindow : Window
         ApplyPip();
     }
 
-    /// <summary>切换画中画后重新摆画面：画面进程不重启，只是换位置、换置顶、开关输入。</summary>
-    private void ApplyPip()
+    /// <summary>切换画中画：画面进程不重启，只是换位置、换置顶、开关输入转发，顺手把控制台藏起来或叫回来。</summary>
+    private async void ApplyPip()
     {
-        PipHint.Visibility = _pip && _previewing ? Visibility.Visible : Visibility.Collapsed;
-
-        if (_pip && _previewing)
+        if (_pip && (!_surface.IsRunning || !_surfaceVisible))
         {
-            // 主画面区这时候是空的，状态卡也不该出来抢位置。
+            // 画面进程不在了就没什么可浮的：先把控制台叫回来，免得人被困在半空。
+            AppWindow.Show();
+            Activate();
+            _pip = false;
+            CompactItem.IsChecked = false;
+            ActionText.Text = "画面进程不在了，已收回控制台。";
+            return;
+        }
+
+        if (!_surface.IsRunning || !_surfaceVisible)
+        {
+            _pip = false;
+            CompactItem.IsChecked = false;
+            ActionText.Text = "还没有画面：先在控制台里把预览跑起来。";
+            return;
+        }
+
+        if (_pip)
+        {
+            var bounds = PipBounds();
+            _lastBounds = bounds;
+            _surface.SetPip(true);
+            _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            _surface.SetVisible(true);
+            _follow.Stop();
+            PipHint.Visibility = Visibility.Visible;
             OverlayHost.Visibility = Visibility.Collapsed;
+            ActionText.Text = "画中画：鼠标移上去右上角就有「恢复原样」，拖画面换地方，拖边改大小。";
+
+            // 让画面先置顶、贴位，再把控制台收起来——否则会闪一下空窗口。
+            await Task.Delay(180);
+            AppWindow.Hide();
+            return;
         }
 
-        if (_surface.IsRunning && _surfaceVisible)
-        {
-            _surface.SetPip(_pip);
+        AppWindow.Show();
+        Activate();
 
-            // 等一帧：进出画中画时布局会立刻变，PhysicalToLogical 之类要等布局稳定才准。
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                var bounds = _pip ? PipBounds() : SurfaceBounds();
-                _lastBounds = bounds;
-                _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
-            });
-        }
+        // 控制台先露面，画面窗口才能稳稳压在它上面（owner 关系），布局也要等一帧才准。
+        await Task.Delay(180);
 
-        ActionText.Text = _pip
-            ? "画中画已浮到屏幕右下角：只播放画面，点它不会进到子会话；再选一次「画中画模式」收回控制台。"
-            : "已关闭画中画，画面回到控制台，可以继续操作。";
+        OverlayHost.Visibility = _previewing ? Visibility.Collapsed : Visibility.Visible;
+        PipHint.Visibility = Visibility.Collapsed;
+        _surface.SetPip(false);
+        var back = SurfaceBounds();
+        _lastBounds = back;
+        _surface.SetBounds(back.X, back.Y, back.Width, back.Height);
+        _surface.SetVisible(true);
+        _follow.Start();
+        ActionText.Text = "已关闭画中画，画面回到控制台，可以继续操作。";
     }
 
     private void OnFillClick(object sender, RoutedEventArgs e)

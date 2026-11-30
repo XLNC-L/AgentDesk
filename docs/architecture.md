@@ -62,6 +62,7 @@ Idle
 - 请求：`{"token":"...","command":"status"}`
 - 响应：`{"ok":true,"message":"...","data":{...}}`（`status` 直接返回 `StatusDto`）
 - 命令集（P0）：`status` / `start` / `snapshot` / `setInputBlock` / `logoff` / `shutdown`
+- 命令集（P2）：`watchMode`（`{"enabled":true}`）。开启后 Dispatch 层直接拒绝 `agentMove` / `agentClick` / `agentType` / `agentKey`，并顺手关掉子会话里的 RDP 输入窗口——拦截发生在 Host，不依赖客户端自觉。
 
 **为什么不是命名管道**：Host 是提权进程，它创建的命名管道带高完整性标签，普通权限的 App 连接会被强制完整性策略拒绝（实测 `Access to the path is denied`）。给管道加 DACL 也只能解决 ACL、解决不了完整性级别，因此改用环回 TCP + 令牌。
 
@@ -88,6 +89,8 @@ Idle
 
 - 输入天然隔离：这些 `SendInput` 调用发生在子会话的窗口站里，事件只会进子会话的输入队列，主桌面的鼠标键盘完全不受影响。这正是普通 UIA/消息路线做不到的部分。
 - 为什么 `shell` 用 `UseShellExecute=false`：`ShellExecuteEx` 在子会话里会抛 `Operation is not valid due to the current state of the object`（找不到交互式 shell 状态），`CreateProcess` 正常。
+- 断线自愈：`AgentChannel.Send` 遇到 `IOException` / `SocketException` / `ObjectDisposedException` 就 `DisposeAgent()` 并抛错，Host 不再对外宣称"已连入"。
+- 会话存活检查：Host 每 3 秒用 `WTSGetChildSessionId` 复核，状态在 `Running/Ready/Launching` 但会话已不存在时调 `SessionController.MarkLost(...)` 回落 `Failed`，避免 UI 一直显示 Running 而画面是死的。
 
 ## 6. 约束校验
 

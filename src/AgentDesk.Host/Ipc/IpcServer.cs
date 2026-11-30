@@ -33,6 +33,7 @@ internal sealed class IpcServer
     private TcpListener? _listener;
     private string _token = string.Empty;
     private Task? _loop;
+    private volatile bool _watchMode;
 
     public IpcServer(
         SessionController controller,
@@ -166,6 +167,15 @@ internal sealed class IpcServer
     {
         _log("IPC 命令：" + command);
 
+        // 观看模式下 Host 自己兜底拦截，客户端就算绕过界面也发不进去。
+        if (_watchMode && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentType or Commands.AgentKey)
+        {
+            _log("观看模式拒绝输入命令：" + command);
+            return JsonSerializer.Serialize(
+                new ResponseDto(false, "观看模式已开启：输入命令被拒绝"),
+                JsonOptions);
+        }
+
         switch (command)
         {
             case Commands.Status:
@@ -174,8 +184,22 @@ internal sealed class IpcServer
                     (int)_controller.ChildSessionId,
                     ChildSessionApi.IsEnabled(out var enabled) && enabled,
                     _controller.InputBlocked,
+                    _watchMode,
                     _controller.LastError);
                 return JsonSerializer.Serialize(status, JsonOptions);
+
+            case Commands.WatchMode:
+                var wantWatch = arguments.ValueKind == JsonValueKind.Object
+                                && arguments.TryGetProperty("enabled", out var watch)
+                                && watch.ValueKind == JsonValueKind.True;
+                _watchMode = wantWatch;
+
+                // 同时把子会话里的 RDP 输入窗口关掉，和 BGI 的观看模式语义保持一致：
+                // 即使有人直接操作宿主窗口，输入也进不去子会话。
+                _controller.SetInputBlocked(wantWatch);
+                return JsonSerializer.Serialize(
+                    new ResponseDto(true, wantWatch ? "观看模式已开启" : "观看模式已关闭"),
+                    JsonOptions);
 
             case Commands.SetInputBlock:
                 var blocked = arguments.ValueKind == JsonValueKind.Object

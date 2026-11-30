@@ -28,14 +28,33 @@
                     <FontIcon Glyph="&#xE7F4;" FontSize="12" />
                 </Border>
 
-                <TextBlock Grid.Column="1" Text="AgentDesk 桌面分身"
-                           Style="{StaticResource CaptionTextBlockStyle}"
-                           VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="Gray" />
+                    <TextBlock Text="AgentDesk 桌面分身"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
 
                 <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <Button x:Name="WatchButton" Content="观看模式" Click="OnToggleWatchClick"
+                            ToolTipService.ToolTip="只观察不操作：Host 会拒绝所有输入命令" />
                     <Button x:Name="PreviewButton" Content="暂停预览" Click="OnTogglePreviewClick" />
                     <Button Content="抓一帧" Click="OnSingleFrameClick" />
-                    <Button Content="注销会话" Click="OnLogoffClick" />
+                    <DropDownButton Content="控制中心" ToolTipService.ToolTip="窗口与分身设置">
+                        <DropDownButton.Flyout>
+                            <MenuFlyout>
+                                <ToggleMenuFlyoutItem x:Name="TopmostItem" Text="窗口置顶" Click="OnTopmostClick" />
+                                <ToggleMenuFlyoutItem x:Name="CompactItem" Text="小窗模式" Click="OnCompactClick" />
+                                <ToggleMenuFlyoutItem x:Name="FillItem" Text="画面填充（裁边放大）" Click="OnFillClick" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="发送 Win+D 显示桌面" Click="OnSendDesktopClick" />
+                                <MenuFlyoutItem Text="发送 Win+Tab 切换窗口" Click="OnSendTaskViewClick" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="打开截图目录" Click="OnOpenShotsClick" />
+                                <MenuFlyoutItem Text="注销会话" Click="OnLogoffClick" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
                 </StackPanel>
             </Grid>
         </Grid>
@@ -46,6 +65,21 @@
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                 <Grid>
                     <Image x:Name="PreviewImage" Stretch="Uniform" />
+
+                    <!-- 透明输入层：负责把窗口内的点映射成子会话坐标 -->
+                    <Grid x:Name="InputLayer" Background="Transparent"
+                          PointerPressed="OnPreviewPointerPressed" />
+
+                    <Border x:Name="WatchBadge" Visibility="Collapsed"
+                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="12" Padding="10,5" CornerRadius="4"
+                            Background="#D9000000"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE7B3;" FontSize="12" />
+                            <TextBlock Text="观看模式 · 输入已屏蔽" Style="{StaticResource CaptionTextBlockStyle}" />
+                        </StackPanel>
+                    </Border>
 
                     <Grid x:Name="OverlayHost" Background="#B3000000">
                         <Border MaxWidth="560" CornerRadius="8" Padding="28,26"
@@ -100,10 +134,16 @@
             </Border>
         </Grid>
 
-        <TextBlock Grid.Row="2" x:Name="StatusText" Text="未连接 Host。"
-                   Margin="16,0,16,10"
-                   Style="{StaticResource CaptionTextBlockStyle}"
-                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                   TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+        <StackPanel Grid.Row="2" Margin="16,0,16,10" Spacing="2">
+            <!-- 动作反馈单独一行：帧率统计每 0.5 秒刷新一次，会把手动操作的提示顶掉 -->
+            <TextBlock x:Name="ActionText" Text="就绪。"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       TextWrapping="Wrap" />
+            <TextBlock x:Name="StatusText" Text="未连接 Host。"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                       TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+        </StackPanel>
     </Grid>
 </Window>

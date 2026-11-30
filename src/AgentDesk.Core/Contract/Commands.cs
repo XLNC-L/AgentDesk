@@ -15,6 +15,12 @@ public static class Commands
     /// <summary>屏蔽/放开本机鼠标键盘进入子会话。参数：<c>{"blocked":true}</c></summary>
     public const string SetInputBlock = "setInputBlock";
 
+    /// <summary>
+    /// 观看模式开关。参数：<c>{"enabled":true}</c>。
+    /// 开启后 Host 会拒绝所有输入类命令（move/click/type/key），只保留抓帧与窗口枚举。
+    /// </summary>
+    public const string WatchMode = "watchMode";
+
     /// <summary>注销子会话并清理临时计划任务。</summary>
     public const string Logoff = "logoff";
 
@@ -54,6 +60,7 @@ public sealed record StatusDto(
     int ChildSessionId,
     bool ChildSessionsEnabled,
     bool InputBlocked,
+    bool WatchMode,
     string? LastError);
 
 /// <summary>一次性响应。</summary>

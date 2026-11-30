@@ -14,6 +14,19 @@
 - 环回 TCP + 令牌的命令通道（`host.endpoint` 端点文件发现，退出即删）
 - Agent 通道：Agent 反向连 Host，握手校验令牌，Host 侧 `agent*` 命令转发
 - Agent 的"手和眼"：会话内整屏 `BitBlt` 抓图、`EnumWindows` 枚举窗口、`SendInput` 移动/点击/文本/组合键、`CreateProcess` 启动程序
+- WinUI 3 控制台：自绘标题栏 + 黑底画面 + 居中状态卡，Fluent 主题资源与 Mica 背景
+- 实时预览：0.5 s 轮询 `agentCapture`，两张 PNG 交替覆盖，状态栏显示帧号 / 单帧耗时 / 体积
+- 画面点击控制：窗口坐标按 `Uniform` 缩放反算回虚拟屏坐标，左键与右键分别下发
+- 观看模式：Host 拦截输入类命令并关掉子会话输入窗口，界面显示"输入已屏蔽"徽标
+- 控制中心：窗口置顶、小窗模式、画面填充、发送 Win+D / Win+Tab、打开截图目录
+- `tools/Invoke-AgentDesk.ps1`：普通权限可用的 IPC 手工客户端
+
+### Fixed
+
+- 子会话在 Host 不知情时被注销，状态却一直显示 Running：Host 每 3 s 健康检查，失联即回落 `Failed`
+- Agent 通道写失败后仍对外宣称"已连入"：写异常即判定断线并清理连接
+- 手动操作的提示被帧率统计每 0.5 s 覆盖：动作反馈改到独立的提示行
+- 预览每帧新建 3 MB PNG：改为固定两文件交替覆盖
 
 ### Fixed
 

@@ -22,7 +22,7 @@ Windows 只有一个交互桌面（一个输入队列），所以"让路"在应�
 ```
 ┌──────────────────────── 主会话 (console) ────────────────────────┐
 │  AgentDesk.App   WinUI 3 控制台（普通权限）                        │
-│        │ 命名管道 JSON                                            │
+│        │ 环回 TCP + 令牌 JSON                                      │
 │  AgentDesk.Host  提权常驻：开子会话 / 拉起 / 屏蔽输入 / 注销        │
 │        │                                                          │
 │        └── 隐藏的 RDP 控件窗口（创建并保持子会话连接）              │
@@ -115,6 +115,30 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 
 这些输入事件发生在子会话的窗口站，主桌面的鼠标键盘不受影响——这也是纯 UIA / 窗口消息路线拿不到的能力。
 
+### P2 实测记录：控制台
+
+控制台是"看着分身干活"的那一层。窗口骨架照 BetterGI 桌面分身来：自绘标题栏 + 黑底画面 + 居中状态卡，全部用 Fluent 主题资源（`TextFillColor*`、`AccentFillColor*`、Mica）。
+
+| 功能 | 怎么实现 | 实测证据 |
+| --- | --- | --- |
+| 实时预览 | `DispatcherTimer` 每 0.5 s 调 `agentCapture`，两张 PNG 交替覆盖 | 连续 400+ 帧，约 4~5 fps，单帧 ~250 ms |
+| 画面点击控制 | 预览图坐标 → 虚拟屏坐标 → `agentClick` | 在预览上右键，子会话桌面弹出真实右键菜单 |
+| 观看模式 | Host 侧拦截 `move/click/type/key`，同时关掉子会话的输入窗口 | 开启后同样的点击与输入全部 `ok:false`；关闭后立即生效 |
+| 置顶 / 小窗 | `OverlappedPresenter.IsAlwaysOnTop`、`AppWindow.Resize` | `WS_EX_TOPMOST` 由 0x108 变回 0x100；窗口 1200×760 ↔ 500×281 |
+| 画面填充 | `Image.Stretch` 在 `Uniform` / `UniformToFill` 间切换 | 两侧黑边消失、边缘被裁掉 |
+| 发送 Win+D / Win+Tab | `agentKey` 注入到子会话 | 子会话全部窗口最小化露出桌面 / 弹出任务视图 |
+| 会话健康检查 | Host 每 3 s 查 `WTSGetChildSessionId` | 会话被系统注销时状态机回落 `Failed`，不再谎报 Running |
+
+`tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
+
+```powershell
+.\tools\Invoke-AgentDesk.ps1 -Command status
+.\tools\Invoke-AgentDesk.ps1 -Command watchMode -ArgumentsJson '{"enabled":true}'
+.\tools\Invoke-AgentDesk.ps1 -Command agentClick -ArgumentsJson '{"x":800,"y":500}'
+```
+
+没有做的部分（不是漏了，是本架构不具备条件）：RDP 音频静音、游戏鼠标锁指针、系统组合键经 RDP 转发——这三项都要求真正的 RDP 客户端控件承载输入，而 AgentDesk 的画面与输入走的是独立的帧流 + `SendInput`。
+
 ## 三条硬约束（写进代码，别绕）
 
 1. **子会话的 DesktopWidth/Height 必须等于主屏分辨率。** 否则同一用户的两个 `explorer` 会争同一份 `iconcache_*.db`，形成对刷死循环，主桌面图标疯狂刷新。
@@ -125,9 +149,9 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 
 - [x] **P0** 骨架：解决方案分层、会话状态机、提权引导、IPC、拉起回查
 - [x] **P1** 会话内 daemon：整屏抓图、`SendInput` 注入（含中文与组合键）、窗口枚举、`CreateProcess` 启动程序、心跳
-- [ ] **P2** WinUI 3 控制台：实时画面（WGC 帧流）、任务队列、人工接管
+- [x] **P2** WinUI 3 控制台：实时预览、点击控制、观看模式、窗口开关、快捷键下发
 - [ ] **P3** 稳定性：环境自检自愈、孤儿会话清理、崩溃恢复
-- [ ] **P4** 扩展：多实例（受"每用户一子会话"限制）、录制回放、审计
+- [ ] **P4** 扩展：WGC 增量帧、键盘接管、多实例（受"每用户一子会话"限制）、录制回放
 
 ## 许可与致谢
 

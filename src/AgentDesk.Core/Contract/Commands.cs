@@ -47,6 +47,9 @@ public static class Commands
     /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle"}</c></summary>
     public const string AgentClick = "agentClick";
 
+    /// <summary>滚轮。参数：<c>{"x":0,"y":0,"delta":120}</c>（正数向上、负数向下）</summary>
+    public const string AgentWheel = "agentWheel";
+
     /// <summary>输入文本。参数：<c>{"text":"..."}</c></summary>
     public const string AgentType = "agentType";
 

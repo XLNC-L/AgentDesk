@@ -48,11 +48,33 @@ public sealed class RdpHostWindow : Form
     /// <summary>日志出口。</summary>
     public Action<string>? Log { get; set; }
 
+    /// <summary>
+    /// 这个窗口永远不抢前台。RDP 控件连上子会话后会顺手把自己激活成前台窗口，
+    /// 那样本机键盘就被它吃掉、控制台再也收不到输入，用户会觉得"点不进去"。
+    /// </summary>
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            return cp;
+        }
+    }
+
     public RdpHostWindow()
     {
         Text = "AgentDesk · 会话画面";
+
+        // 这个窗口只是会话的载体：画面由子会话内的 Agent 抓帧、在控制台里显示，
+        // 所以它不该出现在桌面上，也不该占任务栏和 Alt+Tab。
+        ShowInTaskbar = false;
+        FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
-        FormBorderStyle = FormBorderStyle.SizableToolWindow;
+        Location = new Point(-32000, -32000);
+
         ClientSize = new Size(1024, 576);
         BackColor = Color.Black;
         _rdp.Dock = DockStyle.Fill;
@@ -162,7 +184,18 @@ public sealed class RdpHostWindow : Form
 
         Invoke(ocx, "Connect");
         Log?.Invoke("已发起 ConnectToChildSession");
+
+        // RDP 控件连上后会抓鼠标捕获；这个窗口在屏幕外，捕获住就等于把本机鼠标"吞"了。
+        // 放到消息队列里释放，确保是在创建它的那个线程上执行。
+        BeginInvoke(new Action(() =>
+        {
+            ReleaseCapture();
+            Log?.Invoke("已释放鼠标捕获");
+        }));
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
 
     /// <summary>
     /// 逐项设置属性，单项失败只记日志，不中断整个连接流程。

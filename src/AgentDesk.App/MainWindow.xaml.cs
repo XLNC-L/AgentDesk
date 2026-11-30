@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AgentDesk.Core.Contract;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -9,6 +10,8 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.Storage.Streams;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace AgentDesk.App;
 
@@ -22,16 +25,22 @@ namespace AgentDesk.App;
 public sealed partial class MainWindow : Window
 {
     private readonly IpcClient _client = new();
-    private readonly DispatcherTimer _timer = new();
+    private readonly DispatcherTimer _probe = new();
+    private readonly DispatcherTimer _follow = new();
+    private readonly NativeSurface _surface = new();
 
-    private bool _capturing;
-    private int _frames;
-    private int _frameSlot;
-    private double _lastCostMs;
+    private bool _previewing;
+    private bool _surfaceVisible;
+    private RectInt _lastBounds;
+    private int _desktopWidth = 2560;
+    private int _desktopHeight = 1440;
+
     private bool _watchMode;
     private bool _compact;
     private bool _hostMissing;
-    private int _failures;
+    private bool _userPaused;
+    private bool _suppressSink;
+    private long _lastMoveTick;
     private StatusDto? _status;
     private AgentStatusDto? _agent;
 
@@ -42,11 +51,53 @@ public sealed partial class MainWindow : Window
         SetupBackdrop();
         AppWindow.Resize(new SizeInt32(1200, 760));
 
-        _timer.Interval = TimeSpan.FromMilliseconds(500);
-        _timer.Tick += OnPreviewTick;
-        Closed += (_, _) => _timer.Stop();
+        // 画面走原生 RDP 控件（画面进程），控制台这边只留一个 3 秒状态探查。
+        Closed += (_, _) => { _probe.Stop(); _follow.Stop(); _surface.Stop(); };
+
+        // 画面窗口是独立顶层窗口，拖动/缩放控制台时得自己跟上去。
+        _follow.Interval = TimeSpan.FromMilliseconds(300);
+        _follow.Tick += (_, _) =>
+        {
+            if (!_surface.IsRunning || !_surfaceVisible)
+            {
+                return;
+            }
+
+            var bounds = SurfaceBounds();
+            if (bounds != _lastBounds)
+            {
+                _lastBounds = bounds;
+                _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            }
+        };
+        Activated += (_, _) => EnsureKeyboardFocus();
+
+        // 会话就绪后自动出画面：不用再手动点"开始预览"。用户自己按暂停的，不抢回来。
+        _probe.Interval = TimeSpan.FromSeconds(3);
+        _probe.Tick += OnProbeTick;
+        _probe.Start();
 
         _ = LoadAsync();
+    }
+
+    /// <summary>控制台自己的调试日志，App 没有别的落盘渠道。</summary>
+    private static void WriteDebug(string message)
+    {
+        try
+        {
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AgentDesk",
+                "logs");
+            Directory.CreateDirectory(directory);
+            File.AppendAllText(
+                Path.Combine(directory, "app.log"),
+                DateTime.Now.ToString("HH:mm:ss.fff") + "  " + message + Environment.NewLine);
+        }
+        catch
+        {
+            // 日志失败不影响功能。
+        }
     }
 
     /// <summary>标题栏自绘：拖动区域交给 AppTitleBar，控件自己保持可点击。</summary>
@@ -99,6 +150,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task WaitForHostAsync()
     {
+        var up = false;
         for (var second = 2; second <= 60; second += 2)
         {
             await Task.Delay(2000);
@@ -108,22 +160,20 @@ public sealed partial class MainWindow : Window
                 continue;
             }
 
-            await RefreshStatusAsync();
-            var ready = string.Equals(_status?.State, "Running", StringComparison.OrdinalIgnoreCase)
-                        && _agent?.Connected == true;
-            if (!ready)
-            {
-                ActionText.Text = $"后台服务已启动，正在建会话…（{second} s / {_status?.State ?? "未知"}）";
-                continue;
-            }
+            up = true;
+            break;
+        }
 
-            StartPreview();
-            ActionText.Text = "后台服务已就绪。";
+        if (!up)
+        {
+            ActionText.Text = "还没就绪：确认 UAC 里点了「是」，或看 %LOCALAPPDATA%\\AgentDesk\\logs\\host.log。";
+            await RefreshStatusAsync();
             return;
         }
 
-        ActionText.Text = "还没就绪：确认 UAC 里点了「是」，或看 %LOCALAPPDATA%\\AgentDesk\\logs\\host.log。";
         await RefreshStatusAsync();
+        ActionText.Text = "后台服务已启动，正在打开原生画面…";
+        await StartPreviewAsync();
     }
 
     /// <summary>
@@ -324,37 +374,225 @@ public sealed partial class MainWindow : Window
         _ => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 76, 175, 80)),
     };
 
-    private void OnTogglePreviewClick(object sender, RoutedEventArgs e)
+    private async void OnTogglePreviewClick(object sender, RoutedEventArgs e)
     {
-        if (_timer.IsEnabled)
+        if (_previewing)
         {
-            _timer.Stop();
+            _previewing = false;
+            _userPaused = true;
+            HideSurface();
             SyncPreviewButtons();
-            StatusText.Text = $"预览已暂停，本次共 {_frames} 帧。";
+            ShowOverlay(
+                "预览已暂停",
+                "画面窗口已隐藏，子会话和 Agent 都还在跑。",
+                "原生画面",
+                "点「开始预览」会重新接上，不会重建会话。");
+            StatusText.Text = "预览已暂停。";
             return;
         }
 
-        StartPreview();
+        await StartPreviewAsync();
     }
 
-    private void StartPreview()
+    /// <summary>显示画面窗口：先摆位置再显示，避免在错位置闪一下。</summary>
+    private void ShowSurface()
     {
-        _frames = 0;
-        _failures = 0;
-        _timer.Start();
+        if (!_surface.IsRunning)
+        {
+            return;
+        }
+
+        _surfaceVisible = true;
+        _lastBounds = SurfaceBounds();
+        _surface.SetBounds(_lastBounds.X, _lastBounds.Y, _lastBounds.Width, _lastBounds.Height);
+        _surface.SetVisible(true);
+        _follow.Start();
+    }
+
+    private void HideSurface()
+    {
+        _surfaceVisible = false;
+        _follow.Stop();
+        _surface.SetVisible(false);
+    }
+
+    /// <summary>
+    /// 打开原生画面：确保 Host 在跑 → 起画面进程（它自己连子会话）→ 等 Host 把 Agent 拉进这个会话。
+    /// 画面是 RDP 直接解码绘制的，不再抓屏、不再传图。
+    /// </summary>
+    private async Task StartPreviewAsync()
+    {
+        _userPaused = false;
+
+        try
+        {
+            if (!IpcClient.IsHostRunning())
+            {
+                ActionText.Text = "后台服务还没运行，先启动它（只弹一次 UAC）。";
+                LaunchHost();
+                await WaitForHostAsync();
+                return;
+            }
+
+            if (!await EnsureSurfaceAsync())
+            {
+                ShowOverlay(
+                    "画面进程起不来",
+                    _surface.LastError ?? "未知原因",
+                    "RDP 未连接",
+                    "看 %LOCALAPPDATA%\\AgentDesk\\logs\\surface.log 里的最后几行。");
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            WriteDebug("打开原生画面失败：" + exception);
+            ShowOverlay("画面进程起不来", exception.GetBaseException().Message, "RDP 未连接", "详见 app.log。");
+            return;
+        }
+
+        _previewing = true;
+        PreviewImage.Source = null;
+        OverlayHost.Visibility = Visibility.Collapsed;
+        ShowSurface();
         SyncPreviewButtons();
+        ActionText.Text = "原生画面已连上，等 Agent 就绪…";
+
+        for (var second = 1; second <= 60; second++)
+        {
+            await Task.Delay(1000);
+            await RefreshStatusAsync();
+            if (string.Equals(_status?.State, "Running", StringComparison.OrdinalIgnoreCase)
+                && _agent?.Connected == true)
+            {
+                ActionText.Text = $"子会话就绪，原生画面已接管（会话 {_status?.ChildSessionId}）。";
+                return;
+            }
+        }
+
+        ActionText.Text = "画面已经出来了，但 Agent 还没连上：看底部状态和 host.log。";
+    }
+
+    /// <summary>画面进程只在自己没跑的时候启动；已经在跑就只按当前布局摆正。</summary>
+    private async Task<bool> EnsureSurfaceAsync()
+    {
+        // 窗口刚出来那一两秒布局还没算完，这时候换算坐标会拿到 1×1、位置也在 0,0。
+        for (var attempt = 0; attempt < 25 && SurfaceHost.ActualWidth < 8; attempt++)
+        {
+            await Task.Delay(200);
+        }
+
+        if (_surface.IsRunning)
+        {
+            var live = SurfaceBounds();
+            _surface.SetBounds(live.X, live.Y, live.Width, live.Height);
+            return true;
+        }
+
+        var display = DisplayArea.Primary;
+        _desktopWidth = display.OuterBounds.Width;
+        _desktopHeight = display.OuterBounds.Height;
+
+        var bounds = SurfaceBounds();
+        var host = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var ok = _surface.Start(host, bounds.X, bounds.Y, bounds.Width, bounds.Height, _desktopWidth, _desktopHeight);
+        if (!ok)
+        {
+            WriteDebug("画面进程启动失败：" + (_surface.LastError ?? "未知") + $" rect={bounds.X},{bounds.Y} {bounds.Width}x{bounds.Height} parent=0x{host:X}");
+        }
+        else
+        {
+            WriteDebug($"画面进程已启动 pid={_surface.ProcessId} rect={bounds.X},{bounds.Y} {bounds.Width}x{bounds.Height} parent=0x{host:X}");
+        }
+
+        return ok;
+    }
+
+    /// <summary>画面区在屏幕上的像素位置（画面窗口是顶层窗口，要的是屏幕坐标）。</summary>
+    private RectInt SurfaceBounds()
+    {
+        var scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
+        var local = new Point(0, 0);
+
+        // WinUI 3 的 TransformToVisual 早期会抛 E_UNEXPECTED（布局还没算完），逐个退让。
+        foreach (var target in new[] { RootGrid, Content as UIElement, null })
+        {
+            try
+            {
+                local = SurfaceHost.TransformToVisual(target).TransformPoint(new Point(0, 0));
+                break;
+            }
+            catch (Exception)
+            {
+                // 换下一个目标。
+            }
+        }
+
+        var origin = ClientArea.Origin(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        return new RectInt(
+            (int)Math.Round(origin.X + (local.X * scale)),
+            (int)Math.Round(origin.Y + (local.Y * scale)),
+            Math.Max(1, (int)Math.Round(SurfaceHost.ActualWidth * scale)),
+            Math.Max(1, (int)Math.Round(SurfaceHost.ActualHeight * scale)));
+    }
+
+    private void OnSurfaceHostSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_surface.IsRunning)
+        {
+            return;
+        }
+
+        var bounds = SurfaceBounds();
+        _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+    }
+
+    /// <summary>
+    /// 3 秒一次的后台探查：Host 起来了、会话 Running、Agent 已连入，就自动开始预览。
+    /// 用户手动暂停过就不再自动抢回来，避免"我按了暂停它自己又跑"。
+    /// </summary>
+    private async void OnProbeTick(object? sender, object e)
+    {
+        if (_previewing || _userPaused)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!IpcClient.IsHostRunning())
+            {
+                if (!_hostMissing)
+                {
+                    ShowHostMissing();
+                }
+                return;
+            }
+
+            await RefreshStatusAsync();
+            var ready = string.Equals(_status?.State, "Running", StringComparison.OrdinalIgnoreCase)
+                        && _agent?.Connected == true;
+            if (ready)
+            {
+                await StartPreviewAsync();
+            }
+        }
+        catch (Exception)
+        {
+            // 探查失败不打扰用户，下一轮再来。
+        }
     }
 
     private void SyncPreviewButtons()
     {
-        var text = _timer.IsEnabled ? "暂停预览" : "开始预览";
+        var text = _previewing ? "暂停预览" : "开始预览";
         PreviewButton.Content = text;
         CardPrimaryButton.Content = _hostMissing ? "启动后台服务（管理员）" : text;
     }
 
     private async void OnSingleFrameClick(object sender, RoutedEventArgs e)
     {
-        await CaptureOnceAsync();
+        await TakeSnapshotAsync();
     }
 
     private async void OnToggleWatchClick(object sender, RoutedEventArgs e)
@@ -366,6 +604,95 @@ public sealed partial class MainWindow : Window
         await RefreshStatusAsync();
     }
 
+    /// <summary>把画面区里的点换算成子会话屏幕坐标；点在黑边上就返回 false。</summary>
+    private bool TryGetSessionPoint(Point point, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+
+        var area = SurfaceHost.ActualWidth > 0 ? SurfaceHost.ActualWidth : 1;
+        var areaHeight = SurfaceHost.ActualHeight > 0 ? SurfaceHost.ActualHeight : 1;
+        var scale = Math.Min(area / _desktopWidth, areaHeight / _desktopHeight);
+        if (scale <= 0)
+        {
+            return false;
+        }
+
+        var offsetX = (area - _desktopWidth * scale) / 2;
+        var offsetY = (areaHeight - _desktopHeight * scale) / 2;
+        x = (int)Math.Round((point.X - offsetX) / scale);
+        y = (int)Math.Round((point.Y - offsetY) / scale);
+
+        return x >= 0 && y >= 0 && x < _desktopWidth && y < _desktopHeight;
+    }
+
+    /// <summary>指针移动：把子会话里的鼠标指针跟过来，这样悬停、hover 效果都对得上。</summary>
+    private void OnPreviewPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_watchMode || !_previewing)
+        {
+            return;
+        }
+
+        var point = e.GetCurrentPoint(SurfaceHost).Position;
+        if (!TryGetSessionPoint(point, out var x, out var y))
+        {
+            return;
+        }
+
+        // WinUI 的 PointerMoved 很密，40 ms 一次足够，别把 IPC 打满。
+        var now = Environment.TickCount64;
+        if (now - _lastMoveTick < 40)
+        {
+            return;
+        }
+
+        _lastMoveTick = now;
+        _ = _client.Send<ResponseDto>(Commands.AgentMove, new { x, y });
+    }
+
+    private async void OnPreviewPointerWheel(object sender, PointerRoutedEventArgs e)
+    {
+        if (_watchMode)
+        {
+            return;
+        }
+
+        var pointer = e.GetCurrentPoint(PreviewImage);
+        var point = pointer.Position;
+        if (!TryGetSessionPoint(point, out var x, out var y))
+        {
+            return;
+        }
+
+        var delta = pointer.Properties.MouseWheelDelta;
+        var response = await Task.Run(
+            () => _client.Send<ResponseDto>(Commands.AgentWheel, new { x, y, delta }));
+        ActionText.Text = response.Ok
+            ? $"已在子会话 ({x}, {y}) 滚轮 {delta}"
+            : "滚轮失败：" + response.Message;
+    }
+
+    private void OnPreviewPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        EnsureKeyboardFocus();
+    }
+
+    /// <summary>
+    /// 点完画面把键盘交给中转框。必须等这一轮指针处理结束再抢，
+    /// 否则 WinUI 会在激活窗口时把焦点重新交给 InputSite，键盘就丢不到子会话。
+    /// </summary>
+    private void EnsureKeyboardFocus()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (KeySink.FocusState == FocusState.Unfocused)
+            {
+                KeySink.Focus(FocusState.Programmatic);
+            }
+        });
+    }
+
     private async void OnPreviewPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (_watchMode)
@@ -374,26 +701,10 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (PreviewImage.Source is not BitmapImage bitmap || bitmap.PixelWidth <= 0)
-        {
-            ActionText.Text = "还没有画面，先抓一帧。";
-            return;
-        }
+        EnsureKeyboardFocus();
 
         var point = e.GetCurrentPoint(PreviewImage).Position;
-        var area = PreviewImage.ActualWidth > 0 ? PreviewImage.ActualWidth : 1;
-        var areaHeight = PreviewImage.ActualHeight > 0 ? PreviewImage.ActualHeight : 1;
-        var scale = Math.Min(area / bitmap.PixelWidth, areaHeight / bitmap.PixelHeight);
-        if (scale <= 0)
-        {
-            return;
-        }
-
-        var offsetX = (area - bitmap.PixelWidth * scale) / 2;
-        var offsetY = (areaHeight - bitmap.PixelHeight * scale) / 2;
-        var x = (int)Math.Round((point.X - offsetX) / scale);
-        var y = (int)Math.Round((point.Y - offsetY) / scale);
-        if (x < 0 || y < 0 || x >= bitmap.PixelWidth || y >= bitmap.PixelHeight)
+        if (!TryGetSessionPoint(point, out var x, out var y))
         {
             ActionText.Text = "点在画面黑边上了，没有下发。";
             return;
@@ -405,6 +716,125 @@ public sealed partial class MainWindow : Window
         ActionText.Text = response.Ok
             ? $"已在子会话 ({x}, {y}) 点 {button}（窗口内点 {point.X:0},{point.Y:0}）"
             : "点击失败：" + response.Message;
+    }
+
+    /// <summary>
+    /// 键盘：文本框负责把按键/输入法提交的字符落到 <c>KeySink.Text</c>，
+    /// 这里取到就整段转发给子会话并清空，避免重复输入。
+    /// </summary>
+    private async void OnKeySinkTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_suppressSink || _watchMode)
+        {
+            return;
+        }
+
+        var text = KeySink.Text;
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        _suppressSink = true;
+        KeySink.Text = string.Empty;
+        _suppressSink = false;
+
+        var response = await Task.Run(
+            () => _client.Send<ResponseDto>(Commands.AgentType, new { text }));
+        ActionText.Text = response.Ok
+            ? $"已向子会话输入 {text.Length} 个字符：{text}"
+            : "输入失败：" + response.Message;
+    }
+
+    /// <summary>功能键、方向键、Ctrl/Alt 组合这些不产生文本，走组合键通道。</summary>
+    private async void OnKeySinkKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_watchMode)
+        {
+            return;
+        }
+
+        var combo = KeyName(e.Key);
+        var hasCtrl = IsDown(VirtualKey.Control);
+        var hasAlt = IsDown(VirtualKey.Menu);
+        var hasShift = IsDown(VirtualKey.Shift);
+
+        if (combo is null && !hasCtrl && !hasAlt)
+        {
+            // 普通字符交给 TextChanged 走 Unicode 输入，不拦截。
+            return;
+        }
+
+        if (combo is null)
+        {
+            return;
+        }
+
+        var prefix = string.Empty;
+        if (hasCtrl)
+        {
+            prefix += "ctrl+";
+        }
+
+        if (hasAlt)
+        {
+            prefix += "alt+";
+        }
+
+        if (hasShift)
+        {
+            prefix += "shift+";
+        }
+
+        e.Handled = true;
+        var response = await Task.Run(
+            () => _client.Send<ResponseDto>(Commands.AgentKey, new { keys = prefix + combo }));
+        ActionText.Text = response.Ok
+            ? $"已发送组合键 {prefix + combo}"
+            : "组合键失败：" + response.Message;
+    }
+
+    private static bool IsDown(VirtualKey key)
+    {
+        return InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+    }
+
+    private static string? KeyName(VirtualKey key)
+    {
+        return key switch
+        {
+            VirtualKey.Enter => "enter",
+            VirtualKey.Tab => "tab",
+            VirtualKey.Escape => "esc",
+            VirtualKey.Back => "backspace",
+            VirtualKey.Delete => "delete",
+            VirtualKey.Insert => "insert",
+            VirtualKey.Home => "home",
+            VirtualKey.End => "end",
+            VirtualKey.PageUp => "pageup",
+            VirtualKey.PageDown => "pagedown",
+            VirtualKey.Up => "up",
+            VirtualKey.Down => "down",
+            VirtualKey.Left => "left",
+            VirtualKey.Right => "right",
+            VirtualKey.F1 => "f1",
+            VirtualKey.F2 => "f2",
+            VirtualKey.F3 => "f3",
+            VirtualKey.F4 => "f4",
+            VirtualKey.F5 => "f5",
+            VirtualKey.F6 => "f6",
+            VirtualKey.F7 => "f7",
+            VirtualKey.F8 => "f8",
+            VirtualKey.F9 => "f9",
+            VirtualKey.F10 => "f10",
+            VirtualKey.F11 => "f11",
+            VirtualKey.F12 => "f12",
+            _ when (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down)
+                     || InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down))
+                   && key >= VirtualKey.A && key <= VirtualKey.Z
+                => ((char)('a' + (int)key - (int)VirtualKey.A)).ToString(),
+            _ => null,
+        };
     }
 
     private async void OnTopmostClick(object sender, RoutedEventArgs e)
@@ -461,120 +891,62 @@ public sealed partial class MainWindow : Window
 
     private async void OnLogoffClick(object sender, RoutedEventArgs e)
     {
-        _timer.Stop();
+        _previewing = false;
+        HideSurface();
         SyncPreviewButtons();
         await RunAsync(() => _client.Send<ResponseDto>(Commands.Logoff), "会话已注销。");
         await RefreshStatusAsync();
     }
 
-    private async void OnPreviewTick(object? sender, object e)
+    /// <summary>
+    /// 抓一张存到截图目录。<paramref name="maxWidth"/> 用界面当前尺寸，够看清文字又不至于生成几 MB 的图。
+    /// </summary>
+    private async Task TakeSnapshotAsync()
     {
-        await CaptureOnceAsync();
-    }
-
-    private async Task CaptureOnceAsync()
-    {
-        if (_capturing || !IpcClient.IsHostRunning())
+        if (!IpcClient.IsHostRunning())
         {
+            ActionText.Text = "后台服务没运行，抓不了。";
             return;
         }
 
-        _capturing = true;
+        var directory = ShotDirectory();
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, $"snapshot-{DateTime.Now:HHmmss}.jpg");
         var watch = Stopwatch.StartNew();
-        try
+
+        var response = await Task.Run(
+            () => _client.Send<ResponseDto>(Commands.AgentCapture, new { path, maxWidth = _desktopWidth }));
+
+        if (!response.Ok || string.IsNullOrEmpty(response.Message))
         {
-            // 两个文件交替覆盖：避免预览产生海量 3 MB 垃圾文件，也避免读写同一个文件打架。
-            var path = PreviewPath();
-            var response = await Task.Run(
-                () => _client.Send<ResponseDto>(Commands.AgentCapture, new { path }));
-
-            if (!response.Ok || string.IsNullOrEmpty(response.Message))
-            {
-                // Host 都没了就直接切回"未运行"，让人一眼看到那个启动按钮。
-                if (!IpcClient.IsHostRunning())
-                {
-                    _timer.Stop();
-                    SyncPreviewButtons();
-                    ShowHostMissing();
-                    return;
-                }
-
-                // 会话还在建（Agent 未连入）属于正常过渡，别把预览停掉；连续失败才收手。
-                _failures++;
-                if (_failures <= 8)
-                {
-                    ActionText.Text = $"会话还没就绪，继续等…（第 {_failures} 次：{response.Message ?? "Agent 未连入"}）";
-                    return;
-                }
-
-                _timer.Stop();
-                SyncPreviewButtons();
-                await RefreshStatusAsync();
-                StatusText.Text = "抓帧失败：" + (response.Message ?? "Agent 未连入");
-                return;
-            }
-
-            _failures = 0;
-
-            var bytes = await Task.Run(() => File.ReadAllBytes(response.Message));
-            var stream = new InMemoryRandomAccessStream();
-            using (var writer = new DataWriter(stream))
-            {
-                writer.WriteBytes(bytes);
-                await writer.StoreAsync();
-                await writer.FlushAsync();
-                writer.DetachStream();
-            }
-
-            stream.Seek(0);
-            var bitmap = new BitmapImage();
-            await bitmap.SetSourceAsync(stream);
-            PreviewImage.Source = bitmap;
-
-            _frames++;
-            _lastCostMs = watch.Elapsed.TotalMilliseconds;
-            OverlayHost.Visibility = Visibility.Collapsed;
-
-            var fps = _lastCostMs > 0 ? 1000.0 / Math.Max(_lastCostMs, 1) : 0;
-            StatusText.Text = $"帧 {_frames} · 单帧 {_lastCostMs:0} ms（约 {fps:0.0} fps）· {bytes.Length / 1024} KB · {Path.GetFileName(response.Message)}";
-            CardInfoLine.Text = StatusText.Text;
+            ActionText.Text = "抓一张失败：" + (response.Message ?? "Agent 未连入");
+            return;
         }
-        catch (Exception ex)
-        {
-            _timer.Stop();
-            SyncPreviewButtons();
 
-            if (!IpcClient.IsHostRunning())
-            {
-                ShowHostMissing();
-                return;
-            }
-
-            ShowOverlay("预览失败", ex.Message, "RDP 未连接", "抓帧或解码出错，详见窗口底部状态。");
-        }
-        finally
-        {
-            _capturing = false;
-        }
+        var size = new FileInfo(response.Message).Length / 1024;
+        ActionText.Text = $"已抓一张：{Path.GetFileName(response.Message)}（{size} KB，{watch.ElapsedMilliseconds} ms）";
     }
 
     /// <summary>Host 不在时的统一表现：卡片换成"需要管理员"，主按钮改成拉起后台服务。</summary>
     private void ShowHostMissing()
     {
         _hostMissing = true;
-        _timer.Stop();
+        _previewing = false;
+        ClearFrame();
         SyncPreviewButtons();
         ShowOverlay(
             "后台服务未运行",
             "点下面的按钮拉起 AgentDesk.Host，它会弹一次 UAC，点「是」即可；控制台本身不提权。",
             "需要管理员权限",
-            "Host 负责创建子会话、屏蔽输入，这些操作普通权限做不到。会话建好后这里会自动换成画面。");
+            "Host 负责创建子会话、把 Agent 拉进会话，这些操作普通权限做不到。会话建好后这里会自动换成画面。");
         StatusText.Text = "后台服务未运行。";
         StatusDot.Fill = new SolidColorBrush(Microsoft.UI.Colors.Gray);
     }
 
     private void ShowOverlay(string title, string subtitle, string infoTitle, string infoLine)
     {
+        // 状态卡出现就意味着没有活画面：把原生画面窗口也藏掉，黑底不透明，绝不残留上一帧。
+        ClearFrame();
         CardTitle.Text = title;
         CardSubtitle.Text = subtitle;
         CardInfoTitle.Text = infoTitle;
@@ -582,26 +954,23 @@ public sealed partial class MainWindow : Window
         OverlayHost.Visibility = Visibility.Visible;
     }
 
-    private string PreviewPath()
+    /// <summary>撤掉所有画面来源（旧截图和原生窗口），画面区回到纯黑。</summary>
+    private void ClearFrame()
     {
-        var directory = ShotDirectory();
-        Directory.CreateDirectory(directory);
-        _frameSlot = (_frameSlot + 1) % 2;
-        return Path.Combine(directory, $"preview-{_frameSlot}.png");
+        PreviewImage.Source = null;
+        HideSurface();
     }
-
-
 
     private static string ShotDirectory() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDesk", "shots");
 
-    /// <summary>启动流程：查到 Host 和 Agent 就自动开始预览，省掉一次点击。</summary>
+    /// <summary>启动流程：Host 在跑就直接接上画面，省掉一次点击。</summary>
     private async Task LoadAsync()
     {
         await RefreshStatusAsync();
         if (IpcClient.IsHostRunning())
         {
-            StartPreview();
+            await StartPreviewAsync();
         }
     }
 
@@ -614,7 +983,7 @@ public sealed partial class MainWindow : Window
         }
 
         _hostMissing = false;
-        CardPrimaryButton.Content = _timer.IsEnabled ? "暂停预览" : "开始预览";
+        CardPrimaryButton.Content = _previewing ? "暂停预览" : "开始预览";
 
         try
         {
@@ -634,23 +1003,29 @@ public sealed partial class MainWindow : Window
                 ? Windows.UI.Color.FromArgb(255, 76, 175, 80)
                 : Windows.UI.Color.FromArgb(255, 205, 70, 66));
 
-            if (running && _agent.Connected)
+            if (running)
             {
-                CardInfoTitle.Text = "会话运行中，等待首帧";
+                // 会话在跑：画面由原生窗口直接显示，状态卡收起来。
                 CardInfoLine.Text = details;
-                if (_frames == 0 && OverlayHost.Visibility == Visibility.Visible)
+                if (_previewing)
                 {
-                    CardTitle.Text = "子会话已启动，等待画面";
-                    CardSubtitle.Text = "Agent 已连入，正在取第一帧。";
+                    OverlayHost.Visibility = Visibility.Collapsed;
+                    if (!_surfaceVisible)
+                    {
+                        ShowSurface();
+                    }
+                }
+
+                if (!_agent.Connected)
+                {
+                    ActionText.Text = "会话在跑，但 Agent 未连入：画面仍然是原生的，只是暂时不能操作。";
                 }
             }
             else
             {
                 ShowOverlay(
-                    running ? "Agent 未连入" : "子会话未就绪",
-                    running
-                        ? "会话在跑，但子会话里的 Agent 没有连上 Host。"
-                        : "点“开始预览”会重新建会话；若持续失败，看底部状态里的最近错误。",
+                    "子会话未就绪",
+                    "点“开始预览”会重新接上画面；若持续失败，看底部状态里的最近错误。",
                     "RDP 未连接",
                     details + (_status.LastError is null ? string.Empty : $" · 最近错误：{_status.LastError}"));
             }

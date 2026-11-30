@@ -15,6 +15,9 @@ namespace AgentDesk.Agent;
 /// </summary>
 internal static class Program
 {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool FreeConsole();
+
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -30,6 +33,9 @@ internal static class Program
 
         Console.WriteLine($"AgentDesk.Agent pid={Environment.ProcessId} session={sessionId}");
 
+        // 子会话里是一张"给人看"的桌面，Agent 的黑色控制台窗口很碍事，起来之后就摘掉。
+        ConsoleFlush();
+
         var heartbeat = new Thread(() => Heartbeat(heartbeatPath, sessionId));
         heartbeat.IsBackground = true;
         heartbeat.Start();
@@ -42,6 +48,19 @@ internal static class Program
         }
 
         return RunLoop(endpoint, sessionId);
+    }
+
+    private static void ConsoleFlush()
+    {
+        try
+        {
+            FreeConsole();
+            Console.SetOut(System.IO.StreamWriter.Null);
+        }
+        catch (Exception)
+        {
+            // 摘不掉就留着，不影响功能。
+        }
     }
 
     private static IpcEndpoint? WaitEndpoint(TimeSpan timeout)

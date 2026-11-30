@@ -20,6 +20,7 @@ internal static class NativeInput
     private const uint MouseMiddleUp = 0x0040;
     private const uint MouseVirtualDesk = 0x4000;
     private const uint MouseAbsolute = 0x8000;
+    private const uint MouseWheel = 0x0800;
 
     private const uint KeyUp = 0x0002;
     private const uint KeyUnicode = 0x0004;
@@ -195,6 +196,16 @@ internal static class NativeInput
             MouseEvent(down),
             MouseEvent(up),
         });
+    }
+
+    /// <summary>在指定坐标滚轮。<paramref name="delta"/> 正数向上滚、负数向下滚，一格 120。</summary>
+    public static void Wheel(int x, int y, int delta)
+    {
+        var (dx, dy) = Normalize(x, y);
+        var wheel = MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy);
+        wheel.Union.Mouse.Flags |= MouseWheel;
+        wheel.Union.Mouse.MouseData = unchecked((uint)delta);
+        Send(new[] { wheel });
     }
 
     /// <summary>按 Unicode 直接输入文本，绕开输入法。</summary>

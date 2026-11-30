@@ -66,9 +66,34 @@ internal static class Program
         };
 
         // 健康检查：子会话可能被系统注销（锁屏、RDP 连接断掉等），Host 必须知道，不能一直报 Running。
+        // 顺带盯 Agent：会话还在、Agent 掉了（进程被关或崩了）就补一次，不然界面永远停在"Agent 未连入"。
+        var lastAgentRevive = DateTime.MinValue;
+        var lastSessionState = string.Empty;
+        var lastRecover = DateTime.MinValue;
         var guard = new System.Windows.Forms.Timer { Interval = 3000 };
-        guard.Tick += (_, _) =>
+        guard.Tick += async (_, _) =>
         {
+            // 上一轮"等会话出现"超时了，但会话后来还是被控制台连了出来：接着走，不要死在 Failed。
+            if (controller.State == SessionState.Failed
+                && controller.LastError is { } error
+                && error.Contains("超时", StringComparison.Ordinal)
+                && ChildSessionApi.TryGetId(out _)
+                && DateTime.Now - lastRecover > TimeSpan.FromSeconds(5))
+            {
+                lastRecover = DateTime.Now;
+                Logger.Write("会话已经出现，但上一轮等待超时了，重新走一遍启动流程");
+                try
+                {
+                    await controller.StartAsync();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Write("重试启动失败：" + ex.GetBaseException().Message);
+                }
+
+                return;
+            }
+
             if (controller.State is not (SessionState.Running or SessionState.Ready or SessionState.Launching))
             {
                 return;
@@ -80,11 +105,28 @@ internal static class Program
                 return;
             }
 
-            // 会话还在但已经断开（Disc）：进程可能还活着，但画面和输入都没了，不能继续报 Running。
+            // 会话断开（Disconnected）是正常的：控制台的画面窗口关掉/重连时都会短暂断开，
+            // 子会话本身还活着、Agent 还在跑，不能当成"会话没了"。只有会话真的不存在才算丢失。
             var state = ChildSessionApi.GetStateName(sessionId);
-            if (state is "Disconnected" or "Down")
+            if (!string.Equals(state, lastSessionState, StringComparison.Ordinal))
             {
-                controller.MarkLost($"子会话 {sessionId} 已断开连接（{state}）");
+                lastSessionState = state;
+                Logger.Write($"会话 {sessionId} 状态 -> {state}");
+            }
+
+            if (controller.State == SessionState.Running && !agentChannel.Status().Connected
+                && DateTime.Now - lastAgentRevive > TimeSpan.FromSeconds(15))
+            {
+                lastAgentRevive = DateTime.Now;
+                Logger.Write($"会话 {sessionId} 里的 Agent 不在了，尝试补拉起");
+                try
+                {
+                    await controller.RelaunchAgentAsync();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Write("补拉起 Agent 异常：" + ex.GetBaseException().Message);
+                }
             }
         };
         guard.Start();

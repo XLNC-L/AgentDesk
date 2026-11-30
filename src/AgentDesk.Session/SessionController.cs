@@ -64,14 +64,13 @@ public sealed class SessionController
 
         _log("子会话能力已开启");
 
-        // 每个用户同时只能有一个子会话，残留会话必须先处理，否则 Connect 会失败。
-        // 但残留不等于"我们的"：也可能是 BetterGI 的桌面分身，不能直接注销掉。
+        // 每个用户同时只能有一个子会话。现在会话由控制台自己的 RDP 控件创建（原生画面），
+        // Host 不再抢这个连接：已有会话能复用就复用，只有它属于 BetterGI 时才拒绝。
         if (ChildSessionApi.TryGetId(out var existing))
         {
             var state = ChildSessionApi.GetStateName(existing);
             var processes = ChildSessionApi.GetProcessNames(existing);
-            _log($"检测到残留子会话 {existing}：状态 {state}，进程 {processes.Count} 个" +
-                 (processes.Count == 0 ? string.Empty : "（" + string.Join(",", processes.Take(8)) + "）"));
+            _log($"检测到已有子会话 {existing}：状态 {state}，进程 {processes.Count} 个");
 
             var owner = ResidualSessionPolicy.Detect(processes);
             if (owner != ResidualOwner.Unknown)
@@ -81,35 +80,28 @@ public sealed class SessionController
                 throw new InvalidOperationException(LastError);
             }
 
-            _log($"注销残留子会话 {existing}（{ResidualSessionPolicy.Describe(owner, existing)}）");
-            ChildSessionApi.Logoff(existing);
-            var waitUntil = DateTime.Now + TimeSpan.FromSeconds(6);
-            while (DateTime.Now < waitUntil && ChildSessionApi.TryGetId(out _))
-            {
-                await Task.Delay(200).ConfigureAwait(true);
-            }
+            _log($"复用已有子会话 {existing}");
         }
 
+        // 画面和连接都归控制台，Host 只等"会话出现"再往里拉起 Agent。
         Transition(SessionState.Connecting);
-        _window.ConnectToChildSession(_options.DesktopWidth, _options.DesktopHeight);
+        _log("等待控制台连接子会话（画面由控制台的原生 RDP 控件渲染）");
 
-        Transition(SessionState.WaitingForSession);
-        var deadline = DateTime.Now + _options.BindTimeout;
+        var deadline = DateTime.Now + TimeSpan.FromSeconds(120);
         while (DateTime.Now < deadline)
         {
-            // 连上后立刻查会失败：系统还在注册会话，必须轮询。
-            if (_window.IsConnected && ChildSessionApi.TryGetId(out var id))
+            if (ChildSessionApi.TryGetId(out var id) && id != 0)
             {
                 ChildSessionId = id;
                 break;
             }
 
-            await Task.Delay(250).ConfigureAwait(true);
+            await Task.Delay(300).ConfigureAwait(true);
         }
 
         if (ChildSessionId == 0)
         {
-            LastError = $"等待子会话注册超时（{_options.BindTimeout.TotalSeconds:0} 秒）。";
+            LastError = "等待子会话出现超时（控制台的画面窗口没有连上）。";
             Transition(SessionState.Failed);
             throw new InvalidOperationException(LastError);
         }
@@ -125,11 +117,17 @@ public sealed class SessionController
         }
 
         await LaunchAsync().ConfigureAwait(true);
-        _window.SetInputBlocked(false);
-        InputBlocked = false;
+
+        // 输入屏蔽是控制台的事：RDP 控件的 Input Capture Window 由画面上那个进程自己关掉，
+        // 提权端碰不到它（UIPI），也不该去碰。
+        InputBlocked = true;
+        _log("输入屏蔽随控制台的画面窗口生效（Agent 注入通道不受影响）");
     }
 
-    /// <summary>屏蔽 / 放开本机输入。</summary>
+    /// <summary>
+    /// 输入屏蔽现在由控制台的画面窗口自己完成（它才拿得到 RDP 控件的 Input Capture Window）。
+    /// Host 这边只记录状态，保证旧的调用方不会以为它改动了什么。
+    /// </summary>
     public bool SetInputBlocked(bool blocked)
     {
         if (ChildSessionId == 0)
@@ -137,13 +135,11 @@ public sealed class SessionController
             return false;
         }
 
-        var ok = _window.SetInputBlocked(blocked);
-        if (ok)
-        {
-            InputBlocked = blocked;
-        }
-
-        return ok;
+        InputBlocked = true;
+        _log(blocked
+            ? "输入屏蔽请求：RDP 输入窗口始终关闭，键鼠不会被吸进子会话"
+            : "忽略放开输入请求：RDP 输入捕获会抢走本机键鼠，控制台必须自己转发输入");
+        return true;
     }
 
     /// <summary>抓一张画面写到 <paramref name="directory"/>，返回文件路径。</summary>
@@ -194,6 +190,37 @@ public sealed class SessionController
         ChildSessionId = 0;
         InputBlocked = false;
         Transition(SessionState.LoggedOff);
+    }
+
+    /// <summary>
+    /// 会话还在、只是里面的 Agent 掉了（进程被关、崩溃等）：在这个已有会话里重新拉起 Agent。
+    /// 重建整个会话代价太大（要重新登录），这里只补进程。
+    /// </summary>
+    public async Task<bool> RelaunchAgentAsync()
+    {
+        if (State != SessionState.Running || ChildSessionId == 0 || string.IsNullOrEmpty(_options.TargetPath))
+        {
+            return false;
+        }
+
+        var sessionId = ChildSessionId;
+        var path = _options.TargetPath;
+
+        try
+        {
+            var task = await Task.Run(() =>
+                _launcher.LaunchInSession(sessionId, path, _options.TargetArguments, Path.GetDirectoryName(path)))
+                .ConfigureAwait(true);
+            _launcher.Delete(task);
+        }
+        catch (Exception ex)
+        {
+            _log("重新拉起 Agent 失败：" + ex.GetBaseException().Message);
+            return false;
+        }
+
+        _log($"已在会话 {sessionId} 重新拉起 Agent");
+        return true;
     }
 
     private async Task WaitForShellAsync()

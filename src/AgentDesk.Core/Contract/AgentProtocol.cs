@@ -20,6 +20,9 @@ public static class AgentCommands
     /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle"}</c></summary>
     public const string Click = "click";
 
+    /// <summary>滚轮：<c>{"x":0,"y":0,"delta":120}</c>。</summary>
+    public const string Wheel = "wheel";
+
     /// <summary>输入文本（走 KEYEVENTF_UNICODE，不受输入法影响）。参数：<c>{"text":"..."}</c></summary>
     public const string Type = "type";
 

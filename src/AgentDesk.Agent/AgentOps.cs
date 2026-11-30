@@ -66,8 +66,11 @@ internal static class AgentOps
         public int Bottom;
     }
 
-    /// <summary>抓整屏（虚拟桌面范围）到 PNG。</summary>
-    public static string Capture(string path)
+    /// <summary>
+    /// 抓整屏（虚拟桌面范围）。<paramref name="maxWidth"/> &gt; 0 时先等比缩小再存，
+    /// <paramref name="jpeg"/> 为真时按 JPEG 编码（控制台预览要的是"够快"，不是无损）。
+    /// </summary>
+    public static string Capture(string path, int maxWidth = 0, bool jpeg = false)
     {
         var left = GetSystemMetrics(SmXVirtualScreen);
         var top = GetSystemMetrics(SmYVirtualScreen);
@@ -77,38 +80,96 @@ internal static class AgentOps
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
         using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        using var graphics = Graphics.FromImage(bitmap);
-        var destination = graphics.GetHdc();
-        var source = GetDC(IntPtr.Zero);
+        using (var graphics = Graphics.FromImage(bitmap))
+        {
+            var destination = graphics.GetHdc();
+            var source = GetDC(IntPtr.Zero);
+            try
+            {
+                if (!BitBlt(destination, 0, 0, width, height, source, left, top, SrcCopy | CaptureBlt))
+                {
+                    throw new InvalidOperationException("BitBlt 失败，错误码 " + Marshal.GetLastWin32Error());
+                }
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, source);
+                graphics.ReleaseHdc(destination);
+            }
+        }
+
+        // 缩到一个合适的宽度：控制台最宽也就一千多像素，原尺寸 2560 宽的 PNG 编码太慢。
+        var scaled = maxWidth > 0 && width > maxWidth ? Downscale(bitmap, maxWidth) : null;
+        var target = scaled ?? bitmap;
+
         try
         {
-            if (!BitBlt(destination, 0, 0, width, height, source, left, top, SrcCopy | CaptureBlt))
+            // 预览时会用固定路径反复覆盖，可能撞上读取方持有文件；重试三次足够。
+            for (var attempt = 1; attempt <= 3; attempt++)
             {
-                throw new InvalidOperationException("BitBlt 失败，错误码 " + Marshal.GetLastWin32Error());
+                try
+                {
+                    if (jpeg)
+                    {
+                        SaveJpeg(target, path);
+                    }
+                    else
+                    {
+                        target.Save(path, ImageFormat.Png);
+                    }
+
+                    return path;
+                }
+                catch (Exception) when (attempt < 3)
+                {
+                    Thread.Sleep(60);
+                }
             }
+
+            if (jpeg)
+            {
+                SaveJpeg(target, path);
+            }
+            else
+            {
+                target.Save(path, ImageFormat.Png);
+            }
+
+            return path;
         }
         finally
         {
-            ReleaseDC(IntPtr.Zero, source);
-            graphics.ReleaseHdc(destination);
+            scaled?.Dispose();
         }
+    }
 
-        // 预览时会用固定路径反复覆盖，可能撞上读取方持有文件；重试三次足够。
-        for (var attempt = 1; attempt <= 3; attempt++)
+    private static Bitmap Downscale(Bitmap source, int maxWidth)
+    {
+        var scale = maxWidth / (double)source.Width;
+        var targetWidth = Math.Max(1, maxWidth);
+        var targetHeight = Math.Max(1, (int)Math.Round(source.Height * scale));
+
+        var target = new Bitmap(targetWidth, targetHeight, PixelFormat.Format32bppArgb);
+        using var graphics = Graphics.FromImage(target);
+        graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+        graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighSpeed;
+        graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+        graphics.DrawImage(source, 0, 0, targetWidth, targetHeight);
+        return target;
+    }
+
+    private static void SaveJpeg(Bitmap bitmap, string path)
+    {
+        var codec = ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+        if (codec is null)
         {
-            try
-            {
-                bitmap.Save(path, ImageFormat.Png);
-                return path;
-            }
-            catch (Exception) when (attempt < 3)
-            {
-                Thread.Sleep(60);
-            }
+            bitmap.Save(path, ImageFormat.Jpeg);
+            return;
         }
 
-        bitmap.Save(path, ImageFormat.Png);
-        return path;
+        using var parameters = new EncoderParameters(1);
+        parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 72L);
+        bitmap.Save(path, codec, parameters);
     }
 
     /// <summary>枚举顶层可见窗口，给出 agent 判断当前界面所需的最小信息。</summary>
@@ -162,7 +223,12 @@ internal static class AgentOps
         {
             case "capture":
                 var path = arguments.GetProperty("path").GetString() ?? DefaultShotPath();
-                return (true, Capture(path));
+                var maxWidth = arguments.TryGetProperty("maxWidth", out var widthArg) ? widthArg.GetInt32() : 0;
+                var jpeg = path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                           || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                           || (arguments.TryGetProperty("format", out var formatArg)
+                               && string.Equals(formatArg.GetString(), "jpeg", StringComparison.OrdinalIgnoreCase));
+                return (true, Capture(path, maxWidth, jpeg));
 
             case "move":
                 NativeInput.MoveTo(Require(arguments, "x"), Require(arguments, "y"));
@@ -174,6 +240,13 @@ internal static class AgentOps
                     Require(arguments, "y"),
                     arguments.TryGetProperty("button", out var button) ? button.GetString() ?? "left" : "left");
                 return (true, "已点击");
+
+            case "wheel":
+                NativeInput.Wheel(
+                    Require(arguments, "x"),
+                    Require(arguments, "y"),
+                    arguments.TryGetProperty("delta", out var delta) ? delta.GetInt32() : 120);
+                return (true, "已滚轮");
 
             case "type":
                 NativeInput.TypeText(arguments.GetProperty("text").GetString() ?? string.Empty);

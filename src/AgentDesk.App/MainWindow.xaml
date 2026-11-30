@@ -66,12 +66,22 @@
         <Grid Grid.Row="1" Padding="16,0,16,8">
             <Border CornerRadius="8" Background="#0B0B0B"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                <Grid>
+                <Grid x:Name="SurfaceHost" SizeChanged="OnSurfaceHostSizeChanged">
                     <Image x:Name="PreviewImage" Stretch="Uniform" />
 
                     <!-- 透明输入层：负责把窗口内的点映射成子会话坐标 -->
                     <Grid x:Name="InputLayer" Background="Transparent"
-                          PointerPressed="OnPreviewPointerPressed" />
+                          PointerPressed="OnPreviewPointerPressed"
+                          PointerMoved="OnPreviewPointerMoved"
+                          PointerWheelChanged="OnPreviewPointerWheel"
+                          PointerReleased="OnPreviewPointerReleased" />
+
+                    <!-- 键盘中转：平时不可见，点一下画面就把焦点给它，按键再转发到子会话 -->
+                    <TextBox x:Name="KeySink" Width="1" Height="1" Opacity="0"
+                             IsSpellCheckEnabled="False" IsReadOnly="False"
+                             HorizontalAlignment="Left" VerticalAlignment="Top"
+                             TextChanged="OnKeySinkTextChanged"
+                             KeyDown="OnKeySinkKeyDown" />
 
                     <Border x:Name="WatchBadge" Visibility="Collapsed"
                             HorizontalAlignment="Right" VerticalAlignment="Top"
@@ -84,7 +94,7 @@
                         </StackPanel>
                     </Border>
 
-                    <Grid x:Name="OverlayHost" Background="#B3000000">
+                    <Grid x:Name="OverlayHost" Background="#FF000000">
                         <Border MaxWidth="560" CornerRadius="8" Padding="28,26"
                                 HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

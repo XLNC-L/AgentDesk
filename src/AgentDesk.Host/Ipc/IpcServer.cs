@@ -212,6 +212,14 @@ internal sealed class IpcServer
                     JsonOptions);
 
             case Commands.Snapshot:
+                // Host 的 RDP 窗口已被移到屏幕外，只用来维持会话；真实画面一律取子会话里的 Agent 抓屏。
+                if (_agent.Status().Connected)
+                {
+                    var snapshotPath = OptionalString(arguments, "path")
+                                       ?? Path.Combine(_shotDirectory, $"snap-{DateTime.Now:HHmmssfff}.png");
+                    return Forward(AgentCommands.Capture, new { path = snapshotPath });
+                }
+
                 var path = _controller.Snapshot(_shotDirectory);
                 return JsonSerializer.Serialize(new ResponseDto(path is not null, path), JsonOptions);
 
@@ -247,8 +255,9 @@ internal sealed class IpcServer
             case Commands.AgentCapture:
                 // 预览是连续的，调用方会给固定路径反复覆盖；没给才按时间戳新建。
                 var shotPath = OptionalString(arguments, "path")
-                               ?? Path.Combine(_shotDirectory, $"agent-{DateTime.Now:HHmmssfff}.png");
-                return Forward(AgentCommands.Capture, new { path = shotPath });
+                               ?? Path.Combine(_shotDirectory, $"agent-{DateTime.Now:HHmmssfff}.jpg");
+                var maxWidth = Int(arguments, "maxWidth");
+                return Forward(AgentCommands.Capture, new { path = shotPath, maxWidth });
 
             case Commands.AgentMove:
                 return Forward(AgentCommands.Move, new
@@ -263,6 +272,14 @@ internal sealed class IpcServer
                     x = Int(arguments, "x"),
                     y = Int(arguments, "y"),
                     button = arguments.TryGetProperty("button", out var button) ? button.GetString() : "left",
+                });
+
+            case Commands.AgentWheel:
+                return Forward(AgentCommands.Wheel, new
+                {
+                    x = Int(arguments, "x"),
+                    y = Int(arguments, "y"),
+                    delta = Int(arguments, "delta"),
                 });
 
             case Commands.AgentType:

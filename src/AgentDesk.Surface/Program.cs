@@ -1,3 +1,4 @@
+using System.Drawing.Drawing2D;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -116,12 +117,12 @@ internal sealed class SurfaceSession : ApplicationContext
     private const int WmAppPip = 0x8000 + 3;
     private const int WmAppRestore = 0x8000 + 4;
 
-    // 画中画的可塑范围：始终 16:9，宽 480–1280（高 270–720）。再小看不清里面，再大就盖满屏幕。
+    // 画中画的可塑范围：始终 16:9，宽 480–1600（高 270–900）。再小看不清里面，再大就盖满屏幕。
     private const int PipMinWidth = 480;
-    private const int PipMaxWidth = 1280;
+    private const int PipMaxWidth = 1600;
 
-    /// <summary>拖动边缘的判定宽度：贴着画面外沿 8 像素以内算改大小，往里算搬窗口。</summary>
-    private const int PipEdgeBand = 8;
+    /// <summary>拖动边缘的判定宽度：贴着画面外沿 10 像素以内算改大小，往里算搬窗口。</summary>
+    private const int PipEdgeBand = 10;
 
     /// <summary>按下之后指针要挪过这么远才算拖动，否则当普通点击。</summary>
     private const int PipDragThreshold = 5;
@@ -143,8 +144,9 @@ internal sealed class SurfaceSession : ApplicationContext
 
     private enum DragKind { None, Pending, Move, Resize }
 
-    private readonly Panel _bar = new();
-    private readonly Button _restore = new();
+    // 悬停时盖在画面上的两层：dim 是半透明黑（压暗画面、接鼠标），bar 是右上角那颗「恢复原样」。
+    private readonly PipDim _dim = new();
+    private readonly PipBar _bar = new();
     private readonly System.Windows.Forms.Timer _hover = new() { Interval = 220 };
     private DragKind _drag;
     private int _dragEdges;          // 位标记：1 左、2 右、4 上、8 下
@@ -168,7 +170,7 @@ internal sealed class SurfaceSession : ApplicationContext
         _rdp.Dock = DockStyle.Fill;
         _rdp.BackColor = Color.Black;
         _frame.Controls.Add(_rdp);
-        BuildPipBar();
+        BuildPipOverlay();
 
         // 顶层但没有边框：只是"贴在控制台画面区上的一块玻璃"。
         // 不加 WS_EX_TRANSPARENT：跨进程的鼠标穿透系统不给，所以自己接事件再转发。
@@ -210,13 +212,12 @@ internal sealed class SurfaceSession : ApplicationContext
                     SetWindowLongPtr(_frame.Handle, GwlpHWndParent, 0);
                     SetWindowPos(_frame.Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
                     PlaceBar();
-                    _bar.Visible = true;
-                    _bar.BringToFront();
-                    Program.Log("画中画：独立置顶小窗，输入已停止转发（可拖窗口、拖边缩放）");
+                    ShowOverlay(true);
+                    Program.Log("画中画：独立置顶小窗，悬停出「恢复原样」、贴边可缩放（输入不转发）");
                 }
                 else
                 {
-                    _bar.Visible = false;
+                    ShowOverlay(false);
                     _drag = DragKind.None;
                     _dragEdges = 0;
                     ReleaseCapture();
@@ -252,49 +253,63 @@ internal sealed class SurfaceSession : ApplicationContext
         base.ExitThreadCore();
     }
 
-    /// <summary>画中画右上角的浮层：只有一个「恢复原样」，浮在画面之上，随窗口缩放贴回右上角。</summary>
-    private void BuildPipBar()
+    /// <summary>
+    /// 悬停时的两层叠加：<c>_dim</c> 是压在画面上的一层半透明黑，顺便接住鼠标（搬窗口、拖边）；
+    /// <c>_bar</c> 是右上角那颗自绘的「恢复原样」。两层都是 WS_EX_LAYERED 子窗口，
+    /// 这样半透明是真的叠在 RDP 画面上，而不是叠在窗体背景上变成一块死黑。
+    /// </summary>
+    private void BuildPipOverlay()
     {
-        _restore.Text = "恢复原样";
-        _restore.Dock = DockStyle.Fill;
-        _restore.FlatStyle = FlatStyle.Flat;
-        _restore.FlatAppearance.BorderSize = 0;
-        _restore.BackColor = Color.FromArgb(52, 52, 56);
-        _restore.ForeColor = Color.White;
-        _restore.Font = new Font("Microsoft YaHei UI", 9F);
-        _restore.Cursor = Cursors.Hand;
-        _restore.Click += (_, _) =>
-        {
-            Program.Log("画中画：用户点了「恢复原样」");
-            _bar.Visible = false;
-            PostMessage(_parent, WmAppRestore, IntPtr.Zero, IntPtr.Zero);
-        };
+        _dim.Dock = DockStyle.Fill;
+        _dim.Visible = false;
+        _frame.Controls.Add(_dim);
+        _dim.BringToFront();
 
-        _bar.Size = new Size(112, 34);
-        _bar.BackColor = Color.FromArgb(44, 44, 48);
+        _dim.MouseDown += (_, _) => BeginPipDrag();
+        _dim.MouseMove += (_, _) => PipPointerMove();
+        _dim.MouseUp += (_, _) => EndPipDrag();
+
         _bar.Visible = false;
-        _bar.Controls.Add(_restore);
-
+        _bar.Cursor = Cursors.Hand;
         _frame.Controls.Add(_bar);
-    }
-
-    private void PlaceBar()
-    {
-        var client = _frame.ClientSize;
-        _bar.Size = new Size(112, 34);
-        _bar.Location = new Point(Math.Max(8, client.Width - _bar.Width - 12), 12);
         _bar.BringToFront();
 
-        var region = CreateRoundRectRgn(0, 0, _bar.Width + 1, _bar.Height + 1, 10, 10);
-        if (region == IntPtr.Zero)
+        _bar.Click += (_, _) =>
+        {
+            Program.Log("画中画：用户点了「恢复原样」");
+            ShowOverlay(false);
+            PostMessage(_parent, WmAppRestore, IntPtr.Zero, IntPtr.Zero);
+        };
+    }
+
+    private void ShowOverlay(bool show)
+    {
+        if (_dim.Visible == show && _bar.Visible == show)
         {
             return;
         }
 
-        var previous = _bar.Region;
-        _bar.Region = Region.FromHrgn(region);
-        DeleteObject(region);   // Region.FromHrgn 会自己复制一份，原本的 hrgn 要还回去。
-        previous?.Dispose();
+        if (show)
+        {
+            PlaceBar();
+            _dim.Visible = true;
+            _bar.Visible = true;
+            _bar.BringToFront();
+        }
+        else
+        {
+            _bar.Visible = false;
+            _dim.Visible = false;
+        }
+    }
+
+    /// <summary>「恢复原样」贴在右上角，离边 12 像素；窗口一缩放就重新贴一次。</summary>
+    private void PlaceBar()
+    {
+        var client = _frame.ClientSize;
+        _bar.Size = PipBar.Size_;
+        _bar.Location = new Point(Math.Max(8, client.Width - _bar.Width - 12), 12);
+        _bar.BringToFront();
     }
 
     private void TrackHover()
@@ -304,22 +319,7 @@ internal sealed class SurfaceSession : ApplicationContext
             return;
         }
 
-        var over = _frame.Bounds.Contains(Cursor.Position);
-        if (over == _bar.Visible)
-        {
-            return;
-        }
-
-        if (over)
-        {
-            PlaceBar();
-            _bar.BringToFront();
-            _bar.Visible = true;
-        }
-        else
-        {
-            _bar.Visible = false;
-        }
+        ShowOverlay(_frame.Bounds.Contains(Cursor.Position));
     }
 
     private void Connect()
@@ -603,67 +603,85 @@ internal sealed class SurfaceSession : ApplicationContext
 
     /// <summary>
     /// 画中画里的鼠标只有两种用途：拖画面搬窗口、贴着边拖改大小。左键之外一律不理。
-    /// 按下只记位置，等指针真的挪开几个像素才认成拖动——不然一次普通点击也会把窗口带跑。
-    /// 捕获设在按下时那个子窗口上，这样拖到窗口外面针脚也不会丢。
+    /// 两条入口（画面上那层遮罩，以及遮罩还没出来时直接落在 RDP 控件上的事件）都走这三个方法。
     /// </summary>
     private void HandlePipMouse(IntPtr window, int message, IntPtr wParam)
     {
-        var point = ScreenPoint();
-
         switch (message)
         {
             case WmMouseMove:
-                if (_drag == DragKind.None)
-                {
-                    UpdatePipCursor(point);
-                    break;
-                }
-
-                if (_drag == DragKind.Pending)
-                {
-                    var moved = Math.Abs(Cursor.Position.X - _dragStart.X)
-                                + Math.Abs(Cursor.Position.Y - _dragStart.Y);
-                    if (moved < PipDragThreshold)
-                    {
-                        break;
-                    }
-
-                    _drag = _dragEdges != 0 ? DragKind.Resize : DragKind.Move;
-
-                    // 拖的时候先把浮层收起来：它贴在右上角，正好压在角上那条缩放区，
-                    // 松手落在它上面还会误触「恢复原样」。
-                    _bar.Visible = false;
-                    _suppressBar = true;
-                    Program.Log($"画中画拖拽开始：{(_drag == DragKind.Resize ? "改大小" : "搬窗口")} edges={_dragEdges}");
-                }
-
-                DragPip(point);
+                PipPointerMove();
                 break;
 
             case WmLButtonDown:
-                _dragStart = Cursor.Position;
-                _dragBounds = _frame.Bounds;
-                _dragEdges = Edges(point);
-                _drag = DragKind.Pending;
-                SetCapture(window);
+                BeginPipDrag();
                 break;
 
             case WmLButtonUp:
-                if (_drag != DragKind.None)
-                {
-                    if (_drag != DragKind.Pending)
-                    {
-                        Program.Log($"画中画尺寸/位置：{_frame.Bounds.X},{_frame.Bounds.Y} {_frame.Bounds.Width}×{_frame.Bounds.Height}");
-                    }
-
-                    _drag = DragKind.None;
-                    _dragEdges = 0;
-                    _suppressBar = false;
-                    ReleaseCapture();
-                }
-
+                EndPipDrag();
                 break;
         }
+    }
+
+    /// <summary>按下只记位置，等指针真的挪开几个像素才认成拖动——不然一次普通点击也会把窗口带跑。</summary>
+    private void BeginPipDrag()
+    {
+        _dragStart = Cursor.Position;
+        _dragBounds = _frame.Bounds;
+        _dragEdges = Edges(ScreenPoint());
+        _drag = DragKind.Pending;
+
+        // 捕获设在遮罩上：拖到窗口外面指针也不会丢。
+        _dim.Capture = true;
+    }
+
+    private void PipPointerMove()
+    {
+        var point = ScreenPoint();
+
+        if (_drag == DragKind.None)
+        {
+            UpdatePipCursor(point);
+            return;
+        }
+
+        if (_drag == DragKind.Pending)
+        {
+            var moved = Math.Abs(Cursor.Position.X - _dragStart.X)
+                        + Math.Abs(Cursor.Position.Y - _dragStart.Y);
+            if (moved < PipDragThreshold)
+            {
+                return;
+            }
+
+            _drag = _dragEdges != 0 ? DragKind.Resize : DragKind.Move;
+
+            // 拖的时候先把「恢复原样」收起来：它贴在右上角，正好压在角上那条缩放区，
+            // 松手落在它上面还会误触。遮罩本身留着——它在最上面，收了就没法继续拖。
+            _bar.Visible = false;
+            _suppressBar = true;
+            Program.Log($"画中画拖拽开始：{(_drag == DragKind.Resize ? "改大小" : "搬窗口")} edges={_dragEdges}");
+        }
+
+        DragPip(point);
+    }
+
+    private void EndPipDrag()
+    {
+        if (_drag == DragKind.None)
+        {
+            return;
+        }
+
+        if (_drag != DragKind.Pending)
+        {
+            Program.Log($"画中画尺寸/位置：{_frame.Bounds.X},{_frame.Bounds.Y} {_frame.Bounds.Width}×{_frame.Bounds.Height}");
+        }
+
+        _drag = DragKind.None;
+        _dragEdges = 0;
+        _suppressBar = false;
+        _dim.Capture = false;
     }
 
     /// <summary>返回贴着的边：1 左、2 右、4 上、8 下，0 表示在画面中间。</summary>
@@ -695,9 +713,13 @@ internal sealed class SurfaceSession : ApplicationContext
         else if (top || bottom) cursor = Cursors.SizeNS;
         else cursor = Cursors.Default;
 
-        if (!ReferenceEquals(_rdp.Cursor, cursor))
+        if (!ReferenceEquals(_dim.Cursor, cursor))
         {
+            // 遮罩在上面，光标状态归它管；只改 Control.Cursor 要等下一次 WM_SETCURSOR 才生效，
+            // 所以顺手把当前光标也切过去，贴边时立刻能看到双箭头。
+            _dim.Cursor = cursor;
             _rdp.Cursor = cursor;
+            Cursor.Current = cursor;
         }
     }
 
@@ -713,6 +735,7 @@ internal sealed class SurfaceSession : ApplicationContext
             var x = Math.Clamp(_dragBounds.X + dx, area.Left, Math.Max(area.Left, area.Right - _dragBounds.Width));
             var y = Math.Clamp(_dragBounds.Y + dy, area.Top, Math.Max(area.Top, area.Bottom - _dragBounds.Height));
             SetWindowPos(_frame.Handle, HwndTopmost, x, y, 0, 0, SwpNoSize | SwpNoActivate);
+            _dim.Refresh();
             return;
         }
 
@@ -728,7 +751,7 @@ internal sealed class SurfaceSession : ApplicationContext
             target = (int)Math.Round(height0 * 16.0 / 9.0);
         }
 
-        // 上限不光看 1280：贴着屏幕边时别往屏幕外面长，否则窗口会被挤得往另一边跑。
+        // 上限不光看屏幕宽度和 1600：贴着屏幕边时别往屏幕外面长。
         var room = (_dragEdges & 1) != 0
             ? _dragBounds.Right - area.Left
             : area.Right - _dragBounds.X;
@@ -737,8 +760,13 @@ internal sealed class SurfaceSession : ApplicationContext
         var height = (int)Math.Round(width * 9.0 / 16.0);
 
         var left = (_dragEdges & 1) != 0 ? _dragBounds.Right - width : _dragBounds.X;
-        var top = (_dragEdges & 4) != 0 ? _dragBounds.Bottom - height : _dragBounds.Y;
-        top = Math.Clamp(top, area.Top, Math.Max(area.Top, area.Bottom - height));
+
+        // 竖直方向钉住哪条边：抓上下边就听用户的；抓左右边改宽时，离哪条屏边近就钉住哪条，
+        // 这样贴在屏幕底部的画中画放大时是往上长，而不是顶出屏幕被推上去。
+        var grabbedVertical = (_dragEdges & 12) != 0;
+        var nearBottom = _dragBounds.Top + (_dragBounds.Height / 2) > area.Top + (area.Height / 2);
+        var anchorBottom = grabbedVertical ? (_dragEdges & 8) != 0 : nearBottom;
+        var top = anchorBottom ? _dragBounds.Bottom - height : _dragBounds.Y;
 
         if (_frame.Bounds.Width != width || _frame.Bounds.Height != height)
         {
@@ -747,6 +775,11 @@ internal sealed class SurfaceSession : ApplicationContext
         }
 
         SetWindowPos(_frame.Handle, HwndTopmost, left, top, width, height, SwpNoActivate);
+
+        // 遮罩是分层子窗口：跟着窗口缩放时系统会把旧内容拉伸糊上来（一条条横向条纹），
+        // 所以每次改完尺寸都让它整块重画一次。只填一块黑 + 几条线，代价可以忽略。
+        _dim.Bounds = new Rectangle(0, 0, width, height);
+        _dim.Refresh();
     }
 
     private Point ToFramePoint(IntPtr window, IntPtr lParam)
@@ -922,6 +955,186 @@ internal sealed class SurfaceForm : Form
     {
         Hook?.Invoke(message);
         base.WndProc(ref message);
+    }
+}
+
+/// <summary>给子窗口开 WS_EX_LAYERED 并设整体透明度：这样半透明才是叠在 RDP 画面上，而不是叠在窗体背景上。</summary>
+internal static class Layered
+{
+    public const int WsExLayered = 0x00080000;
+    private const int LwaAlpha = 0x00000002;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetLayeredWindowAttributes(IntPtr window, uint key, byte alpha, uint flags);
+
+    public static void Enable(IntPtr window, byte alpha) => SetLayeredWindowAttributes(window, 0, alpha, LwaAlpha);
+}
+
+internal static class Shapes
+{
+    public static GraphicsPath Rounded(Rectangle bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        var d = radius * 2;
+        if (d <= 0 || bounds.Width <= d || bounds.Height <= d)
+        {
+            path.AddRectangle(bounds);
+            return path;
+        }
+
+        path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+}
+
+/// <summary>
+/// 悬停时压在画面上的一层半透明黑：把画面压暗、把注意力引到操作上，顺便接住鼠标
+/// （画中画里鼠标只用来搬窗口和拖边）。四周画一圈细边、四角画短记号，
+/// 明示"贴边可以按住改大小"。
+/// </summary>
+internal sealed class PipDim : Control
+{
+    private const byte DimAlpha = 150;
+
+    public PipDim()
+    {
+        SetStyle(
+            ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer,
+            true);
+        BackColor = Color.Black;
+        Visible = false;
+        TabStop = false;
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            parameters.ExStyle |= Layered.WsExLayered;
+            return parameters;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Layered.Enable(Handle, DimAlpha);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var graphics = e.Graphics;
+
+        // 整块压黑：窗口本身带 58% 透明度，所以这里涂满黑就是"压暗"，不会把画面涂死。
+        graphics.Clear(Color.Black);
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+        using (var border = new Pen(Color.FromArgb(70, 255, 255, 255), 1))
+        using (var path = Shapes.Rounded(new Rectangle(0, 0, Width - 1, Height - 1), 16))
+        {
+            graphics.DrawPath(border, path);
+        }
+
+        // 四角 L 形记号＝可拖拽改大小的把手提示。
+        using (var grip = new Pen(Color.FromArgb(190, 255, 255, 255), 2))
+        {
+            const int length = 14;
+            const int pad = 8;
+            var right = Width - pad;
+            var bottom = Height - pad;
+
+            graphics.DrawLine(grip, pad, pad, pad + length, pad);
+            graphics.DrawLine(grip, pad, pad, pad, pad + length);
+
+            graphics.DrawLine(grip, right - length, pad, right, pad);
+            graphics.DrawLine(grip, right, pad, right, pad + length);
+
+            graphics.DrawLine(grip, pad, bottom - length, pad, bottom);
+            graphics.DrawLine(grip, pad, bottom, pad + length, bottom);
+
+            graphics.DrawLine(grip, right - length, bottom, right, bottom);
+            graphics.DrawLine(grip, right, bottom - length, right, bottom);
+        }
+    }
+}
+
+/// <summary>右上角那颗自绘的「恢复原样」：圆角、深色、悬停微亮，没有任何系统按钮的白边或高光。</summary>
+internal sealed class PipBar : Control
+{
+    public static readonly Size Size_ = new(112, 34);
+
+    private const byte BarAlpha = 236;
+    private bool _hot;
+
+    public PipBar()
+    {
+        SetStyle(
+            ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer,
+            true);
+        Size = Size_;
+        Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+        Cursor = Cursors.Hand;
+        Visible = false;
+        TabStop = false;
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            parameters.ExStyle |= Layered.WsExLayered;
+            return parameters;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Layered.Enable(Handle, BarAlpha);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hot = true;
+        Invalidate();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hot = false;
+        Invalidate();
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var graphics = e.Graphics;
+        graphics.Clear(Color.Black);   // 圆角外面的四角只有这一层，压得越黑越看不出来
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+        var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (var path = Shapes.Rounded(bounds, 7))
+        using (var fill = new SolidBrush(_hot ? Color.FromArgb(255, 64, 64, 70) : Color.FromArgb(255, 42, 42, 47)))
+        using (var border = new Pen(Color.FromArgb(255, 96, 96, 104), 1))
+        {
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
+
+        TextRenderer.DrawText(
+            graphics,
+            "恢复原样",
+            Font,
+            bounds,
+            Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }
 }
 

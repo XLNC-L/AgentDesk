@@ -153,6 +153,7 @@ internal sealed class SurfaceSession : ApplicationContext
     private bool _suppressBar;       // 正在拖：浮层先别冒出来
     private Point _dragStart;
     private Rectangle _dragBounds;
+    private int _rdpResizes;         // 画面控件被改过几次尺寸（用来证明拖拽期间不再反复重拉伸）
 
     public SurfaceSession(IntPtr parent, Rectangle bounds, int desktopWidth, int desktopHeight)
     {
@@ -169,6 +170,7 @@ internal sealed class SurfaceSession : ApplicationContext
 
         _rdp.Dock = DockStyle.Fill;
         _rdp.BackColor = Color.Black;
+        _rdp.SizeChanged += (_, _) => _rdpResizes++;
         _frame.Controls.Add(_rdp);
         BuildPipOverlay();
 
@@ -207,6 +209,7 @@ internal sealed class SurfaceSession : ApplicationContext
                 // 否则 owner 一隐藏，这扇窗跟着一起消失。
                 _pip = message.WParam.ToInt64() != 0;
                 _suppressBar = false;
+                ThawRdp();
                 if (_pip)
                 {
                     SetWindowLongPtr(_frame.Handle, GwlpHWndParent, 0);
@@ -314,6 +317,12 @@ internal sealed class SurfaceSession : ApplicationContext
 
     private void TrackHover()
     {
+        // 兜底：万一鼠标在窗口外松开（没收到 MouseUp），别让画面停在拖动中的旧尺寸。
+        if (_drag == DragKind.None)
+        {
+            ThawRdp();
+        }
+
         if (!_pip || _suppressBar)
         {
             return;
@@ -623,6 +632,27 @@ internal sealed class SurfaceSession : ApplicationContext
         }
     }
 
+    /// <summary>
+    /// 拖边改大小的整段过程里把 RDP 控件钉在原地。它每改一次尺寸就得把 2560×1440 的帧
+    /// 重拉伸一遍，跟不上鼠标就排队，松手之后还在慢慢补——所以干脆一次都不给它改，
+    /// 松手才拉到位（一次重拉伸，瞬间就准）。
+    /// </summary>
+    private void FreezeRdp()
+    {
+        _rdpResizes = 0;
+        _rdp.Dock = DockStyle.None;
+        _rdp.Bounds = new Rectangle(0, 0, _frame.ClientSize.Width, _frame.ClientSize.Height);
+    }
+
+    /// <summary>把画面控件恢复到"铺满画面窗口"，这一步会按最终尺寸重拉伸一次。</summary>
+    private void ThawRdp()
+    {
+        if (_rdp.Dock != DockStyle.Fill)
+        {
+            _rdp.Dock = DockStyle.Fill;
+        }
+    }
+
     /// <summary>按下只记位置，等指针真的挪开几个像素才认成拖动——不然一次普通点击也会把窗口带跑。</summary>
     private void BeginPipDrag()
     {
@@ -656,6 +686,11 @@ internal sealed class SurfaceSession : ApplicationContext
 
             _drag = _dragEdges != 0 ? DragKind.Resize : DragKind.Move;
 
+            if (_drag == DragKind.Resize)
+            {
+                FreezeRdp();
+            }
+
             // 拖的时候先把「恢复原样」收起来：它贴在右上角，正好压在角上那条缩放区，
             // 松手落在它上面还会误触。遮罩本身留着——它在最上面，收了就没法继续拖。
             _bar.Visible = false;
@@ -687,6 +722,8 @@ internal sealed class SurfaceSession : ApplicationContext
         _dim.SetAlpha(PipDim.DimAlpha);
         _dim.SetCaption("");
         _dim.Refresh();
+        ThawRdp();
+        Program.Log($"画面控件改尺寸 {_rdpResizes} 次（一次拖拽应当只重拉伸 1 次）");
     }
 
     /// <summary>返回贴着的边：1 左、2 右、4 上、8 下，0 表示在画面中间。</summary>

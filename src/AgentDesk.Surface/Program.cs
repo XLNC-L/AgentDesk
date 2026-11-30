@@ -682,6 +682,11 @@ internal sealed class SurfaceSession : ApplicationContext
         _dragEdges = 0;
         _suppressBar = false;
         _dim.Capture = false;
+
+        // 松手：遮罩回到 58%，尺寸提示撤掉，画面一次到位。
+        _dim.SetAlpha(PipDim.DimAlpha);
+        _dim.SetCaption("");
+        _dim.Refresh();
     }
 
     /// <summary>返回贴着的边：1 左、2 右、4 上、8 下，0 表示在画面中间。</summary>
@@ -751,28 +756,45 @@ internal sealed class SurfaceSession : ApplicationContext
             target = (int)Math.Round(height0 * 16.0 / 9.0);
         }
 
-        // 上限不光看屏幕宽度和 1600：贴着屏幕边时别往屏幕外面长。
-        var room = (_dragEdges & 1) != 0
-            ? _dragBounds.Right - area.Left
-            : area.Right - _dragBounds.X;
-        var upper = Math.Min(PipMaxWidth, room);
+        // 上限不光看 1600：抓左右边时对边钉住，余量就是那条固定边到屏幕边的距离；
+        // 只抓上下边时横向不钉死，只要求整块能放进屏幕，出屏了再往回推。
+        int upper;
+        if ((_dragEdges & 1) != 0) upper = Math.Min(PipMaxWidth, _dragBounds.Right - area.Left);
+        else if ((_dragEdges & 2) != 0) upper = Math.Min(PipMaxWidth, area.Right - _dragBounds.X);
+        else upper = Math.Min(PipMaxWidth, area.Width);
+
         var width = Math.Clamp(target, PipMinWidth, Math.Max(PipMinWidth, upper));
         var height = (int)Math.Round(width * 9.0 / 16.0);
 
-        var left = (_dragEdges & 1) != 0 ? _dragBounds.Right - width : _dragBounds.X;
+        // 横向：抓左/右边时对边钉住、被抓的边跟手；只抓上下边时原地长，放不下才往里推。
+        int left;
+        if ((_dragEdges & 1) != 0) left = _dragBounds.Right - width;
+        else if ((_dragEdges & 2) != 0) left = _dragBounds.X;
+        else left = Math.Clamp(_dragBounds.X, area.Left, Math.Max(area.Left, area.Right - width));
 
-        // 竖直方向钉住哪条边：抓上下边就听用户的；抓左右边改宽时，离哪条屏边近就钉住哪条，
-        // 这样贴在屏幕底部的画中画放大时是往上长，而不是顶出屏幕被推上去。
-        var grabbedVertical = (_dragEdges & 12) != 0;
-        var nearBottom = _dragBounds.Top + (_dragBounds.Height / 2) > area.Top + (area.Height / 2);
-        var anchorBottom = grabbedVertical ? (_dragEdges & 8) != 0 : nearBottom;
-        var top = anchorBottom ? _dragBounds.Bottom - height : _dragBounds.Y;
+        left = Math.Clamp(left, area.Left, Math.Max(area.Left, area.Right - width));
+
+        // 竖向必须让被抓的那条边跟着鼠标：抓上边就钉住底边、抓下边就钉住上边，
+        // 否则拖上边时窗口反而往下长，看起来像绕着对角缩放。
+        // 只抓左右边时高是被比例带大的，就绕竖直中线对称长，读起来是"缩放"而不是"斜着跑"。
+        int top;
+        if ((_dragEdges & 4) != 0) top = _dragBounds.Bottom - height;
+        else if ((_dragEdges & 8) != 0) top = _dragBounds.Y;
+        else top = _dragBounds.Top + (_dragBounds.Height / 2) - (height / 2);
+
+        top = Math.Clamp(top, area.Top, Math.Max(area.Top, area.Bottom - height));
 
         if (_frame.Bounds.Width != width || _frame.Bounds.Height != height)
         {
             ApplyRoundedRegion(width, height);
             PlaceBar();
         }
+
+        // RDP 控件重画跟不上鼠标（它要按新尺寸重新拉伸 2560×1440 的画面，一步比一步慢，
+        // 看起来就是画面在"慢慢放大缩小"）。所以拖的时候用近乎全黑的板子把画面盖住，
+        // 只在中间显示当前尺寸，松手直接把最终尺寸一次到位——画面永远一次就准。
+        _dim.SetAlpha(PipDim.SolidAlpha);
+        _dim.SetCaption($"{width} × {height}");
 
         SetWindowPos(_frame.Handle, HwndTopmost, left, top, width, height, SwpNoActivate);
 
@@ -998,7 +1020,13 @@ internal static class Shapes
 /// </summary>
 internal sealed class PipDim : Control
 {
-    private const byte DimAlpha = 150;
+    public const byte DimAlpha = 150;
+
+    /// <summary>拖边改大小时用的不透明度：全黑，把画面完全盖住（画面跟不上鼠标，干脆别露）。</summary>
+    public const byte SolidAlpha = 255;
+
+    private readonly Font _font = new("Microsoft YaHei UI", 10F, FontStyle.Regular);
+    private string _caption = "";
 
     public PipDim()
     {
@@ -1024,6 +1052,27 @@ internal sealed class PipDim : Control
     {
         base.OnHandleCreated(e);
         Layered.Enable(Handle, DimAlpha);
+    }
+
+    /// <summary>改整层不透明度：改大小的时候压到几乎全黑，松手再回到 58%。</summary>
+    public void SetAlpha(byte alpha)
+    {
+        if (IsHandleCreated)
+        {
+            Layered.Enable(Handle, alpha);
+        }
+    }
+
+    /// <summary>正中间那行尺寸提示，只在改大小时显示。</summary>
+    public void SetCaption(string caption)
+    {
+        if (_caption == caption)
+        {
+            return;
+        }
+
+        _caption = caption;
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -1059,6 +1108,17 @@ internal sealed class PipDim : Control
 
             graphics.DrawLine(grip, right - length, bottom, right, bottom);
             graphics.DrawLine(grip, right, bottom - length, right, bottom);
+        }
+
+        if (_caption.Length > 0)
+        {
+            TextRenderer.DrawText(
+                graphics,
+                _caption,
+                _font,
+                new Rectangle(0, 0, Width, Height),
+                Color.FromArgb(235, 255, 255, 255),
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
     }
 }

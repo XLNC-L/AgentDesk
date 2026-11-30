@@ -113,6 +113,7 @@ internal sealed class SurfaceSession : ApplicationContext
     private const int WsExToolWindow = 0x00000080;
     private const int WmAppBounds = 0x8000 + 1;
     private const int WmAppVisible = 0x8000 + 2;
+    private const int WmAppPip = 0x8000 + 3;
 
     private readonly IntPtr _parent;
     private readonly int _desktopWidth;
@@ -127,6 +128,7 @@ internal sealed class SurfaceSession : ApplicationContext
     private int _lastState = -1;
     private bool _connectStarted;
     private bool _connectFailuresReported;
+    private bool _pip;
 
     public SurfaceSession(IntPtr parent, Rectangle bounds, int desktopWidth, int desktopHeight)
     {
@@ -173,6 +175,17 @@ internal sealed class SurfaceSession : ApplicationContext
             {
                 var visible = message.WParam.ToInt64() != 0;
                 ShowWindow(_frame.Handle, visible ? SwShowNoActivate : SwHide);
+            }
+            else if (message.Msg == WmAppPip)
+            {
+                // 画中画＝只播放画面：置顶、且不再把任何鼠标事件注入子会话。
+                _pip = message.WParam.ToInt64() != 0;
+                SetWindowPos(
+                    _frame.Handle,
+                    _pip ? HwndTopmost : HwndNotTopmost,
+                    0, 0, 0, 0,
+                    SwpNoMove | SwpNoSize | SwpNoActivate);
+                Program.Log(_pip ? "画中画：置顶，输入已停止转发" : "画中画关闭：恢复窗口内显示与输入");
             }
         };
         Program.Log($"控件窗口 0x{_rdp.Handle.ToInt64():X}，画面窗口 0x{_frame.Handle.ToInt64():X}，owner=0x{parent.ToInt64():X}");
@@ -423,6 +436,12 @@ internal sealed class SurfaceSession : ApplicationContext
     /// <summary>把画面窗口里的鼠标事件换算成子会话坐标，再交给后台线程注入。</summary>
     private void HandleMouse(IntPtr window, int message, IntPtr wParam, IntPtr lParam)
     {
+        // 画中画是"只播放画面"：这一层就把输入掐掉，一个事件都不往后走。
+        if (_pip)
+        {
+            return;
+        }
+
         var point = message == WmMouseWheel
             ? ScreenPoint()
             : ToFramePoint(window, lParam);
@@ -552,6 +571,10 @@ internal sealed class SurfaceSession : ApplicationContext
 
     private const int SwpNoActivate = 0x0010;
     private const int SwpNoZOrder = 0x0004;
+    private const int SwpNoMove = 0x0002;
+    private const int SwpNoSize = 0x0001;
+    private static readonly IntPtr HwndTopmost = new(-1);
+    private static readonly IntPtr HwndNotTopmost = new(-2);
     private const int SwHide = 0;
     private const int SwShowNoActivate = 4;
 

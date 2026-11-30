@@ -15,6 +15,7 @@ internal sealed class NativeSurface
 {
     private const int WmAppBounds = 0x8000 + 1;
     private const int WmAppVisible = 0x8000 + 2;
+    private const int WmAppPip = 0x8000 + 3;
 
     private Process? _process;
 
@@ -110,6 +111,17 @@ internal sealed class NativeSurface
         }
 
         PostMessage(Handle, WmAppVisible, new IntPtr(visible ? 1 : 0), IntPtr.Zero);
+    }
+
+    /// <summary>画中画开关：开着时画面窗口只显示、不收输入，并置顶。</summary>
+    public void SetPip(bool enabled)
+    {
+        if (Handle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        PostMessage(Handle, WmAppPip, new IntPtr(enabled ? 1 : 0), IntPtr.Zero);
     }
 
     public void Stop()

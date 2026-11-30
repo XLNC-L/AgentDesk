@@ -29,6 +29,10 @@ public sealed partial class MainWindow : Window
     private const double MinWidth = 900;
     private const double MinHeight = 620;
 
+    /// <summary>画中画小窗的固定尺寸（DIP，16:9）。</summary>
+    private const double PipWidth = 512;
+    private const double PipHeight = 288;
+
     private const int GwlpWndProc = -4;
     private const int WmGetMinMaxInfo = 0x0024;
 
@@ -70,7 +74,7 @@ public sealed partial class MainWindow : Window
         _follow.Interval = TimeSpan.FromMilliseconds(120);
         _follow.Tick += (_, _) =>
         {
-            if (!_surface.IsRunning || !_surfaceVisible)
+            if (!_surface.IsRunning || !_surfaceVisible || _pip)
             {
                 return;
             }
@@ -458,7 +462,8 @@ public sealed partial class MainWindow : Window
         }
 
         _surfaceVisible = true;
-        _lastBounds = SurfaceBounds();
+        _surface.SetPip(_pip);
+        _lastBounds = _pip ? PipBounds() : SurfaceBounds();
         _surface.SetBounds(_lastBounds.X, _lastBounds.Y, _lastBounds.Width, _lastBounds.Height);
         _surface.SetVisible(true);
         _follow.Start();
@@ -567,8 +572,7 @@ public sealed partial class MainWindow : Window
     /// <summary>画面区在屏幕上的像素位置（画面窗口是顶层窗口，要的是屏幕坐标）。</summary>
     private RectInt SurfaceBounds()
     {
-        // 画中画时画面贴在小窗的占位区上，整屏时贴在主画面区上。
-        var element = (FrameworkElement)(_pip ? PipSurfaceHost : SurfaceHost);
+        var element = (FrameworkElement)SurfaceHost;
         var scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
         var local = new Point(0, 0);
 
@@ -594,9 +598,31 @@ public sealed partial class MainWindow : Window
             Math.Max(1, (int)Math.Round(element.ActualHeight * scale)));
     }
 
+    /// <summary>画中画的位置和大小：贴在本屏工作区右下角，固定 512×288 DIP，不可拖动不可改大小。</summary>
+    private RectInt PipBounds()
+    {
+        var scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
+        if (scale <= 0)
+        {
+            scale = 1.0;
+        }
+
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+        var work = area.WorkArea;
+        var width = (int)Math.Round(PipWidth * scale);
+        var height = (int)Math.Round(PipHeight * scale);
+        var margin = (int)Math.Round(16 * scale);
+
+        return new RectInt(
+            work.X + work.Width - width - margin,
+            work.Y + work.Height - height - margin,
+            width,
+            height);
+    }
+
     private void OnSurfaceHostSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (!_surface.IsRunning || !_surfaceVisible)
+        if (!_surface.IsRunning || !_surfaceVisible || _pip)
         {
             return;
         }
@@ -911,8 +937,8 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 画中画：不改主窗口尺寸（改尺寸会把标题栏按钮挤出去），只把画面缩到右下角的小窗里，
-    /// 「恢复原样」做成小窗标题栏上的按钮，随时切回整屏。
+    /// 画中画：主窗口尺寸不动（改尺寸会把标题栏按钮挤出去），画面浮成一扇贴在工作区右下角的
+    /// 置顶小窗，只播放画面——不接收操作、不能拖、不能改大小；再点一次菜单项收回控制台。
     /// </summary>
     private void OnCompactClick(object sender, RoutedEventArgs e)
     {
@@ -921,22 +947,9 @@ public sealed partial class MainWindow : Window
         ApplyPip();
     }
 
-    private void OnExitPipClick(object sender, RoutedEventArgs e)
-    {
-        if (!_pip)
-        {
-            return;
-        }
-
-        _pip = false;
-        CompactItem.IsChecked = false;
-        ApplyPip();
-    }
-
-    /// <summary>切换排版后重新贴一次原生画面；画面进程不用重启。</summary>
+    /// <summary>切换画中画后重新摆画面：画面进程不重启，只是换位置、换置顶、开关输入。</summary>
     private void ApplyPip()
     {
-        PipLayer.Visibility = _pip ? Visibility.Visible : Visibility.Collapsed;
         PipHint.Visibility = _pip && _previewing ? Visibility.Visible : Visibility.Collapsed;
 
         if (_pip && _previewing)
@@ -947,18 +960,20 @@ public sealed partial class MainWindow : Window
 
         if (_surface.IsRunning && _surfaceVisible)
         {
-            // 等一帧布局：小窗刚显示时 ActualWidth 还是 0，量出来会贴错位置。
+            _surface.SetPip(_pip);
+
+            // 等一帧：进出画中画时布局会立刻变，PhysicalToLogical 之类要等布局稳定才准。
             DispatcherQueue.TryEnqueue(() =>
             {
-                var bounds = SurfaceBounds();
+                var bounds = _pip ? PipBounds() : SurfaceBounds();
                 _lastBounds = bounds;
                 _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
             });
         }
 
         ActionText.Text = _pip
-            ? "已切到画中画：画面在右下角，点小窗上的「恢复原样」回到整屏。"
-            : "已退出画中画，画面回到整屏。";
+            ? "画中画已浮到屏幕右下角：只播放画面，点它不会进到子会话；再选一次「画中画模式」收回控制台。"
+            : "已关闭画中画，画面回到控制台，可以继续操作。";
     }
 
     private void OnFillClick(object sender, RoutedEventArgs e)

@@ -157,7 +157,7 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 | 抓帧预览延迟感明显、也不是"真画面" | 画面交给独立进程 `AgentDesk.Surface.exe`：无边框顶层窗口宿主 `MsRdpClient10`，像素由 RDP 自己解码，零抓屏 | 控制台画面区里出现子会话桌面，圆角对齐（`native-rounded.png`） |
 | 想把控件嵌进 WinUI 窗口 | 走不通：`SetParent` 后 `PrintWindow` 能抓到像素，但被 DirectComposition 盖黑；`WS_EX_TRANSPARENT`、提升 z-order、`SetParent` 到 Form 全试过仍黑 | `probe-now.png`（探针窗口正常）、`full-now.png`（控制台里全黑），决策见 `docs/adr/0003` |
 | 画面是独立窗口，鼠标落在它身上 | 画面进程给控件及所有子窗口挂 `WNDPROC`，换算坐标后经 IPC 让 Agent 注入；抬起时把焦点还回控制台 | 点画面 → 子会话桌面真的弹出右键菜单（`native-rightclick.jpg`，`pip-click-child.jpg`） |
-| 小窗模式把 500×281 的窗口挤爆（按钮重叠、画面盖满） | 改成画中画：主窗口尺寸不变，画面缩到右下角 480×270 小窗，标题栏浮层按钮「恢复原样」切回整屏 | `pip-3-on.png`；点「恢复原样」回到整屏（`pip-4-restored.png`） |
+| 小窗模式把 500×281 的窗口挤爆（按钮重叠、画面盖满） | 改成画中画：画面浮成贴在工作区右下角的置顶小窗（512×288，不可拖、不可缩放），只播放画面、不接收任何操作；控制中心再点一次收回 | `pip2-2-screen.png`（浮在其它窗口之上）；在小窗里右键/左键/滚轮后 `host.log` 只多了一条 `agentCapture`，子会话画面差异 0/50700 采样点 |
 | 拖边框把窗口拖到很窄，标题栏按钮互相压住 | 处理 `WM_GETMINMAXINFO`，下限 900×620 DIP（按 `GetDpiForWindow` 换算） | 抓右边框往左拖 600 px，窗口停在 `宽 900`（`pip-5-min900.png` 排版完整） |
 | 鼠标"不太跟手" | ① 不再在窗口过程里同步 `new TcpClient()`（把 RDP 绘制线程一起卡住）② IPC 一条连接跑多条命令 + `noReply` 不回执 ③ 移动指令只保留最新坐标 ④ 高频命令不落日志 | 同机 300 条 `agentMove` 往返：老路子 1.81 ms/条（554 条/秒）→ 新路子 0.80 ms/条（1256 条/秒），约 2.3×；画面进程 UI 线程不再被输入链路阻塞 |`tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
 

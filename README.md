@@ -4,7 +4,7 @@
 
 Windows 只有一个交互桌面（一个输入队列），所以"让路"在应用层是做不到的。AgentDesk 走的是系统层隔离：给 agent 一个**真正的 Windows 子会话**（child session），它有自己的屏幕、指针和焦点队列，agent 在里面用真实的 `SendInput` 操作，主桌面完全不受影响。
 
-> 状态：P0 骨架（会话层可运行，agent 能力层在开发中）。先读 [已知限制](docs/limitations.md)，那里写着这条路绕不开的三件事。
+> 状态：P0–P3 已完成并逐项验收；画面为 RDP 原生渲染（不再抓帧传输），支持画中画与人工接管。先读 [已知限制](docs/limitations.md)，那里写着这条路绕不开的三件事。
 
 ## 为什么需要它
 
@@ -22,10 +22,12 @@ Windows 只有一个交互桌面（一个输入队列），所以"让路"在应�
 ```
 ┌──────────────────────── 主会话 (console) ────────────────────────┐
 │  AgentDesk.App   WinUI 3 控制台（普通权限）                        │
-│        │ 环回 TCP + 令牌 JSON                                      │
+│        │                     │ 环回 TCP + 令牌 JSON                │
+│  AgentDesk.Surface           │                                     │
+│  无边框顶层窗口 + RDP 控件    │                                     │
+│  （画面由 RDP 解码绘制）      │                                     │
+│        │                     │                                     │
 │  AgentDesk.Host  提权常驻：开子会话 / 拉起 / 屏蔽输入 / 注销        │
-│        │                                                          │
-│        └── 隐藏的 RDP 控件窗口（创建并保持子会话连接）              │
 └───────────────────────────────────────────────────────────────────┘
                               │ 环回 RDP（ConnectToChildSession）
 ┌──────────────────────── 子会话 ───────────────────────────────────┐
@@ -38,7 +40,8 @@ Windows 只有一个交互桌面（一个输入队列），所以"让路"在应�
 
 - **提权只在一处**：只有 `AgentDesk.Host` 需要管理员。UI 用普通权限，通过 IPC 指挥它，避免每次启动都弹 UAC。
 - **agent 在会话内**：注入和采集都由会话内的 daemon 执行，主端不模拟输入。
-- **画面走帧流，不走 RDP 画面**：RDP 编码后的像素有伪影、有延迟，不适合作为 agent 的视觉输入。
+- **人看画面走 RDP 原生渲染，agent 取画面走抓屏**：人眼要的是流畅和真彩色，RDP 自己解码最合适；agent 要的是稳定的像素输入，用会话内 `BitBlt` 抓图。
+- **画面必须放在顶层窗口里**：WinUI 3 的合成层会把子 HWND 盖黑（见 `docs/adr/0003`），所以画面是独立进程贴上去的一块窗口，不是嵌进布局的元素。
 
 ## 目录
 
@@ -48,6 +51,7 @@ src/
   AgentDesk.Session/ 子会话 API、计划任务拉起器、RDP 宿主、会话控制器
   AgentDesk.Host/    提权常驻进程（IPC 服务端）
   AgentDesk.Agent/   子会话内 daemon
+  AgentDesk.Surface/ 画面进程：无边框顶层窗口 + RDP 控件 + 鼠标转发
   AgentDesk.App/     WinUI 3 控制台
 docs/                架构、限制、ADR
 ```
@@ -146,7 +150,16 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 | 出问题时要自己翻文档找原因 | 控制中心加「环境自检」，8 项检查一屏列完，`blocking` / `warning` / `notice` 三档颜色 | `environment` 返回 `Windows 10 Pro（Professional）build 26300`、`fDenyTSConnections=0`、`TermService 正在运行`、子会话 31 被识别为"Host 自己正在用的" |
 | 关掉子会话能力后能不能自助修 | 该项标 `fixable`，点「修复」调 `environmentFix` 重新开启，再自动重拉报告 | 提权关掉开关 → 面板出现告警「子会话能力 未开启：建不出子会话」+ 修复链接（`p3-2-env-warning.png`）；点修复后该行变绿、`status.childSessionsEnabled=true`（`p3-2-env-fixed.png`） |
 
-`tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
+### P4 实测记录：原生画面与画中画（第 3 轮）
+
+| 场景 | 怎么处理 | 实测证据 |
+| --- | --- | --- |
+| 抓帧预览延迟感明显、也不是"真画面" | 画面交给独立进程 `AgentDesk.Surface.exe`：无边框顶层窗口宿主 `MsRdpClient10`，像素由 RDP 自己解码，零抓屏 | 控制台画面区里出现子会话桌面，圆角对齐（`native-rounded.png`） |
+| 想把控件嵌进 WinUI 窗口 | 走不通：`SetParent` 后 `PrintWindow` 能抓到像素，但被 DirectComposition 盖黑；`WS_EX_TRANSPARENT`、提升 z-order、`SetParent` 到 Form 全试过仍黑 | `probe-now.png`（探针窗口正常）、`full-now.png`（控制台里全黑），决策见 `docs/adr/0003` |
+| 画面是独立窗口，鼠标落在它身上 | 画面进程给控件及所有子窗口挂 `WNDPROC`，换算坐标后经 IPC 让 Agent 注入；抬起时把焦点还回控制台 | 点画面 → 子会话桌面真的弹出右键菜单（`native-rightclick.jpg`，`pip-click-child.jpg`） |
+| 小窗模式把 500×281 的窗口挤爆（按钮重叠、画面盖满） | 改成画中画：主窗口尺寸不变，画面缩到右下角 480×270 小窗，标题栏浮层按钮「恢复原样」切回整屏 | `pip-3-on.png`；点「恢复原样」回到整屏（`pip-4-restored.png`） |
+| 拖边框把窗口拖到很窄，标题栏按钮互相压住 | 处理 `WM_GETMINMAXINFO`，下限 900×620 DIP（按 `GetDpiForWindow` 换算） | 抓右边框往左拖 600 px，窗口停在 `宽 900`（`pip-5-min900.png` 排版完整） |
+| 鼠标"不太跟手" | ① 不再在窗口过程里同步 `new TcpClient()`（把 RDP 绘制线程一起卡住）② IPC 一条连接跑多条命令 + `noReply` 不回执 ③ 移动指令只保留最新坐标 ④ 高频命令不落日志 | 同机 300 条 `agentMove` 往返：老路子 1.81 ms/条（554 条/秒）→ 新路子 0.80 ms/条（1256 条/秒），约 2.3×；画面进程 UI 线程不再被输入链路阻塞 |`tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
 
 ```powershell
 .\tools\Invoke-AgentDesk.ps1 -Command status
@@ -154,7 +167,7 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 .\tools\Invoke-AgentDesk.ps1 -Command agentClick -ArgumentsJson '{"x":800,"y":500}'
 ```
 
-没有做的部分（不是漏了，是本架构不具备条件）：RDP 音频静音、游戏鼠标锁指针、系统组合键经 RDP 转发——这三项都要求真正的 RDP 客户端控件承载输入，而 AgentDesk 的画面与输入走的是独立的帧流 + `SendInput`。
+没有做的部分（不是漏了，是这套结构下没做）：RDP 音频静音、游戏鼠标锁指针、系统组合键经 RDP 转发。画面现在确实是 RDP 原生渲染，但**键盘鼠标仍然走"Hook 消息 → IPC → `SendInput`"**，没有交给 RDP 控件的输入管道，所以这三项都缺了前提。要它们就得把输入真正交给 RDPSession，代价是输入绕一圈 RDP 协议，延迟反而更高。
 
 ## 三条硬约束（写进代码，别绕）
 
@@ -167,8 +180,9 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 - [x] **P0** 骨架：解决方案分层、会话状态机、提权引导、IPC、拉起回查
 - [x] **P1** 会话内 daemon：整屏抓图、`SendInput` 注入（含中文与组合键）、窗口枚举、`CreateProcess` 启动程序、心跳
 - [x] **P2** WinUI 3 控制台：实时预览、点击控制、观看模式、窗口开关、快捷键下发
-- [ ] **P3** 稳定性：~~环境自检自愈~~（已完成）、~~孤儿会话清理~~（已完成）、崩溃恢复
-- [ ] **P4** 扩展：WGC 增量帧、键盘接管、多实例（受"每用户一子会话"限制）、录制回放
+- [x] **P3** 稳定性：环境自检自愈、孤儿会话清理、Failed 后自动重走启动流程
+- [x] **P4** 原生画面：RDP 控件独立窗口渲染、鼠标自接再注入、画中画、拖边框尺寸下限、输入链路降延迟
+- [ ] **P5** 扩展：WGC 增量帧（agent 侧）、键盘接管（拖拽/中键）、多实例（受"每用户一子会话"限制）、录制回放
 
 ## 许可与致谢
 

@@ -107,43 +107,85 @@ internal sealed class IpcServer
         {
             using (client)
             {
-                client.ReceiveTimeout = 3000;
+                // 0 = 不限时：画面进程会长期占用这条连接发鼠标事件，
+                // 空闲时读超时会把连接踢掉，下一次移动就要重连（手感上就是"第一下丢帧"）。
+                client.ReceiveTimeout = 0;
+                client.NoDelay = true;
                 var stream = client.GetStream();
 
                 using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true);
-                var line = await reader.ReadLineAsync().ConfigureAwait(false);
-                if (string.IsNullOrWhiteSpace(line))
-                {
-                    return;
-                }
-
-                string response;
-                try
-                {
-                    using var document = JsonDocument.Parse(line);
-                    var token = document.RootElement.TryGetProperty("token", out var t) ? t.GetString() : null;
-                    if (!IsTokenValid(token))
-                    {
-                        response = JsonSerializer.Serialize(new ResponseDto(false, "令牌无效"), JsonOptions);
-                    }
-                    else
-                    {
-                        var command = document.RootElement.GetProperty("command").GetString() ?? string.Empty;
-                        var arguments = document.RootElement.TryGetProperty("arguments", out var args) ? args : default;
-                        response = Dispatch(command, arguments);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // 这里必须留堆栈：吞掉异常会让"命令失败"看起来像是 Agent 侧返回的。
-                    _log("IPC 处理失败：" + ex);
-                    response = JsonSerializer.Serialize(
-                        new ResponseDto(false, ex.GetType().Name + ": " + ex.Message),
-                        JsonOptions);
-                }
-
                 var writer = new StreamWriter(stream, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true };
-                await writer.WriteLineAsync(response).ConfigureAwait(false);
+
+                // 一条连接上可以连续跑多条命令：高频输入不必每条都新建 TCP。
+                while (true)
+                {
+                    string? line;
+                    try
+                    {
+                        line = await reader.ReadLineAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+                    {
+                        return;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        return;
+                    }
+
+                    string response;
+                    var quiet = false;
+
+                    // noReply：画面进程只关心"发出去"，回执会把发送端的接收缓冲塞满，白等一趟。
+                    var noReply = false;
+                    try
+                    {
+                        using var document = JsonDocument.Parse(line);
+                        var token = document.RootElement.TryGetProperty("token", out var t) ? t.GetString() : null;
+                        noReply = document.RootElement.TryGetProperty("noReply", out var nr)
+                                  && nr.ValueKind == JsonValueKind.True;
+                        if (!IsTokenValid(token))
+                        {
+                            response = JsonSerializer.Serialize(new ResponseDto(false, "令牌无效"), JsonOptions);
+                        }
+                        else
+                        {
+                            var command = document.RootElement.GetProperty("command").GetString() ?? string.Empty;
+                            var arguments = document.RootElement.TryGetProperty("arguments", out var args) ? args : default;
+                            quiet = command is Commands.AgentMove or Commands.AgentWheel;
+                            response = Dispatch(command, arguments);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        // 这里必须留堆栈：吞掉异常会让"命令失败"看起来像是 Agent 侧返回的。
+                        _log("IPC 处理失败：" + ex);
+                        response = JsonSerializer.Serialize(
+                            new ResponseDto(false, ex.GetType().Name + ": " + ex.Message),
+                            JsonOptions);
+                    }
+
+                    // 移动/滚轮是每秒几十条的高频命令，不写日志，否则磁盘 IO 直接变成瓶颈。
+                    if (!quiet && response.Contains("\"ok\":false", StringComparison.Ordinal))
+                    {
+                        _log("IPC 响应失败：" + response);
+                    }
+
+                    if (noReply)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        await writer.WriteLineAsync(response).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+                    {
+                        return;
+                    }
+                }
             }
         }
         catch (Exception ex)
@@ -166,12 +208,19 @@ internal sealed class IpcServer
 
     private string Dispatch(string command, JsonElement arguments)
     {
-        _log("IPC 命令：" + command);
+        // 高频输入命令不逐条落日志：一次落盘就是一次同步文件写，几十次/秒会直接拖慢手感。
+        if (command is not (Commands.AgentMove or Commands.AgentWheel))
+        {
+            _log("IPC 命令：" + command);
+        }
 
         // 观看模式下 Host 自己兜底拦截，客户端就算绕过界面也发不进去。
         if (_watchMode && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentType or Commands.AgentKey)
         {
-            _log("观看模式拒绝输入命令：" + command);
+            if (command is not Commands.AgentMove)
+            {
+                _log("观看模式拒绝输入命令：" + command);
+            }
             return JsonSerializer.Serialize(
                 new ResponseDto(false, "观看模式已开启：输入命令被拒绝"),
                 JsonOptions);

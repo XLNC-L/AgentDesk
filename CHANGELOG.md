@@ -25,6 +25,22 @@
 - 环境自检：`EnvironmentProbe` 检查 8 项（管理员权限、Child Session 接口、子会话能力、TermService、`fDenyTSConnections`、系统版本、子会话占用、Windows Hello 配置），IPC 新增 `environment` / `environmentFix`
 - 控制台「环境自检」面板：三档颜色 + 一屏清单 + 修复项内联「修复」链接
 - 控制台「启动后台服务（管理员）」：`ShellExecute runas` 拉起 Host，并在 UAC 提示文案里写明会弹一次授权
+- `AgentDesk.Surface`：独立无边框顶层窗口宿主 `MsRdpClient10`，画面由 RDP 解码绘制后贴在控制台画面区，零抓屏零传图
+- 控制台 ↔ 画面进程遥控：`WM_APP_BOUNDS`（位置/尺寸）、`WM_APP_VISIBLE`（显隐），配合 `SetWindowRgn` 16 px 圆角对齐
+- 画面窗口自己接管鼠标：给控件及其子窗口挂 `WNDPROC`，换算成子会话坐标后经 IPC 注入（跨进程 `WS_EX_TRANSPARENT` / `HTTRANSPARENT` 都不生效，只能自己接）
+- 画中画模式：主窗口尺寸不变，画面缩到右下角小窗，浮层按钮「恢复原样」随时切回整屏
+- 拖边框缩小的下限（`WM_GETMINMAXINFO`，900×620 DIP），避免标题栏按钮被挤到互相压住
+- `InputForwarder`：画面进程侧一条长连接 + 后台线程发送，移动指令只保留最新一条（旧的没价值，链路慢也不堆积）
+
+### Changed
+
+- 鼠标事件不再在窗口过程里同步建连：旧实现每条移动都 `new TcpClient()` + 等回执，把 RDP 绘制线程一起卡住
+- IPC 服务端从"一条连接一条命令"改为"一条连接连续多条命令"，并支持 `noReply`（高频输入不回执，省掉发送端读缓冲和一趟往返）
+- 高频输入命令（`agentMove` / `agentWheel`）不再逐条落 host.log，避免同步文件写成为瓶颈
+
+### Removed
+
+- 抓帧预览链路（`CaptureOnceAsync` / 交替覆盖两张图 / 帧号与帧耗时统计）——画面改由 RDP 原生渲染
 
 ### Fixed
 

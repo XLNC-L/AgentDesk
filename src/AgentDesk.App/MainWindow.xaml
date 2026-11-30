@@ -44,7 +44,7 @@
                         <DropDownButton.Flyout>
                             <MenuFlyout>
                                 <ToggleMenuFlyoutItem x:Name="TopmostItem" Text="窗口置顶" Click="OnTopmostClick" />
-                                <ToggleMenuFlyoutItem x:Name="CompactItem" Text="小窗模式" Click="OnCompactClick" />
+                                <ToggleMenuFlyoutItem x:Name="CompactItem" Text="画中画模式" Click="OnCompactClick" />
                                 <ToggleMenuFlyoutItem x:Name="FillItem" Text="画面填充（裁边放大）" Click="OnFillClick" />
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutItem Text="发送 Win+D 显示桌面" Click="OnSendDesktopClick" />
@@ -143,6 +143,57 @@
                             </StackPanel>
                         </Border>
                     </Grid>
+                    <Grid x:Name="PipHint" Visibility="Collapsed" Background="#0B0B0B">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top"
+                                    Margin="0,72,0,0" Spacing="8">
+                            <FontIcon Glyph="&#xE8A7;" FontSize="26"
+                                      Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                            <TextBlock Text="画中画模式：画面在右下角"
+                                       Style="{StaticResource BodyTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="鼠标可以直接在右下角的小窗里操作；点小窗右上角的「恢复原样」回到整屏。"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="420" />
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- 画中画：画面缩到右下角，主窗口尺寸和排版保持不变。
+             原生画面是独立顶层窗口，会精确贴在这块占位区上；「恢复原样」按钮在它上方，不会被盖住。 -->
+        <Grid x:Name="PipLayer" Grid.Row="1" Visibility="Collapsed"
+              Padding="16,0,16,8" Margin="0,0,0,0">
+            <Border x:Name="PipFrame" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    CornerRadius="10"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="36" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Padding="12,0,8,0">
+                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE8A7;" FontSize="12"
+                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Text="画中画 · 子会话"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button Content="恢复原样" Click="OnExitPipClick"
+                                HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Padding="10,3" FontSize="12" CornerRadius="4"
+                                ToolTipService.ToolTip="回到整屏画面" />
+                    </Grid>
+
+                    <Border Grid.Row="1" Margin="6,0,6,6" CornerRadius="7" Background="#0B0B0B">
+                        <Grid x:Name="PipSurfaceHost" Width="480" Height="270"
+                              SizeChanged="OnSurfaceHostSizeChanged" />
+                    </Border>
                 </Grid>
             </Border>
         </Grid>

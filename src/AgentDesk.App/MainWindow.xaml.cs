@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using AgentDesk.Core.Contract;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -24,10 +25,20 @@ namespace AgentDesk.App;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
+    /// <summary>拖边框缩小的下限：再小标题栏四个按钮就会互相压住。</summary>
+    private const double MinWidth = 900;
+    private const double MinHeight = 620;
+
+    private const int GwlpWndProc = -4;
+    private const int WmGetMinMaxInfo = 0x0024;
+
     private readonly IpcClient _client = new();
     private readonly DispatcherTimer _probe = new();
     private readonly DispatcherTimer _follow = new();
     private readonly NativeSurface _surface = new();
+
+    private WindowProc? _windowProc;
+    private IntPtr _previousProc;
 
     private bool _previewing;
     private bool _surfaceVisible;
@@ -36,7 +47,7 @@ public sealed partial class MainWindow : Window
     private int _desktopHeight = 1440;
 
     private bool _watchMode;
-    private bool _compact;
+    private bool _pip;
     private bool _hostMissing;
     private bool _userPaused;
     private bool _suppressSink;
@@ -49,13 +60,14 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         SetupTitleBar();
         SetupBackdrop();
+        SetupMinSize();
         AppWindow.Resize(new SizeInt32(1200, 760));
 
         // 画面走原生 RDP 控件（画面进程），控制台这边只留一个 3 秒状态探查。
         Closed += (_, _) => { _probe.Stop(); _follow.Stop(); _surface.Stop(); };
 
-        // 画面窗口是独立顶层窗口，拖动/缩放控制台时得自己跟上去。
-        _follow.Interval = TimeSpan.FromMilliseconds(300);
+        // 画面窗口是独立顶层窗口，拖动/缩放控制台时得自己跟上去。120ms 够跟手也不费 CPU。
+        _follow.Interval = TimeSpan.FromMilliseconds(120);
         _follow.Tick += (_, _) =>
         {
             if (!_surface.IsRunning || !_surfaceVisible)
@@ -105,6 +117,49 @@ public sealed partial class MainWindow : Window
     {
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+    }
+
+    /// <summary>
+    /// 拖边框缩小窗口时的下限（WM_GETMINMAXINFO）。没有它，被拖到很窄时标题栏按钮会互相压住。
+    /// </summary>
+    private void SetupMinSize()
+    {
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            _windowProc = ClampWindowProc;   // 必须由字段持有：委托被 GC 后窗口过程会变成野指针
+            _previousProc = SetWindowLongPtrW(hwnd, GwlpWndProc, Marshal.GetFunctionPointerForDelegate(_windowProc));
+            WriteDebug($"最小尺寸限制已挂上（{MinWidth}×{MinHeight} DIP），oldProc=0x{_previousProc.ToInt64():X}");
+        }
+        catch (Exception exception)
+        {
+            WriteDebug("挂最小尺寸限制失败：" + exception.Message);
+        }
+    }
+
+    private IntPtr ClampWindowProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam)
+    {
+        var result = CallWindowProcW(_previousProc, hwnd, message, wParam, lParam);
+        if (message != WmGetMinMaxInfo || lParam == IntPtr.Zero)
+        {
+            return result;
+        }
+
+        try
+        {
+            var dpi = GetDpiForWindow(hwnd);
+            var scale = dpi <= 0 ? 1.0 : dpi / 96.0;
+            var info = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+            info.MinTrackSize.X = (int)Math.Round(MinWidth * scale);
+            info.MinTrackSize.Y = (int)Math.Round(MinHeight * scale);
+            Marshal.StructureToPtr(info, lParam, false);
+        }
+        catch (Exception)
+        {
+            // 窗口消息里不能抛异常。
+        }
+
+        return result;
     }
 
     /// <summary>Mica 背景；系统不支持时退回纯色，不至于变成透明乱码。</summary>
@@ -454,6 +509,7 @@ public sealed partial class MainWindow : Window
         _previewing = true;
         PreviewImage.Source = null;
         OverlayHost.Visibility = Visibility.Collapsed;
+        PipHint.Visibility = _pip ? Visibility.Visible : Visibility.Collapsed;
         ShowSurface();
         SyncPreviewButtons();
         ActionText.Text = "原生画面已连上，等 Agent 就绪…";
@@ -511,6 +567,8 @@ public sealed partial class MainWindow : Window
     /// <summary>画面区在屏幕上的像素位置（画面窗口是顶层窗口，要的是屏幕坐标）。</summary>
     private RectInt SurfaceBounds()
     {
+        // 画中画时画面贴在小窗的占位区上，整屏时贴在主画面区上。
+        var element = (FrameworkElement)(_pip ? PipSurfaceHost : SurfaceHost);
         var scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
         var local = new Point(0, 0);
 
@@ -519,7 +577,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                local = SurfaceHost.TransformToVisual(target).TransformPoint(new Point(0, 0));
+                local = element.TransformToVisual(target).TransformPoint(new Point(0, 0));
                 break;
             }
             catch (Exception)
@@ -532,13 +590,13 @@ public sealed partial class MainWindow : Window
         return new RectInt(
             (int)Math.Round(origin.X + (local.X * scale)),
             (int)Math.Round(origin.Y + (local.Y * scale)),
-            Math.Max(1, (int)Math.Round(SurfaceHost.ActualWidth * scale)),
-            Math.Max(1, (int)Math.Round(SurfaceHost.ActualHeight * scale)));
+            Math.Max(1, (int)Math.Round(element.ActualWidth * scale)),
+            Math.Max(1, (int)Math.Round(element.ActualHeight * scale)));
     }
 
     private void OnSurfaceHostSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (!_surface.IsRunning)
+        if (!_surface.IsRunning || !_surfaceVisible)
         {
             return;
         }
@@ -852,12 +910,55 @@ public sealed partial class MainWindow : Window
         await Task.CompletedTask;
     }
 
+    /// <summary>
+    /// 画中画：不改主窗口尺寸（改尺寸会把标题栏按钮挤出去），只把画面缩到右下角的小窗里，
+    /// 「恢复原样」做成小窗标题栏上的按钮，随时切回整屏。
+    /// </summary>
     private void OnCompactClick(object sender, RoutedEventArgs e)
     {
-        _compact = !_compact;
-        CompactItem.IsChecked = _compact;
-        AppWindow.Resize(_compact ? new SizeInt32(500, 281) : new SizeInt32(1200, 760));
-        ActionText.Text = _compact ? "已切到小窗模式（500 × 281）。" : "已还原窗口（1200 × 760）。";
+        _pip = !_pip;
+        CompactItem.IsChecked = _pip;
+        ApplyPip();
+    }
+
+    private void OnExitPipClick(object sender, RoutedEventArgs e)
+    {
+        if (!_pip)
+        {
+            return;
+        }
+
+        _pip = false;
+        CompactItem.IsChecked = false;
+        ApplyPip();
+    }
+
+    /// <summary>切换排版后重新贴一次原生画面；画面进程不用重启。</summary>
+    private void ApplyPip()
+    {
+        PipLayer.Visibility = _pip ? Visibility.Visible : Visibility.Collapsed;
+        PipHint.Visibility = _pip && _previewing ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_pip && _previewing)
+        {
+            // 主画面区这时候是空的，状态卡也不该出来抢位置。
+            OverlayHost.Visibility = Visibility.Collapsed;
+        }
+
+        if (_surface.IsRunning && _surfaceVisible)
+        {
+            // 等一帧布局：小窗刚显示时 ActualWidth 还是 0，量出来会贴错位置。
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                var bounds = SurfaceBounds();
+                _lastBounds = bounds;
+                _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            });
+        }
+
+        ActionText.Text = _pip
+            ? "已切到画中画：画面在右下角，点小窗上的「恢复原样」回到整屏。"
+            : "已退出画中画，画面回到整屏。";
     }
 
     private void OnFillClick(object sender, RoutedEventArgs e)
@@ -947,6 +1048,7 @@ public sealed partial class MainWindow : Window
     {
         // 状态卡出现就意味着没有活画面：把原生画面窗口也藏掉，黑底不透明，绝不残留上一帧。
         ClearFrame();
+        PipHint.Visibility = Visibility.Collapsed;
         CardTitle.Text = title;
         CardSubtitle.Text = subtitle;
         CardInfoTitle.Text = infoTitle;
@@ -1058,6 +1160,34 @@ public sealed partial class MainWindow : Window
             StatusText.Text = "命令失败：" + ex.Message;
         }
     }
+
+    private delegate IntPtr WindowProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Win32Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo
+    {
+        public Win32Point Reserved;
+        public Win32Point MaxSize;
+        public Win32Point MaxPosition;
+        public Win32Point MinTrackSize;
+        public Win32Point MaxTrackSize;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtrW(IntPtr hwnd, int index, IntPtr value);
+
+    [DllImport("user32.dll", EntryPoint = "CallWindowProcW")]
+    private static extern IntPtr CallWindowProcW(IntPtr previous, IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 }
 
 

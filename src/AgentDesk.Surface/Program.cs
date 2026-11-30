@@ -192,6 +192,7 @@ internal sealed class SurfaceSession : ApplicationContext
     {
         _watch.Stop();
         _connectTimer.Stop();
+        _input.Dispose();
         base.ExitThreadCore();
     }
 
@@ -417,9 +418,9 @@ internal sealed class SurfaceSession : ApplicationContext
     private const int WmRButtonUp = 0x0205;
     private const int WmMouseWheel = 0x020A;
 
-    private long _lastMove = long.MinValue;
+    private readonly InputForwarder _input = new();
 
-    /// <summary>把画面窗口里的鼠标事件换算成子会话坐标，再发一条 IPC 让 Agent 注入。</summary>
+    /// <summary>把画面窗口里的鼠标事件换算成子会话坐标，再交给后台线程注入。</summary>
     private void HandleMouse(IntPtr window, int message, IntPtr wParam, IntPtr lParam)
     {
         var point = message == WmMouseWheel
@@ -442,19 +443,15 @@ internal sealed class SurfaceSession : ApplicationContext
         switch (message)
         {
             case WmMouseMove:
-                if (Environment.TickCount64 - _lastMove < 40)
-                {
-                    return;
-                }
-
-                _lastMove = Environment.TickCount64;
-                Send("agentMove", new { x, y });
+                // 不节流也不等待：只更新"最新位置"，由后台线程按链路能力发，
+                // 这里一点点阻塞都会变成 RDP 绘制卡顿。
+                _input.Move(x, y);
                 break;
 
             case WmLButtonDown:
             case WmRButtonDown:
-                Send("agentMove", new { x, y });
-                Send("agentClick",
+                _input.Move(x, y);
+                _input.Send("agentClick",
                     new { x, y, button = message == WmLButtonDown ? "left" : "right" });
                 break;
 
@@ -466,7 +463,7 @@ internal sealed class SurfaceSession : ApplicationContext
 
             case WmMouseWheel:
                 var delta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
-                Send("agentWheel", new { x, y, delta });
+                _input.Send("agentWheel", new { x, y, delta });
                 break;
         }
     }
@@ -485,22 +482,6 @@ internal sealed class SurfaceSession : ApplicationContext
         GetCursorPos(out var point);
         ScreenToClient(_frame.Handle, ref point);
         return new Point(point.X, point.Y);
-    }
-
-    private static void Send(string command, object arguments)
-    {
-        try
-        {
-            var response = new IpcClient().Send<ResponseDto>(command, arguments);
-            if (!response.Ok)
-            {
-                Program.Log($"{command} 没成功：{response.Message}");
-            }
-        }
-        catch (Exception exception)
-        {
-            Program.Log($"{command} 失败：{exception.GetBaseException().Message}");
-        }
     }
 
     [StructLayout(LayoutKind.Sequential)]

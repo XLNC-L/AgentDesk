@@ -30,6 +30,7 @@ internal sealed class IpcServer
     private readonly Action _shutdown;
     private readonly string _shotDirectory;
     private readonly CancellationTokenSource _cts = new();
+    private readonly EnvironmentProbe _probe = new();
     private TcpListener? _listener;
     private string _token = string.Empty;
     private Task? _loop;
@@ -224,6 +225,21 @@ internal sealed class IpcServer
 
             case Commands.Start:
                 return JsonSerializer.Serialize(new ResponseDto(false, "P0 阶段会话在 Host 启动时自动创建"), JsonOptions);
+
+            case Commands.Environment:
+                return JsonSerializer.Serialize(_probe.Collect((int)_controller.ChildSessionId), JsonOptions);
+
+            case Commands.EnvironmentFix:
+                try
+                {
+                    var fixId = OptionalString(arguments, "id") ?? throw new ArgumentException("缺少 id。");
+                    return JsonSerializer.Serialize(new ResponseDto(true, _probe.Fix(fixId)), JsonOptions);
+                }
+                catch (Exception exception)
+                {
+                    _log("环境修复失败：" + exception.Message);
+                    return JsonSerializer.Serialize(new ResponseDto(false, exception.Message), JsonOptions);
+                }
 
             case Commands.AgentStatus:
                 return JsonSerializer.Serialize(_agent.Status(), JsonOptions);

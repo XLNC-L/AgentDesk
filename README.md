@@ -137,6 +137,15 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 | 残留会话属于别的桌面分身 | 进程名含 `BetterGenshinImpact` 就不注销，置 `Failed` 并提示先关 BGI | 判断抽成纯函数 `ResidualSessionPolicy`，`dotnet test` 8 项全过（大小写、后缀、空名、文案） |
 | 会话断开但进程还在 | 3 秒健康检查除"会话不存在"外，新增 `Disconnected` / `Down` 判定 | `tsdiscon 28` 后 6 秒内日志 `子会话 28 已消失：子会话 28 已断开连接（Disconnected）`，IPC `status` 返回 `Failed` 并带 `lastError` |
 
+### P3 实测记录：权限提示与环境自检（第 2 轮）
+
+| 场景 | 怎么处理 | 实测证据 |
+| --- | --- | --- |
+| Host 没起来时只有一句"请先以管理员身份启动" | 状态卡换成"后台服务未运行"，主按钮变「启动后台服务（管理员）」，副标题明说"会弹一次 UAC，控制台本身不提权" | 截图 `p3-2-no-host.png`；点按钮 → UAC → 约 24 秒后自动出画面，提示行 `后台服务已就绪` |
+| 拉起后再也没有自动刷新，卡片一直停在"未运行" | 每 2 秒轮询，必须 `Running` + Agent 已连入才开预览；建会话期间显示"正在建会话（Connecting）" | 复测：点按钮后不碰界面，画面自己出来（`p3-2-auto-ready.png`，帧 127 / 158 ms） |
+| 出问题时要自己翻文档找原因 | 控制中心加「环境自检」，8 项检查一屏列完，`blocking` / `warning` / `notice` 三档颜色 | `environment` 返回 `Windows 10 Pro（Professional）build 26300`、`fDenyTSConnections=0`、`TermService 正在运行`、子会话 31 被识别为"Host 自己正在用的" |
+| 关掉子会话能力后能不能自助修 | 该项标 `fixable`，点「修复」调 `environmentFix` 重新开启，再自动重拉报告 | 提权关掉开关 → 面板出现告警「子会话能力 未开启：建不出子会话」+ 修复链接（`p3-2-env-warning.png`）；点修复后该行变绿、`status.childSessionsEnabled=true`（`p3-2-env-fixed.png`） |
+
 `tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
 
 ```powershell
@@ -158,7 +167,7 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 - [x] **P0** 骨架：解决方案分层、会话状态机、提权引导、IPC、拉起回查
 - [x] **P1** 会话内 daemon：整屏抓图、`SendInput` 注入（含中文与组合键）、窗口枚举、`CreateProcess` 启动程序、心跳
 - [x] **P2** WinUI 3 控制台：实时预览、点击控制、观看模式、窗口开关、快捷键下发
-- [ ] **P3** 稳定性：环境自检自愈、~~孤儿会话清理~~（已完成）、崩溃恢复
+- [ ] **P3** 稳定性：~~环境自检自愈~~（已完成）、~~孤儿会话清理~~（已完成）、崩溃恢复
 - [ ] **P4** 扩展：WGC 增量帧、键盘接管、多实例（受"每用户一子会话"限制）、录制回放
 
 ## 许可与致谢

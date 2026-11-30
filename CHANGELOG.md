@@ -22,10 +22,16 @@
 - `tools/Invoke-AgentDesk.ps1`：普通权限可用的 IPC 手工客户端
 - 残留子会话分类：启动前读 `WTSQuerySessionInformation(WTSConnectState)` 与 `WTSEnumerateProcesses(1)`，认出 BetterGI 桌面分身就拒绝启动而不是注销它
 - `ResidualSessionPolicy` 纯函数（归属判断与提示文案）+ `tests/AgentDesk.Tests`（xUnit 8 项），CI 增加 `dotnet test`
+- 环境自检：`EnvironmentProbe` 检查 8 项（管理员权限、Child Session 接口、子会话能力、TermService、`fDenyTSConnections`、系统版本、子会话占用、Windows Hello 配置），IPC 新增 `environment` / `environmentFix`
+- 控制台「环境自检」面板：三档颜色 + 一屏清单 + 修复项内联「修复」链接
+- 控制台「启动后台服务（管理员）」：`ShellExecute runas` 拉起 Host，并在 UAC 提示文案里写明会弹一次授权
 
 ### Fixed
 
 - 子会话在 Host 不知情时被注销，状态却一直显示 Running：Host 每 3 s 健康检查，失联即回落 `Failed`
+- 点了「启动后台服务」后卡片一直停在"后台服务未运行"：改为每 2 s 轮询，`Running` + Agent 已连入才开预览
+- 会话刚建、Agent 还没连入时抓帧失败会把预览直接停掉：改为连续失败 8 次才收手
+- Host 中途消失后界面仍停在最后一帧：抓帧发现 Host 不在就切回"后台服务未运行"，露出启动按钮
 - 会话处于 `Disconnected`（进程还在、画面和输入都没了）时仍报 `Running`：健康检查补 `Disconnected` / `Down` 判定
 - 孤儿会话被当成"没有残留"：断开状态的旧会话同样占着每用户唯一名额，现在先识别状态与进程再决定注销
 - Agent 通道写失败后仍对外宣称"已连入"：写异常即判定断线并清理连接

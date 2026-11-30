@@ -52,6 +52,9 @@
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutItem Text="打开截图目录" Click="OnOpenShotsClick" />
                                 <MenuFlyoutItem Text="注销会话" Click="OnLogoffClick" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="环境自检" Click="OnEnvironmentCheckClick" />
+                                <MenuFlyoutItem Text="启动后台服务（管理员）" Click="OnLaunchHostClick" />
                             </MenuFlyout>
                         </DropDownButton.Flyout>
                     </DropDownButton>
@@ -119,7 +122,7 @@
                                 <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
                                     <Button x:Name="CardPrimaryButton" Content="开始预览"
                                             Style="{StaticResource AccentButtonStyle}"
-                                            Click="OnTogglePreviewClick" />
+                                            Click="OnCardPrimaryClick" />
                                     <HyperlinkButton Content="刷新状态" Click="OnRefreshClick" />
                                 </StackPanel>
 

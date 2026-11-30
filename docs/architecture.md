@@ -63,6 +63,10 @@ Idle
 - 响应：`{"ok":true,"message":"...","data":{...}}`（`status` 直接返回 `StatusDto`）
 - 命令集（P0）：`status` / `start` / `snapshot` / `setInputBlock` / `logoff` / `shutdown`
 - 命令集（P2）：`watchMode`（`{"enabled":true}`）。开启后 Dispatch 层直接拒绝 `agentMove` / `agentClick` / `agentType` / `agentKey`，并顺手关掉子会话里的 RDP 输入窗口——拦截发生在 Host，不依赖客户端自觉。
+- 命令集（P3）：`environment`（环境自检，返回 `EnvironmentReportDto`）、`environmentFix`（`{"id":"child-sessions-enabled"}` 按 Id 分发修复）。
+  - 检查项：管理员权限、Child Session 接口是否存在、子会话能力开关、TermService 状态与启动类型、`fDenyTSConnections`、系统版本、子会话占用（含 BetterGI 归属）、`DevicePasswordLessBuildVersion`（仅提示）。
+  - 只有"子会话能力未开启"和"TermService 已停止"标 `fixable`；改服务启动类型、改远程桌面开关、升级系统版本一律只给步骤，不动系统设置。
+  - 启动时不再依赖 App 自动刷新：控制台在 Host 不在时把主按钮换成「启动后台服务（管理员）」，用 `ShellExecute` 的 `runas` 拉起 Host，然后每 2 秒轮询到 `Running` + Agent 已连入才自动开预览。
 
 **为什么不是命名管道**：Host 是提权进程，它创建的命名管道带高完整性标签，普通权限的 App 连接会被强制完整性策略拒绝（实测 `Access to the path is denied`）。给管道加 DACL 也只能解决 ACL、解决不了完整性级别，因此改用环回 TCP + 令牌。
 

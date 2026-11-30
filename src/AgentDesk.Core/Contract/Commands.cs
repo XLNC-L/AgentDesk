@@ -27,6 +27,12 @@ public static class Commands
     /// <summary>让 Host 退出（会先注销会话）。</summary>
     public const string Shutdown = "shutdown";
 
+    /// <summary>环境自检：返回一串检查结论（含可否一键修复）。</summary>
+    public const string Environment = "environment";
+
+    /// <summary>执行一条一键修复。参数：<c>{"id":"child-sessions-enabled"}</c></summary>
+    public const string EnvironmentFix = "environmentFix";
+
     // ---- 以下命令转发给子会话内的 Agent ----
 
     /// <summary>Agent 通道状态。</summary>
@@ -65,3 +71,18 @@ public sealed record StatusDto(
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);
+
+/// <summary>
+/// 一条环境检查结论。<see cref="Level"/> 取 <c>ok</c> / <c>notice</c> / <c>warning</c> / <c>blocked</c>。
+/// <see cref="Fixable"/> 为 true 时表示 Host 能直接修（修复动作按 <see cref="Id"/> 分发）。
+/// </summary>
+public sealed record EnvironmentItemDto(
+    string Id,
+    string Level,
+    string Title,
+    string Summary,
+    string Detail,
+    bool Fixable);
+
+/// <summary>环境自检报告。</summary>
+public sealed record EnvironmentReportDto(bool Elevated, string HostPath, IReadOnlyList<EnvironmentItemDto> Items);

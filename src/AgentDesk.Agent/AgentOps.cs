@@ -93,6 +93,20 @@ internal static class AgentOps
             graphics.ReleaseHdc(destination);
         }
 
+        // 预览时会用固定路径反复覆盖，可能撞上读取方持有文件；重试三次足够。
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            try
+            {
+                bitmap.Save(path, ImageFormat.Png);
+                return path;
+            }
+            catch (Exception) when (attempt < 3)
+            {
+                Thread.Sleep(60);
+            }
+        }
+
         bitmap.Save(path, ImageFormat.Png);
         return path;
     }

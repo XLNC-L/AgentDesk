@@ -205,7 +205,9 @@ internal sealed class IpcServer
                 return JsonSerializer.Serialize(_agent.Status(), JsonOptions);
 
             case Commands.AgentCapture:
-                var shotPath = Path.Combine(_shotDirectory, $"agent-{DateTime.Now:HHmmssfff}.png");
+                // 预览是连续的，调用方会给固定路径反复覆盖；没给才按时间戳新建。
+                var shotPath = OptionalString(arguments, "path")
+                               ?? Path.Combine(_shotDirectory, $"agent-{DateTime.Now:HHmmssfff}.png");
                 return Forward(AgentCommands.Capture, new { path = shotPath });
 
             case Commands.AgentMove:
@@ -270,5 +272,14 @@ internal sealed class IpcServer
         return arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty(name, out var value)
             ? (int)Math.Round(value.GetDouble())
             : 0;
+    }
+
+    private static string? OptionalString(JsonElement arguments, string name)
+    {
+        return arguments.ValueKind == JsonValueKind.Object
+               && arguments.TryGetProperty(name, out var value)
+               && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
     }
 }

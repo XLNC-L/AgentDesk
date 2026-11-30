@@ -19,6 +19,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _timer = new();
     private bool _capturing;
     private int _frames;
+    private int _frameSlot;
     private double _lastCostMs;
 
     public MainWindow()
@@ -83,7 +84,10 @@ public sealed partial class MainWindow : Window
         var watch = Stopwatch.StartNew();
         try
         {
-            var response = await Task.Run(() => _client.Send<ResponseDto>(Commands.AgentCapture));
+            // 两个文件交替覆盖：避免预览产生海量 3 MB 垃圾文件，也避免读写同一个文件打架。
+            var path = PreviewPath();
+            var response = await Task.Run(
+                () => _client.Send<ResponseDto>(Commands.AgentCapture, new { path }));
             if (!response.Ok || string.IsNullOrEmpty(response.Message))
             {
                 StatusText.Text = "抓帧失败：" + (response.Message ?? "Agent 未连入");
@@ -129,6 +133,15 @@ public sealed partial class MainWindow : Window
         {
             StartPreview();
         }
+    }
+
+    private string PreviewPath()
+    {
+        var directory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDesk", "shots");
+        Directory.CreateDirectory(directory);
+        _frameSlot = (_frameSlot + 1) % 2;
+        return Path.Combine(directory, $"preview-{_frameSlot}.png");
     }
 
     private async Task RefreshStatusAsync()

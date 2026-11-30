@@ -1,0 +1,13 @@
+# 统一换行，避免 Windows / Linux 之间反复出现整文件 diff
+* text=auto eol=lf
+
+*.cs      text diff=csharp
+*.xaml    text
+*.csproj  text
+*.sln     text
+*.md      text diff=markdown
+*.yml     text
+*.ps1     text
+
+*.png     binary
+*.ico     binary

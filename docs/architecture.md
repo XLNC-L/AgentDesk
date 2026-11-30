@@ -1,0 +1,82 @@
+# 架构
+
+## 1. 为什么是子会话
+
+Windows 的交互桌面是**单实例**的：一个 session 只有一个输入队列、一个前台窗口、一套指针状态。任何"在应用层让路"的尝试（最小化、隐藏窗口、消息注入）都改变不了这一点——输入仍然会打到主桌面。
+
+子会话（child session，Windows 8 / Server 2012 起提供）是系统给出的隔离层：
+
+- 通过 `WTSEnableChildSessions(true)` 打开能力
+- 从**现有用户的会话内**，用远程桌面 ActiveX 控件设置 `ConnectToChildSession` 属性后 `Connect()`
+- 系统自动登录子会话，**不提示凭据**（环回会话，不需要远程交互权限）
+- 子会话有自己的屏幕、指针、焦点；不能锁定，没有屏保和登录界面
+
+因此 agent 在子会话里执行的 `SendInput`、`ClipCursor`、窗口激活都是真实的，且只作用于子会话。
+
+官方说明：[Child Sessions (Microsoft Learn)](https://learn.microsoft.com/windows/win32/termserv/child-sessions)
+
+## 2. 分层与提权边界
+
+```
+AgentDesk.App      普通权限   WinUI 3 控制台，纯 UI + 通过 IPC 下发命令
+        │ 环回 TCP + 令牌（JSON 行）
+AgentDesk.Host     管理员     会话生命周期、计划任务拉起、输入屏蔽、注销
+        │
+        └─ 隐藏 RDP 控件窗口（创建并保持连接，是子会话存在的唯一理由）
+
+AgentDesk.Agent    子会话内   采集 / 注入 / UIA / 心跳（无界面）
+```
+
+规则：
+
+1. **只有 Host 是管理员。** App 绝不提权，避免每次启动弹 UAC；Host 可以注册成开机自启的计划任务。
+2. **会话创建必须经由 RDP 控件。** 子会话不能凭空创建，只能由"现有会话里的 RDP 控件 + `ConnectToChildSession`"产生，所以 Host 内部要有一个隐藏的控件窗口。
+3. **输入屏蔽必须在提权端执行。** `EnableWindow(false)` 作用于子会话的 `Input Capture Window`；普通权限进程会被 UIPI 拒绝（`ERROR_ACCESS_DENIED`）。
+4. **画面不走 RDP 像素。** RDP 画面是编码后的、有伪影和延迟，只适合给人看；agent 的视觉输入由会话内 daemon 用 WGC/DXGI 抓原始帧。
+
+## 3. 会话状态机
+
+```
+Idle
+  → Enabling        打开 WTSEnableChildSessions（幂等）
+  → Connecting      RDP 控件 ConnectToChildSession
+  → WaitingForSession   轮询 WTSGetChildSessionId（有竞态，不能连上就查）
+  → Ready           会话 id 有效
+  → Launching       计划任务 RunEx 把 Agent 拉进该会话
+  → Running         回查确认 Agent 进程存在
+  → LoggedOff       显式 WTSLogoffSession
+  ↘ Failed          任一步失败，保留原因，可重试
+```
+
+关键细节：
+
+- **竞态**：`Connected=1` 之后立刻 `WTSGetChildSessionId` 会失败（会话还没注册完）。必须轮询，实测约 300ms 后可用。
+- **就绪判定**：会话 id 有效不等于登录完成。拉起前要等会话内出现 `explorer`（登录后的标志），否则 `RunEx` 可能返回 `E_INVALIDARG`。
+- **回查**：`RunEx` 返回成功不代表进程起来了。拉起后 3-5 秒回查目标进程是否存在于该会话，不在则重试（最多 2 次）。
+
+## 4. IPC
+
+- 传输：环回 TCP（`127.0.0.1` + 系统分配端口），请求/响应各一行 JSON
+- 端点发现：Host 启动后把 `{"port":...,"token":"..."}` 写入 `%LOCALAPPDATA%\AgentDesk\host.endpoint`，退出时删除
+- 鉴权：每个请求带一次性随机令牌（32 字符十六进制，进程内生成，`FixedTimeEquals` 比对）
+- 请求：`{"token":"...","command":"status"}`
+- 响应：`{"ok":true,"message":"...","data":{...}}`（`status` 直接返回 `StatusDto`）
+- 命令集（P0）：`status` / `start` / `snapshot` / `setInputBlock` / `logoff` / `shutdown`
+
+**为什么不是命名管道**：Host 是提权进程，它创建的命名管道带高完整性标签，普通权限的 App 连接会被强制完整性策略拒绝（实测 `Access to the path is denied`）。给管道加 DACL 也只能解决 ACL、解决不了完整性级别，因此改用环回 TCP + 令牌。
+
+单实例：Host 用全局互斥体保证只有一个实例；App 发现端点文件不存在或端口连不上时提示 Host 未运行。
+
+## 5. 约束校验
+
+`AgentDesk.Core.SessionConstraints` 在创建会话前强制校验：
+
+- 子会话 `DesktopWidth/Height` **必须等于主屏分辨率**（否则图标缓存对刷，见 limitations 第 1 条）
+- 主屏分辨率从 `Screen.PrimaryScreen.Bounds` 取，不用注册表猜测
+
+## 6. 设计决策记录
+
+见 [docs/adr](adr/)：
+
+- [0001 用子会话而不是隐藏桌面](adr/0001-use-child-session.md)
+- [0002 RDP 画面与帧流分离](adr/0002-separate-view-from-frames.md)

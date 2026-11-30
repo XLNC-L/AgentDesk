@@ -1,0 +1,275 @@
+using System.Drawing.Imaging;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using AgentDesk.Session.Interop;
+
+namespace AgentDesk.Session.Viewer;
+
+[ComImport]
+[Guid("302D8188-0052-4807-806A-362B628F9AC5")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMsRdpExtendedSettings
+{
+    void SetProperty(
+        [In, MarshalAs(UnmanagedType.BStr)] string propertyName,
+        [In, MarshalAs(UnmanagedType.Struct)] ref object value);
+
+    [return: MarshalAs(UnmanagedType.Struct)]
+    object GetProperty([In, MarshalAs(UnmanagedType.BStr)] string propertyName);
+}
+
+/// <summary>
+/// 远程桌面 ActiveX 控件（MsRdpClient10，非脚本化版本）。
+/// 用 CLSID 字符串宿主可以直接拿到 COM 对象，不需要类型库或 AxImp。
+/// </summary>
+internal sealed class RdpControl : AxHost
+{
+    /// <summary>MsRdpClient10 的 CLSID。</summary>
+    public const string Clsid = "A0C63C30-F08D-4AB4-907C-34905D770C7D";
+
+    public RdpControl() : base(Clsid)
+    {
+    }
+
+    public object? Ocx => GetOcx();
+}
+
+/// <summary>
+/// 承载子会话画面的窗口。
+/// <para>
+/// 子会话不能凭空创建，只能由"现有会话里的 RDP 控件 + ConnectToChildSession"产生，
+/// 所以这个窗口是会话存在的载体，不能随手销毁。
+/// </para>
+/// </summary>
+public sealed class RdpHostWindow : Form
+{
+    private readonly RdpControl _rdp = new();
+
+    /// <summary>日志出口。</summary>
+    public Action<string>? Log { get; set; }
+
+    public RdpHostWindow()
+    {
+        Text = "AgentDesk · 会话画面";
+        StartPosition = FormStartPosition.Manual;
+        FormBorderStyle = FormBorderStyle.SizableToolWindow;
+        ClientSize = new Size(1024, 576);
+        BackColor = Color.Black;
+        _rdp.Dock = DockStyle.Fill;
+        _rdp.BackColor = Color.Black;
+        Controls.Add(_rdp);
+    }
+
+    /// <summary>RDP 控件窗口句柄（屏蔽输入、抓画面都用它）。</summary>
+    public IntPtr ControlHandle
+    {
+        get
+        {
+            if (!_rdp.IsHandleCreated)
+            {
+                _rdp.CreateControl();
+            }
+
+            return _rdp.Handle;
+        }
+    }
+
+    /// <summary>是否已连接。</summary>
+    public bool IsConnected
+    {
+        get
+        {
+            try
+            {
+                var ocx = _rdp.Ocx;
+                if (ocx is null)
+                {
+                    return false;
+                }
+
+                // COM 返回的是 VT_I2/VT_I4，不是 VT_BOOL，必须转换后比较。
+                var state = Get(ocx, "Connected");
+                return state is not null && Convert.ToInt32(state, System.Globalization.CultureInfo.InvariantCulture) != 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 连接本机子会话。必须在 UI 线程调用。
+    /// </summary>
+    public void ConnectToChildSession(int desktopWidth, int desktopHeight)
+    {
+        _rdp.CreateControl();
+        var ocx = _rdp.Ocx ?? throw new InvalidOperationException("RDP 控件未初始化（COM 对象为空）。");
+
+        Set(ocx, "Server", "localhost");
+        Set(ocx, "DesktopWidth", desktopWidth);
+        Set(ocx, "DesktopHeight", desktopHeight);
+        Set(ocx, "ColorDepth", 32);
+        Set(ocx, "ConnectingText", "正在创建子会话…");
+        Set(ocx, "DisconnectedText", "子会话已断开");
+        Log?.Invoke($"基本属性已设置，Server=localhost {desktopWidth}x{desktopHeight}");
+
+        // 键盘钩子模式 1：让组合键（Ctrl/Alt/Win）能合成进子会话，
+        // 这是纯 UIA / 窗口消息路线做不到的。
+        Step("SecuredSettings2", () =>
+        {
+            var secured = Get(ocx, "SecuredSettings2");
+            if (secured is not null)
+            {
+                Set(secured, "KeyboardHookMode", 1);
+            }
+        });
+
+        Step("AdvancedSettings", () =>
+        {
+            object? advanced = null;
+            try
+            {
+                advanced = Get(ocx, "AdvancedSettings7");
+            }
+            catch (Exception)
+            {
+                // 旧版本控件没有 AdvancedSettings7，回退到 AdvancedSettings2。
+            }
+
+            advanced ??= Get(ocx, "AdvancedSettings2");
+            if (advanced is null)
+            {
+                return;
+            }
+
+            Set(advanced, "RDPPort", 3389);
+            Set(advanced, "EnableCredSspSupport", true);
+            Set(advanced, "EnableWindowsKey", 1);
+            Set(advanced, "SmartSizing", true);
+        });
+
+        Step("ConnectToChildSession", () =>
+        {
+            if (ocx is not IMsRdpExtendedSettings extended)
+            {
+                throw new InvalidOperationException("控件不支持 IMsRdpExtendedSettings，无法设置 ConnectToChildSession。");
+            }
+
+            object connectToChildSession = true;
+            extended.SetProperty("ConnectToChildSession", ref connectToChildSession);
+        });
+
+        Invoke(ocx, "Connect");
+        Log?.Invoke("已发起 ConnectToChildSession");
+    }
+
+    /// <summary>
+    /// 逐项设置属性，单项失败只记日志，不中断整个连接流程。
+    /// （不同 Windows 版本的 RDP 控件暴露的属性集合并不一致。）
+    /// </summary>
+    private void Step(string name, Action action)
+    {
+        try
+        {
+            action();
+            Log?.Invoke("属性 OK：" + name);
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"属性跳过：{name}（{ex.GetBaseException().Message}）");
+        }
+    }
+
+    /// <summary>
+    /// 屏蔽 / 放开本机鼠标键盘进入子会话。
+    /// <para>必须在提权进程内调用：普通权限进程改不了提权进程的窗口（UIPI 返回 ERROR_ACCESS_DENIED）。</para>
+    /// </summary>
+    public bool SetInputBlocked(bool blocked)
+    {
+        var handle = ControlHandle;
+        var input = NativeMethods.FindInputCaptureWindow(handle);
+        if (input == IntPtr.Zero)
+        {
+            Log?.Invoke("找不到 Input Capture Window，输入状态未改变");
+            return false;
+        }
+
+        NativeMethods.EnableWindow(input, !blocked);
+        var actualEnabled = NativeMethods.IsWindowEnabled(input);
+        Log?.Invoke($"Input Capture Window 0x{input.ToInt64():X} 请求 enabled={!blocked}，实测 enabled={actualEnabled}");
+        return actualEnabled == !blocked;
+    }
+
+    /// <summary>
+    /// 抓一张画面。
+    /// <para>用 PW_RENDERFULLCONTENT 走 DWM 合成，窗口被遮挡或最小化也能拿到内容。</para>
+    /// </summary>
+    public Bitmap? Snapshot()
+    {
+        var handle = ControlHandle;
+        var width = _rdp.Width;
+        var height = _rdp.Height;
+        if (width <= 0 || height <= 0)
+        {
+            return null;
+        }
+
+        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        using var graphics = Graphics.FromImage(bitmap);
+        var hdc = graphics.GetHdc();
+        try
+        {
+            if (!NativeMethods.PrintWindow(handle, hdc, NativeMethods.PW_RENDERFULLCONTENT))
+            {
+                return null;
+            }
+        }
+        finally
+        {
+            graphics.ReleaseHdc(hdc);
+        }
+
+        return bitmap;
+    }
+
+    private static void Set(object target, string name, object value)
+    {
+        target.GetType().InvokeMember(
+            name,
+            BindingFlags.SetProperty,
+            binder: null,
+            target: target,
+            args: new[] { value },
+            culture: System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static object? Get(object target, string name)
+    {
+        try
+        {
+            return target.GetType().InvokeMember(
+                name,
+                BindingFlags.GetProperty,
+                binder: null,
+                target: target,
+                args: null,
+                culture: System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static void Invoke(object target, string name)
+    {
+        target.GetType().InvokeMember(
+            name,
+            BindingFlags.InvokeMethod,
+            binder: null,
+            target: target,
+            args: null,
+            culture: System.Globalization.CultureInfo.InvariantCulture);
+    }
+}

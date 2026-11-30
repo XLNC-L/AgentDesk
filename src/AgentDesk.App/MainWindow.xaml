@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="AgentDesk.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="AgentDesk">
+
+    <Grid Padding="24" RowSpacing="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Spacing="4">
+            <TextBlock Text="AgentDesk" FontSize="26" FontWeight="SemiBold" />
+            <TextBlock Text="后台子会话控制台 · P0 骨架" Opacity="0.7" FontSize="12" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+            <Button Content="刷新状态" Click="OnRefreshClick" />
+            <Button Content="抓一张画面" Click="OnSnapshotClick" />
+            <Button Content="屏蔽输入" Click="OnBlockClick" />
+            <Button Content="注销会话" Click="OnLogoffClick" />
+        </StackPanel>
+
+        <Border Grid.Row="2" CornerRadius="8" Padding="16"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+            <ScrollViewer>
+                <TextBlock x:Name="StatusText" Text="未连接 Host。" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            </ScrollViewer>
+        </Border>
+    </Grid>
+</Window>

@@ -1,0 +1,120 @@
+# AgentDesk
+
+让 AI agent 在后台操作 Windows，**不抢前台焦点、不抢鼠标键盘，同时可实时观察**。
+
+Windows 只有一个交互桌面（一个输入队列），所以"让路"在应用层是做不到的。AgentDesk 走的是系统层隔离：给 agent 一个**真正的 Windows 子会话**（child session），它有自己的屏幕、指针和焦点队列，agent 在里面用真实的 `SendInput` 操作，主桌面完全不受影响。
+
+> 状态：P0 骨架（会话层可运行，agent 能力层在开发中）。先读 [已知限制](docs/limitations.md)，那里写着这条路绕不开的三件事。
+
+## 为什么需要它
+
+主流"后台自动化"方案都有硬伤：
+
+| 路线 | 代表 | 限制 |
+| --- | --- | --- |
+| 隐藏 Win32 桌面（`CreateDesktop`） | lowlevel-computer-use-mcp | 拖拽、全局快捷键、游戏类真实输入基本不可用 |
+| 留在原桌面 + UIA/窗口消息 | layershot、winapp-cli | 发不了 Ctrl/Alt 组合键，WinUI 新应用点不准 |
+| 虚拟机会话 | Hyper-V / Sandbox | 成本高，跨越了"本机"边界 |
+| **独立 Windows 会话** | **AgentDesk** | 需专业版以上；每用户同时只能一个子会话 |
+
+## 架构
+
+```
+┌──────────────────────── 主会话 (console) ────────────────────────┐
+│  AgentDesk.App   WinUI 3 控制台（普通权限）                        │
+│        │ 命名管道 JSON                                            │
+│  AgentDesk.Host  提权常驻：开子会话 / 拉起 / 屏蔽输入 / 注销        │
+│        │                                                          │
+│        └── 隐藏的 RDP 控件窗口（创建并保持子会话连接）              │
+└───────────────────────────────────────────────────────────────────┘
+                              │ 环回 RDP（ConnectToChildSession）
+┌──────────────────────── 子会话 ───────────────────────────────────┐
+│  AgentDesk.Agent  无界面 daemon：采集 / 注入 / UIA / 心跳          │
+│  目标程序（被 agent 操作的那个）                                   │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+分层原则：
+
+- **提权只在一处**：只有 `AgentDesk.Host` 需要管理员。UI 用普通权限，通过 IPC 指挥它，避免每次启动都弹 UAC。
+- **agent 在会话内**：注入和采集都由会话内的 daemon 执行，主端不模拟输入。
+- **画面走帧流，不走 RDP 画面**：RDP 编码后的像素有伪影、有延迟，不适合作为 agent 的视觉输入。
+
+## 目录
+
+```
+src/
+  AgentDesk.Core/    契约、状态机模型、约束校验（无平台依赖）
+  AgentDesk.Session/ 子会话 API、计划任务拉起器、RDP 宿主、会话控制器
+  AgentDesk.Host/    提权常驻进程（IPC 服务端）
+  AgentDesk.Agent/   子会话内 daemon
+  AgentDesk.App/     WinUI 3 控制台
+docs/                架构、限制、ADR
+```
+
+## 构建
+
+要求：
+
+- Windows 10 1809 及以上 / Windows 11，**专业版或更高**（家庭版无法承载子会话）
+- .NET SDK 8.0+
+- 构建 WinUI 3 需要能访问 nuget.org（`Microsoft.WindowsAppSDK`）
+
+```powershell
+dotnet build AgentDesk.sln -c Release
+```
+
+首次运行会请求一次管理员权限（创建子会话需要）。之后建议把 `AgentDesk.Host` 注册为开机自启的计划任务，就不会再弹 UAC。
+
+## 使用
+
+```powershell
+# 提权启动 Host，创建并保持一个子会话
+AgentDesk.Host.exe
+
+# 普通权限启动控制台
+AgentDesk.App.exe
+```
+
+Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.Agent.exe`。
+
+### P0 实测记录（本机 Windows 10 Pro 26300）
+
+一次完整启动的日志顺序：
+
+```
+状态 -> Enabling → 子会话能力已开启
+状态 -> Connecting → 属性 OK：SecuredSettings2 / AdvancedSettings / ConnectToChildSession
+状态 -> WaitingForSession → 子会话 id = 15
+状态 -> Ready → 会话 15 已完成登录（出现 explorer）
+状态 -> Launching → 已请求在会话 15 启动 AgentDesk.Agent.exe
+回查确认：AgentDesk.Agent.exe 已在会话 15 运行
+状态 -> Running
+```
+
+`AgentDesk.App`（普通权限 WinUI 3）能读写状态、截图、屏蔽输入、注销，全部经由环回 TCP 通道完成。踩过的四个坑已写进代码注释：
+
+- `Connected` 属性是 VT_I4 不是 VT_BOOL，直接当 `bool` 判会永远 false（表现为"会话建出来了但一直等待超时"）。
+- `SmartSizing` 属于 `AdvancedSettings*`，设在 RDP 控件本身会报 `DISP_E_UNKNOWNNAME`。
+- 属性集合随控件版本变化，所以每项都必须独立 try/catch，否则一个不支持的属性会中断整个连接。
+- 提权进程创建的命名管道会挡住普通权限客户端（完整性级别策略），因此 IPC 用环回 TCP + 令牌。
+
+## 三条硬约束（写进代码，别绕）
+
+1. **子会话的 DesktopWidth/Height 必须等于主屏分辨率。** 否则同一用户的两个 `explorer` 会争同一份 `iconcache_*.db`，形成对刷死循环，主桌面图标疯狂刷新。
+2. **输入屏蔽只能由提权端执行。** 普通权限进程改不了提权进程里的 `Input Capture Window`（UIPI，`ERROR_ACCESS_DENIED`）。
+3. **关闭时必须显式注销。** 只关窗口的话会话会停在 `Disc` 状态挂住，占着每用户唯一的名额。
+
+## 路线图
+
+- [x] **P0** 骨架：解决方案分层、会话状态机、提权引导、IPC、拉起回查
+- [ ] **P1** 会话内 daemon：WGC 采集、`SendInput` 注入（含 Ctrl/Alt 合成）、UIA 树、心跳
+- [ ] **P2** WinUI 3 控制台：实时画面、任务队列、人工接管
+- [ ] **P3** 稳定性：环境自检自愈、孤儿会话清理、崩溃恢复
+- [ ] **P4** 扩展：多实例（受"每用户一子会话"限制）、录制回放、审计
+
+## 许可与致谢
+
+本项目以 [MIT](LICENSE) 许可发布。
+
+设计思路来自 [BetterGI](https://github.com/babalae/better-genshin-impact) 的桌面分身实现（GPL-3.0）。**本项目未拷贝其任何源文件**，P/Invoke 声明、COM 接口 GUID、计划任务拉起流程均按公开 API 文档与本机实测重写。若你要把本项目并入 GPL 项目，反向兼容是允许的。

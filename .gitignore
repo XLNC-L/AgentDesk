@@ -1,0 +1,57 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+project.lock.json
+project.fragment.lock.json
+artifacts/
+.vs/
+*.nupkg
+*.snupkg
+packages/
+*.nuget.props
+*.nuget.targets
+
+## Build results
+Debug/
+Release/
+x64/
+x86/
+ARM64/
+Publish/
+AppPackages/
+*.msix
+*.msixupload
+*.appx
+*.appxbundle
+
+## Test / coverage
+TestResults/
+[Tt]est[Rr]esult*/
+coverage*/
+*.coverage
+*.coveragexml
+
+## Logs / local runtime state
+logs/
+*.log
+!docs/**/*.log
+.agentdesk/
+shots/
+
+## Rider / VS Code
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+
+## OS
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store

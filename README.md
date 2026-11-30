@@ -124,7 +124,7 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 | 实时预览 | `DispatcherTimer` 每 0.5 s 调 `agentCapture`，两张 PNG 交替覆盖 | 连续 400+ 帧，约 4~5 fps，单帧 ~250 ms |
 | 画面点击控制 | 预览图坐标 → 虚拟屏坐标 → `agentClick` | 在预览上右键，子会话桌面弹出真实右键菜单 |
 | 观看模式 | Host 侧拦截 `move/click/type/key`，同时关掉子会话的输入窗口 | 开启后同样的点击与输入全部 `ok:false`；关闭后立即生效 |
-| 置顶 / 小窗 | `OverlappedPresenter.IsAlwaysOnTop`、`AppWindow.Resize` | `WS_EX_TOPMOST` 由 0x108 变回 0x100；窗口 1200×760 ↔ 500×281 |
+| 置顶 / 小窗 | `OverlappedPresenter.IsAlwaysOnTop`、`AppWindow.Resize` | `WS_EX_TOPMOST` 由 True 变回 False；窗口 1200×760 ↔ 500×281 |
 | 画面填充 | `Image.Stretch` 在 `Uniform` / `UniformToFill` 间切换 | 两侧黑边消失、边缘被裁掉 |
 | 发送 Win+D / Win+Tab | `agentKey` 注入到子会话 | 子会话全部窗口最小化露出桌面 / 弹出任务视图 |
 | 会话健康检查 | Host 每 3 s 查 `WTSGetChildSessionId` | 会话被系统注销时状态机回落 `Failed`，不再谎报 Running |

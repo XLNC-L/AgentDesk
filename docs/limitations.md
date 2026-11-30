@@ -44,6 +44,15 @@ session 1  : ShellExperienceHost 存在
 - 多本地账号（需要 RDPWrap 多会话补丁，或虚拟机）
 - 多台机器
 
+**这条限制的直接后果：AgentDesk 与 BetterGI「桌面分身」不能同时运行。** 谁先占住子会话，后启动的那一方就必须先把前者的会话注销掉才能建自己的会话。AgentDesk 的做法是认出不是自己的会话就停手：
+
+| 残留会话里有什么 | AgentDesk 的处置 |
+| --- | --- |
+| 进程名含 `BetterGenshinImpact` | 不注销，状态置 `Failed`，提示先关 BetterGI 桌面分身 |
+| 只有 explorer、RuntimeBroker、输入法一类常规进程 | 按自己的旧会话处理：注销 → 等名额空出 → 建新会话 |
+
+反过来的风险仍在：BetterGI 启动时是否认得 AgentDesk 的会话、会不会直接注销，取决于 BGI 自己的实现，AgentDesk 管不了。
+
 ## 5. 需要专业版及以上
 
 家庭版没有子会话能力（`WTSEnableChildSessions` 无效）。这是系统版本限制。

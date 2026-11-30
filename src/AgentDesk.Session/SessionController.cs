@@ -64,10 +64,24 @@ public sealed class SessionController
 
         _log("子会话能力已开启");
 
-        // 每个用户同时只能有一个子会话，残留会话必须先注销，否则 Connect 会失败。
+        // 每个用户同时只能有一个子会话，残留会话必须先处理，否则 Connect 会失败。
+        // 但残留不等于"我们的"：也可能是 BetterGI 的桌面分身，不能直接注销掉。
         if (ChildSessionApi.TryGetId(out var existing))
         {
-            _log($"检测到残留子会话 {existing}，先注销");
+            var state = ChildSessionApi.GetStateName(existing);
+            var processes = ChildSessionApi.GetProcessNames(existing);
+            _log($"检测到残留子会话 {existing}：状态 {state}，进程 {processes.Count} 个" +
+                 (processes.Count == 0 ? string.Empty : "（" + string.Join(",", processes.Take(8)) + "）"));
+
+            var owner = ResidualSessionPolicy.Detect(processes);
+            if (owner != ResidualOwner.Unknown)
+            {
+                LastError = ResidualSessionPolicy.Describe(owner, existing);
+                Transition(SessionState.Failed);
+                throw new InvalidOperationException(LastError);
+            }
+
+            _log($"注销残留子会话 {existing}（{ResidualSessionPolicy.Describe(owner, existing)}）");
             ChildSessionApi.Logoff(existing);
             var waitUntil = DateTime.Now + TimeSpan.FromSeconds(6);
             while (DateTime.Now < waitUntil && ChildSessionApi.TryGetId(out _))

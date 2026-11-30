@@ -74,9 +74,17 @@ internal static class Program
                 return;
             }
 
-            if (!ChildSessionApi.TryGetId(out _))
+            if (!ChildSessionApi.TryGetId(out var sessionId))
             {
                 controller.MarkLost("子会话已不存在（可能被注销或 RDP 连接已断开）");
+                return;
+            }
+
+            // 会话还在但已经断开（Disc）：进程可能还活着，但画面和输入都没了，不能继续报 Running。
+            var state = ChildSessionApi.GetStateName(sessionId);
+            if (state is "Disconnected" or "Down")
+            {
+                controller.MarkLost($"子会话 {sessionId} 已断开连接（{state}）");
             }
         };
         guard.Start();

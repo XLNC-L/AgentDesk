@@ -20,16 +20,17 @@
 - 观看模式：Host 拦截输入类命令并关掉子会话输入窗口，界面显示"输入已屏蔽"徽标
 - 控制中心：窗口置顶、小窗模式、画面填充、发送 Win+D / Win+Tab、打开截图目录
 - `tools/Invoke-AgentDesk.ps1`：普通权限可用的 IPC 手工客户端
+- 残留子会话分类：启动前读 `WTSQuerySessionInformation(WTSConnectState)` 与 `WTSEnumerateProcesses(1)`，认出 BetterGI 桌面分身就拒绝启动而不是注销它
+- `ResidualSessionPolicy` 纯函数（归属判断与提示文案）+ `tests/AgentDesk.Tests`（xUnit 8 项），CI 增加 `dotnet test`
 
 ### Fixed
 
 - 子会话在 Host 不知情时被注销，状态却一直显示 Running：Host 每 3 s 健康检查，失联即回落 `Failed`
+- 会话处于 `Disconnected`（进程还在、画面和输入都没了）时仍报 `Running`：健康检查补 `Disconnected` / `Down` 判定
+- 孤儿会话被当成"没有残留"：断开状态的旧会话同样占着每用户唯一名额，现在先识别状态与进程再决定注销
 - Agent 通道写失败后仍对外宣称"已连入"：写异常即判定断线并清理连接
 - 手动操作的提示被帧率统计每 0.5 s 覆盖：动作反馈改到独立的提示行
 - 预览每帧新建 3 MB PNG：改为固定两文件交替覆盖
-
-### Fixed
-
 - 新会话刚建立时 `RunEx` 返回 `E_INVALIDARG`：改为等待会话内出现 shell 后再拉起，并重试
 - 拉起"假成功"：`RunEx` 返回成功但目标进程未启动，改为回查进程存在
 - RDP 控件的 `Connected` 是 VT_I4 不是 VT_BOOL，按布尔判断会永远等待超时

@@ -129,6 +129,14 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 | 发送 Win+D / Win+Tab | `agentKey` 注入到子会话 | 子会话全部窗口最小化露出桌面 / 弹出任务视图 |
 | 会话健康检查 | Host 每 3 s 查 `WTSGetChildSessionId` | 会话被系统注销时状态机回落 `Failed`，不再谎报 Running |
 
+### P3 实测记录：稳定性（第 1 轮：孤儿会话）
+
+| 场景 | 怎么处理 | 实测证据 |
+| --- | --- | --- |
+| Host 被硬杀，留下孤儿会话 | 启动时先查 `WTSGetChildSessionId`，再读会话状态和进程清单，最后决定注销还是拒绝 | 硬杀 Host 后 `qwinsta` 里会话 25 变 `Disc`、`explorer` 还活着；新 Host 日志 `检测到残留子会话 25：状态 Disconnected，进程 8 个（fontdrvhost.exe,…,Notepad.exe）` → 注销 → 9 秒后会话 26 进入 `Running` |
+| 残留会话属于别的桌面分身 | 进程名含 `BetterGenshinImpact` 就不注销，置 `Failed` 并提示先关 BGI | 判断抽成纯函数 `ResidualSessionPolicy`，`dotnet test` 8 项全过（大小写、后缀、空名、文案） |
+| 会话断开但进程还在 | 3 秒健康检查除"会话不存在"外，新增 `Disconnected` / `Down` 判定 | `tsdiscon 28` 后 6 秒内日志 `子会话 28 已消失：子会话 28 已断开连接（Disconnected）`，IPC `status` 返回 `Failed` 并带 `lastError` |
+
 `tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
 
 ```powershell
@@ -150,7 +158,7 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 - [x] **P0** 骨架：解决方案分层、会话状态机、提权引导、IPC、拉起回查
 - [x] **P1** 会话内 daemon：整屏抓图、`SendInput` 注入（含中文与组合键）、窗口枚举、`CreateProcess` 启动程序、心跳
 - [x] **P2** WinUI 3 控制台：实时预览、点击控制、观看模式、窗口开关、快捷键下发
-- [ ] **P3** 稳定性：环境自检自愈、孤儿会话清理、崩溃恢复
+- [ ] **P3** 稳定性：环境自检自愈、~~孤儿会话清理~~（已完成）、崩溃恢复
 - [ ] **P4** 扩展：WGC 增量帧、键盘接管、多实例（受"每用户一子会话"限制）、录制回放
 
 ## 许可与致谢

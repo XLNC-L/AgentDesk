@@ -58,6 +58,82 @@ public static class ChildSessionApi
         return NativeMethods.WTSLogoffSession(IntPtr.Zero, sessionId, wait: true);
     }
 
+    /// <summary>
+    /// 读取会话的连接状态（Active / Disconnected / Listen ...）。
+    /// 用来区分"会话还活着只是在挂着 RDP"和"会话已经被注销"。
+    /// </summary>
+    public static string GetStateName(uint sessionId)
+    {
+        var ok = Wts.WTSQuerySessionInformation(
+            IntPtr.Zero, sessionId, Wts.ConnectState, out var buffer, out var bytes);
+        if (!ok || buffer == IntPtr.Zero)
+        {
+            return "Unknown";
+        }
+
+        try
+        {
+            var state = Marshal.ReadInt32(buffer);
+            return state switch
+            {
+                0 => "Active",
+                1 => "Connected",
+                2 => "ConnectQuery",
+                3 => "Shadow",
+                4 => "Disconnected",
+                5 => "Idle",
+                6 => "Listen",
+                7 => "Reset",
+                8 => "Down",
+                9 => "Init",
+                _ => "State" + state,
+            };
+        }
+        finally
+        {
+            Wts.WTSFreeMemory(buffer);
+        }
+    }
+
+    /// <summary>
+    /// 列出会话里的进程名（不含扩展名）。用 WTS 枚举可以跨会话读取，
+    /// 所以能判断这个残留子会话是"我们自己的"还是"别的程序（例如 BGI）的"。
+    /// </summary>
+    public static List<string> GetProcessNames(uint sessionId)
+    {
+        var names = new List<string>();
+        var ok = Wts.WTSEnumerateProcesses(IntPtr.Zero, 0, 1, out var buffer, out var count);
+        if (!ok || buffer == IntPtr.Zero)
+        {
+            return names;
+        }
+
+        try
+        {
+            var size = Marshal.SizeOf<Wts.ProcessInfo>();
+            for (var index = 0; index < count; index++)
+            {
+                var entry = Marshal.PtrToStructure<Wts.ProcessInfo>(buffer + index * size);
+                if (entry.SessionId != sessionId || entry.ProcessName == IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                var name = Marshal.PtrToStringUni(entry.ProcessName);
+                if (!string.IsNullOrEmpty(name))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+        finally
+        {
+            Wts.WTSFreeMemory(buffer);
+        }
+
+        return names;
+    }
+
     /// <summary>子会话里是否已经有桌面外壳（登录完成的标志）。</summary>
     public static bool HasShell(uint sessionId)
     {
@@ -123,5 +199,33 @@ public static class ChildSessionApi
         }
 
         return killed;
+    }
+
+    /// <summary>wtsapi32 的最小封装，只取"会话状态"和"会话内进程"两项。</summary>
+    private static class Wts
+    {
+        public const int ConnectState = 8;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ProcessInfo
+        {
+            public uint SessionId;
+            public IntPtr ProcessName;
+            public uint ProcessId;
+            public IntPtr UserSid;
+        }
+
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WTSQuerySessionInformation(
+            IntPtr server, uint sessionId, int infoClass, out IntPtr buffer, out uint bytes);
+
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WTSEnumerateProcesses(
+            IntPtr server, uint reserved, uint version, out IntPtr info, out uint count);
+
+        [DllImport("wtsapi32.dll")]
+        public static extern void WTSFreeMemory(IntPtr memory);
     }
 }

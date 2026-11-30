@@ -25,6 +25,9 @@ jobs:
       - name: Build
         run: dotnet build AgentDesk.sln -c Release --no-restore
 
+      - name: Test
+        run: dotnet test AgentDesk.sln -c Release --no-build
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:

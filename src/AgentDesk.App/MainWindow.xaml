@@ -47,6 +47,9 @@
                                 <ToggleMenuFlyoutItem x:Name="CompactItem" Text="画中画模式（置顶只看）" Click="OnCompactClick" />
                                 <ToggleMenuFlyoutItem x:Name="FillItem" Text="画面填充（裁边放大）" Click="OnFillClick" />
                                 <MenuFlyoutSeparator />
+                                <ToggleMenuFlyoutItem x:Name="BadgeItem" Text="画中画状态层（agent 动态）" Click="OnBadgeClick" />
+                                <MenuFlyoutItem x:Name="BadgeCornerItem" Text="状态层位置：左上" Click="OnBadgeCornerClick" />
+                                <MenuFlyoutSeparator />
                                 <MenuFlyoutItem Text="发送 Win+D 显示桌面" Click="OnSendDesktopClick" />
                                 <MenuFlyoutItem Text="发送 Win+Tab 切换窗口" Click="OnSendTaskViewClick" />
                                 <MenuFlyoutSeparator />

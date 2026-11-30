@@ -16,6 +16,7 @@ internal sealed class NativeSurface
     private const int WmAppBounds = 0x8000 + 1;
     private const int WmAppVisible = 0x8000 + 2;
     private const int WmAppPip = 0x8000 + 3;
+    private const int WmAppBadge = 0x8000 + 5;
 
     private Process? _process;
 
@@ -122,6 +123,17 @@ internal sealed class NativeSurface
         }
 
         PostMessage(Handle, WmAppPip, new IntPtr(enabled ? 1 : 0), IntPtr.Zero);
+    }
+
+    /// <summary>状态层开关 + 位置：bit0 显示、bit1 位置（0 左上 / 1 左下）。</summary>
+    public void SetBadge(bool show, bool bottomLeft)
+    {
+        if (Handle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        PostMessage(Handle, WmAppBadge, new IntPtr((show ? 1 : 0) | (bottomLeft ? 2 : 0)), IntPtr.Zero);
     }
 
     public void Stop()

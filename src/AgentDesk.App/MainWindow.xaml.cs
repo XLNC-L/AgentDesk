@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using AgentDesk.Core.Contract;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -69,6 +71,7 @@ public sealed partial class MainWindow : Window
         SetupBackdrop();
         SetupMinSize();
         AppWindow.Resize(new SizeInt32(1200, 760));
+        LoadUiSettings();
 
         // 画面走原生 RDP 控件（画面进程），控制台这边只留一个 3 秒状态探查。
         Closed += (_, _) => { _probe.Stop(); _follow.Stop(); _surface.Stop(); };
@@ -480,6 +483,7 @@ public sealed partial class MainWindow : Window
 
         _surfaceVisible = true;
         _surface.SetPip(_pip);
+        _surface.SetBadge(_badgeOn, _badgeBottomLeft);
         _lastBounds = _pip ? PipBounds() : SurfaceBounds();
         _surface.SetBounds(_lastBounds.X, _lastBounds.Y, _lastBounds.Width, _lastBounds.Height);
         _surface.SetVisible(true);
@@ -1000,6 +1004,7 @@ public sealed partial class MainWindow : Window
             var bounds = PipBounds();
             _lastBounds = bounds;
             _surface.SetPip(true);
+            _surface.SetBadge(_badgeOn, _badgeBottomLeft);
             _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
             _surface.SetVisible(true);
             _follow.Stop();
@@ -1028,6 +1033,82 @@ public sealed partial class MainWindow : Window
         _surface.SetVisible(true);
         _follow.Start();
         ActionText.Text = "已关闭画中画，画面回到控制台，可以继续操作。";
+    }
+
+    // ---- 画中画状态层（agent 动态角标）的设置 ----
+
+    private static readonly string UiSettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AgentDesk", "ui.json");
+
+    private bool _badgeOn = true;
+    private bool _badgeBottomLeft;
+
+    private void OnBadgeClick(object sender, RoutedEventArgs e)
+    {
+        _badgeOn = BadgeItem.IsChecked;
+        SyncBadgeUi();
+        ActionText.Text = _badgeOn
+            ? "状态层已开：画中画左上角会显示 agent 当前在干什么。"
+            : "状态层已关：画中画只剩画面。";
+    }
+
+    private void OnBadgeCornerClick(object sender, RoutedEventArgs e)
+    {
+        _badgeBottomLeft = !_badgeBottomLeft;
+        SyncBadgeUi();
+        ActionText.Text = $"状态层位置：{(_badgeBottomLeft ? "左下" : "左上")}。";
+    }
+
+    private void SyncBadgeUi()
+    {
+        BadgeItem.IsChecked = _badgeOn;
+        BadgeCornerItem.Text = _badgeBottomLeft ? "状态层位置：左下" : "状态层位置：左上";
+        _surface.SetBadge(_badgeOn, _badgeBottomLeft);
+        SaveUiSettings();
+    }
+
+    private void LoadUiSettings()
+    {
+        try
+        {
+            if (File.Exists(UiSettingsPath))
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(UiSettingsPath));
+                var root = document.RootElement;
+                if (root.TryGetProperty("badgeOn", out var on))
+                {
+                    _badgeOn = on.GetBoolean();
+                }
+
+                if (root.TryGetProperty("badgeBottomLeft", out var corner))
+                {
+                    _badgeBottomLeft = corner.GetBoolean();
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 设置文件坏了就用默认值，不影响启动。
+        }
+
+        BadgeItem.IsChecked = _badgeOn;
+        BadgeCornerItem.Text = _badgeBottomLeft ? "状态层位置：左下" : "状态层位置：左上";
+    }
+
+    private void SaveUiSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(UiSettingsPath)!);
+            File.WriteAllText(
+                UiSettingsPath,
+                JsonSerializer.Serialize(new { badgeOn = _badgeOn, badgeBottomLeft = _badgeBottomLeft }));
+        }
+        catch (Exception)
+        {
+            // 存不下来也只是下次启动回到默认值。
+        }
     }
 
     private void OnFillClick(object sender, RoutedEventArgs e)

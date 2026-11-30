@@ -116,6 +116,7 @@ internal sealed class SurfaceSession : ApplicationContext
     private const int WmAppVisible = 0x8000 + 2;
     private const int WmAppPip = 0x8000 + 3;
     private const int WmAppRestore = 0x8000 + 4;
+    private const int WmAppBadge = 0x8000 + 5;   // 控制台 → 画面：状态层开关/位置
 
     // 画中画的可塑范围：始终 16:9，宽 480–1600（高 270–900）。再小看不清里面，再大就盖满屏幕。
     private const int PipMinWidth = 480;
@@ -154,6 +155,12 @@ internal sealed class SurfaceSession : ApplicationContext
     private Point _dragStart;
     private Rectangle _dragBounds;
     private int _rdpResizes;         // 画面控件被改过几次尺寸（用来证明拖拽期间不再反复重拉伸）
+    private readonly AgentBadge _badge = new();
+    private readonly System.Windows.Forms.Timer _status = new() { Interval = 500 };
+    private bool _badgeOn = true;    // 画中画里显不显示 agent 状态层
+    private int _badgeCorner;        // 0 左上、1 左下
+    private string _badgeText = "";
+    private bool _badgeBusy;
 
     public SurfaceSession(IntPtr parent, Rectangle bounds, int desktopWidth, int desktopHeight)
     {
@@ -228,6 +235,16 @@ internal sealed class SurfaceSession : ApplicationContext
                     SetWindowLongPtr(_frame.Handle, GwlpHWndParent, parent.ToInt64());
                     Program.Log("画中画关闭：回到控制台，恢复输入转发");
                 }
+
+                UpdateBadgeVisible();
+            }
+            else if (message.Msg == WmAppBadge)
+            {
+                _badgeOn = (message.WParam.ToInt64() & 1) != 0;
+                _badgeCorner = (int)((message.WParam.ToInt64() >> 1) & 1);
+                PlaceBadge();
+                UpdateBadgeVisible();
+                Program.Log($"状态层：{(_badgeOn ? "开" : "关")}，位置 {(_badgeCorner == 0 ? "左上" : "左下")}");
             }
         };
         Program.Log($"控件窗口 0x{_rdp.Handle.ToInt64():X}，画面窗口 0x{_frame.Handle.ToInt64():X}，owner=0x{parent.ToInt64():X}");
@@ -235,6 +252,9 @@ internal sealed class SurfaceSession : ApplicationContext
         // 鼠标一落到画面上就把「恢复原样」浮层亮出来，移出去再收起来。
         _hover.Tick += (_, _) => TrackHover();
         _hover.Start();
+
+        _status.Tick += (_, _) => RefreshBadge();
+        _status.Start();
 
         _connectTimer.Tick += (_, _) =>
         {
@@ -283,6 +303,126 @@ internal sealed class SurfaceSession : ApplicationContext
             ShowOverlay(false);
             PostMessage(_parent, WmAppRestore, IntPtr.Zero, IntPtr.Zero);
         };
+
+        // 状态层：贴在画面角上的小胶囊，只显示、不接鼠标（拖边/搬窗口的落点要穿过去）。
+        _badge.Visible = false;
+        _frame.Controls.Add(_badge);
+        _badge.BringToFront();
+    }
+
+    /// <summary>状态层摆到指定角落：左上/左下，留 12px 边距。</summary>
+    private void PlaceBadge()
+    {
+        var size = _badge.Measure();
+        var left = 12;
+        var top = _badgeCorner == 0 ? 12 : Math.Max(12, _frame.ClientSize.Height - size.Height - 12);
+        _badge.Bounds = new Rectangle(left, top, size.Width, size.Height);
+    }
+
+    private void UpdateBadgeVisible()
+    {
+        var show = _pip && _badgeOn;
+        if (_badge.Visible == show)
+        {
+            return;
+        }
+
+        if (show)
+        {
+            PlaceBadge();
+            _badge.BringToFront();
+        }
+
+        _badge.Visible = show;
+    }
+
+    /// <summary>
+    /// 读 Host 日志的最后一条输入命令，判断 agent 此刻在不在干活。
+    /// 这是过渡数据源：等 Host 的 Core 契约能改的时候（要重启提权进程）换成结构化字段，
+    /// 现在只读文件尾巴，成本可以忽略，也不用动正在跑的后台服务。
+    /// </summary>
+    private void RefreshBadge()
+    {
+        if (!_pip || !_badgeOn)
+        {
+            return;
+        }
+
+        var logPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AgentDesk", "logs", "host.log");
+
+        string command = "";
+        var age = TimeSpan.MaxValue;
+
+        try
+        {
+            if (File.Exists(logPath))
+            {
+                using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var length = (int)Math.Min(stream.Length, 8192);
+                stream.Seek(-length, SeekOrigin.End);
+                var buffer = new byte[length];
+                var read = stream.Read(buffer, 0, length);
+                var lines = Encoding.UTF8.GetString(buffer, 0, read).Split('\n');
+
+                for (var index = lines.Length - 1; index >= 0; index--)
+                {
+                    var line = lines[index].Trim();
+                    const string markerText = "IPC 命令：";
+                    var marker = line.IndexOf(markerText, StringComparison.Ordinal);
+                    if (marker < 0)
+                    {
+                        continue;
+                    }
+
+                    var name = line[(marker + markerText.Length)..].Trim();
+                    if (name is "status" or "agentStatus" or "snapshot" or "environment" or "watchMode")
+                    {
+                        continue;
+                    }
+
+                    if (TimeSpan.TryParse(line[..Math.Min(12, marker)].Trim(), out var at))
+                    {
+                        age = DateTime.Now.TimeOfDay - at;
+                        if (age < TimeSpan.Zero)
+                        {
+                            age += TimeSpan.FromDays(1);
+                        }
+                    }
+
+                    command = name;
+                    break;
+                }
+            }
+        }
+        catch
+        {
+            // 读不到日志就当作"没有动态"，不影响画面。
+        }
+
+        var busy = command.Length > 0 && age < TimeSpan.FromSeconds(20);
+        var text = busy
+            ? $"分身 · 工作中 · {command} · {Ago(age)}"
+            : command.Length > 0
+                ? $"分身 · 待命 · 上次 {command} · {Ago(age)}"
+                : "分身 · 空闲";
+
+        if (text != _badgeText || busy != _badgeBusy)
+        {
+            _badgeText = text;
+            _badgeBusy = busy;
+            _badge.SetContent(text, busy);
+            PlaceBadge();
+        }
+    }
+
+    private static string Ago(TimeSpan age)
+    {
+        if (age == TimeSpan.MaxValue) return "";
+        if (age.TotalSeconds < 60) return $"{(int)age.TotalSeconds} 秒前";
+        if (age.TotalMinutes < 60) return $"{(int)age.TotalMinutes} 分钟前";
+        return $"{(int)age.TotalHours} 小时前";
     }
 
     private void ShowOverlay(bool show)
@@ -839,6 +979,11 @@ internal sealed class SurfaceSession : ApplicationContext
         // 所以每次改完尺寸都让它整块重画一次。只填一块黑 + 几条线，代价可以忽略。
         _dim.Bounds = new Rectangle(0, 0, width, height);
         _dim.Refresh();
+
+        if (_badge.Visible)
+        {
+            PlaceBadge();
+        }
     }
 
     private Point ToFramePoint(IntPtr window, IntPtr lParam)
@@ -1160,6 +1305,100 @@ internal sealed class PipDim : Control
     }
 }
 
+/// <summary>
+/// 画中画角上的 agent 状态层：一个小胶囊，左边一个状态点，右边一行字。
+/// 只显示、不接鼠标——`WS_EX_TRANSPARENT` 让点击穿到下面那层遮罩，
+/// 拖边和搬窗口在它身上照样能抓。
+/// </summary>
+internal sealed class AgentBadge : Control
+{
+    private const byte BadgeAlpha = 214;
+    private const int WsExTransparent = 0x00000020;
+
+    private readonly Font _font = new("Microsoft YaHei UI", 9F, FontStyle.Regular);
+    private string _text = "";
+    private bool _busy;
+
+    public AgentBadge()
+    {
+        SetStyle(
+            ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer,
+            true);
+        BackColor = Color.Black;
+        Visible = false;
+        TabStop = false;
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            parameters.ExStyle |= Layered.WsExLayered | WsExTransparent;
+            return parameters;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Layered.Enable(Handle, BadgeAlpha);
+    }
+
+    public Size Measure()
+    {
+        var text = _text.Length > 0 ? _text : "分身 · 空闲";
+        var size = TextRenderer.MeasureText(
+            text,
+            _font,
+            new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.NoPadding);
+        return new Size(size.Width + 36, 26);
+    }
+
+    public void SetContent(string text, bool busy)
+    {
+        _text = text;
+        _busy = busy;
+        var size = Measure();
+        if (Width != size.Width || Height != size.Height)
+        {
+            Size = size;
+        }
+
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var graphics = e.Graphics;
+        graphics.Clear(Color.Black);   // 圆角外侧只有这一层，压得越黑越看不出来
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+        var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+        using (var path = Shapes.Rounded(bounds, 8))
+        using (var fill = new SolidBrush(Color.FromArgb(255, 30, 32, 36)))
+        using (var border = new Pen(Color.FromArgb(255, 70, 72, 80), 1))
+        {
+            graphics.FillPath(fill, path);
+            graphics.DrawPath(border, path);
+        }
+
+        using (var dot = new SolidBrush(_busy ? Color.FromArgb(255, 74, 197, 138) : Color.FromArgb(255, 140, 145, 152)))
+        {
+            graphics.FillEllipse(dot, 11, (Height - 7) / 2, 7, 7);
+        }
+
+        TextRenderer.DrawText(
+            graphics,
+            _text,
+            _font,
+            new Rectangle(24, 0, Width - 30, Height),
+            Color.FromArgb(255, 232, 234, 238),
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+    }
+}
+
 /// <summary>右上角那颗自绘的「恢复原样」：圆角、深色、悬停微亮，没有任何系统按钮的白边或高光。</summary>
 internal sealed class PipBar : Control
 {
@@ -1246,3 +1485,4 @@ internal sealed class RdpControl : AxHost
 
     public object? Ocx => GetOcx();
 }
+

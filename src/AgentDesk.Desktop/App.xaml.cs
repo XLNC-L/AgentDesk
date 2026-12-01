@@ -31,6 +31,25 @@ public partial class App : System.Windows.Application
                 ApplyPalette(theme == ApplicationTheme.Light);
             }
         };
+
+        // 权限闸门：没有管理员就不建主窗口，先把原因讲清楚。
+        if (!ElevationWindow.IsElevated())
+        {
+            Log("未提权启动，显示权限说明");
+            var gate = new ElevationWindow();
+            var elevated = gate.ShowDialog() == true;
+            if (!elevated)
+            {
+                Shutdown();
+            }
+
+            // 提权的话新进程已经拉起来了，这一份到此为止。
+            return;
+        }
+
+        var window = new MainWindow();
+        MainWindow = window;
+        window.Show();
     }
 
     /// <summary>按当前设置应用主题和色板。</summary>

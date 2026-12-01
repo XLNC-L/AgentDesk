@@ -9,8 +9,10 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- 建子会话要管理员：控制台从一开始就以管理员身份跑，避免中途再弹 UAC -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <!-- 这里故意不用 requireAdministrator：那样 UAC 会在程序运行前弹出来，
+             没机会解释要管理员干什么。改成 asInvoker，由 ElevationWindow 先说明，
+             用户点「以管理员身份启动」再 runas 自己，拒绝则什么都不创建。 -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

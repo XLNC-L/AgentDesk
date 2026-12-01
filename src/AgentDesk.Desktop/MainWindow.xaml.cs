@@ -68,12 +68,51 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         };
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e)
+    /// <summary>新建一个干净的 RDP 控件塞进画面格子。还没连上之前藏起来，免得露出 ActiveX 白底。</summary>
+    private void CreateSurface()
     {
         _surface = new RdpSurface();
         SurfaceSlot.Children.Add(_surface.Host);
-        // 还没连上之前先藏起来，免得露出一块 ActiveX 白底把提示卡片挡住。
         _surface.Host.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 注销后把整个 RDP 控件丢掉重建。
+    /// <para>
+    /// 复用同一个 mstscax 实例会带着上一轮的 zoom 系数、SmartSizing、会话分辨率和控件尺寸，
+    /// 新会话连上来按旧状态渲染——表现就是画面被放大裁掉一块、边上还冒出滚动条。
+    /// 换一个新实例最省事，裁剪区、_deskApplied 也随之归零。
+    /// </para>
+    /// </summary>
+    private void RebuildSurface()
+    {
+        var old = _surface;
+        _surface = null;
+        try
+        {
+            if (old is not null)
+            {
+                SurfaceSlot.Children.Remove(old.Host);
+                old.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log("释放旧 RDP 控件失败：" + ex.Message);
+        }
+
+        CreateSurface();
+        _connectRequested = false;
+        _deskApplied = false;
+        _lastConnectAttempt = DateTime.MinValue;
+        _displayModeDirty = true;
+        _displayLayoutDirty = true;
+        App.Log("已重建 RDP 控件");
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        CreateSurface();
         // 拖边框时别每帧都去重排 HWND：那会把 Refresh / RedrawWindow / 改 WinForms 尺寸
         // 这些重活全跑一遍，肉眼就是一顿一顿的。先让 WPF 自己把框缩好（纯几何、很轻），
         // 停手 240ms 之后再一次性把窗口和会话分辨率对齐。
@@ -1426,6 +1465,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Logoff));
             if (response?.Ok == true)
             {
+                // 旧控件别再留着：它带着这一轮的 zoom / 分辨率和尺寸，下次连上来会画歪。
+                RebuildSurface();
                 ActionText.Text = "会话已注销，画面已断开";
                 StatusText.Text = "后台服务在线 · 无子会话 · 已注销";
                 SetDot(AmberDot);

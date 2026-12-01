@@ -348,6 +348,22 @@ public sealed partial class MainWindow : Window
             return IntPtr.Zero;
         }
 
+        // 拖动窗口：画面是另一个顶层窗口，系统不会带着它走。等 120ms 定时器来对齐的话，
+        // 看到的就是"画面留在原地、跟着边框慢慢挪"。这里在窗口真正移动之前就用消息里的目标
+        // 矩形把画面同步搬过去，一帧都不落后。
+        switch (message)
+        {
+            case WmEnterSizeMove:
+                BeginMoveFollow(hwnd);
+                break;
+            case WmMoving:
+                FollowMove(lParam);
+                break;
+            case WmExitSizeMove:
+                EndMoveFollow();
+                break;
+        }
+
         var result = CallWindowProcW(_previousProc, hwnd, message, wParam, lParam);
         if (message != WmGetMinMaxInfo || lParam == IntPtr.Zero)
         {
@@ -369,6 +385,79 @@ public sealed partial class MainWindow : Window
         }
 
         return result;
+    }
+
+    /// <summary>拖动开始时记下"窗口在哪、画面在哪"，后面全靠这两个锚点平移，不累积误差。</summary>
+    private void BeginMoveFollow(IntPtr hwnd)
+    {
+        try
+        {
+            _moveAnchor = true;
+            _moveAnchorWindow = GetWindowRect(hwnd);
+            _moveAnchorSurface = _lastBounds;
+            _moveFollowed = 0;
+        }
+        catch (Exception)
+        {
+            _moveAnchor = false;
+        }
+    }
+
+    /// <summary>WM_MOVING 的 lParam 就是拖动后的窗口矩形：按它的位移把画面同步搬过去。</summary>
+    private void FollowMove(IntPtr lParam)
+    {
+        if (!_moveAnchor || !_surface.IsRunning || !_surfaceVisible || _pip || lParam == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            var target = Marshal.PtrToStructure<NativeRect>(lParam);
+            var dx = target.Left - _moveAnchorWindow.X;
+            var dy = target.Top - _moveAnchorWindow.Y;
+            _surface.MoveNow(
+                _moveAnchorSurface.X + dx,
+                _moveAnchorSurface.Y + dy,
+                _moveAnchorSurface.Width,
+                _moveAnchorSurface.Height);
+            _lastBounds = new RectInt(
+                _moveAnchorSurface.X + dx,
+                _moveAnchorSurface.Y + dy,
+                _moveAnchorSurface.Width,
+                _moveAnchorSurface.Height);
+            _moveFollowed++;
+        }
+        catch (Exception)
+        {
+            // 窗口消息里不能抛异常。
+        }
+    }
+
+    /// <summary>松手后按布局再精确对一次，拖动中挪过的位置可能有 1px 级别的差。</summary>
+    private void EndMoveFollow()
+    {
+        var moved = _moveFollowed;
+        _moveAnchor = false;
+        if (!_surface.IsRunning || !_surfaceVisible || _pip)
+        {
+            return;
+        }
+
+        try
+        {
+            var bounds = SurfaceBounds();
+            _lastBounds = bounds;
+            _surface.SetBounds(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            if (moved > 0)
+            {
+                WriteDebug($"拖动结束：画面跟随 {moved} 步，最终 rect={bounds.X},{bounds.Y} {bounds.Width}x{bounds.Height}");
+            }
+        }
+        catch (Exception)
+        {
+            // 布局还没算完就下一帧再说。
+        }
     }
 
     /// <summary>Mica 背景；系统不支持时退回纯色，不至于变成透明乱码。</summary>

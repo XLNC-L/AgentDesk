@@ -107,6 +107,20 @@ internal sealed class NativeSurface
     /// <summary>画面窗口当前是否真的显示着。窗口可能不是我们拉起来的（例如上一次运行留下的），所以不能只看本地字段。</summary>
     public bool IsVisible => Handle != IntPtr.Zero && IsWindowVisible(Handle);
 
+    /// <summary>
+    /// 立刻把画面窗口搬到指定位置（同步改窗口，走 PostMessage 会排队，拖动时就跟不上手）。
+    /// 拖动控制台期间用这个，收手后再用 SetBounds 做一次精确对齐。
+    /// </summary>
+    public void MoveNow(int x, int y, int width, int height)
+    {
+        if (Handle == IntPtr.Zero || width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        SetWindowPos(Handle, IntPtr.Zero, x, y, width, height, SwpNoZOrder | SwpNoActivate | SwpNoOwnerZOrder);
+    }
+
     public void SetVisible(bool visible)
     {
         if (Handle == IntPtr.Zero)
@@ -210,6 +224,14 @@ internal sealed class NativeSurface
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpNoOwnerZOrder = 0x0200;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(
+        IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
     private delegate bool EnumChildProc(IntPtr window, IntPtr parameter);
 }

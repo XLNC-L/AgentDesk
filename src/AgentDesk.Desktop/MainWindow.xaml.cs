@@ -34,6 +34,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private string _lastState = "";
     private DateTime _lastConnectAttempt = DateTime.MinValue;
     private int _resyncToken;
+    private bool _autoHostTried;
 
     public MainWindow()
     {
@@ -53,6 +54,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         _surface = new RdpSurface();
         SurfaceSlot.Children.Add(_surface.Host);
+        // 还没连上之前先藏起来，免得露出一块 ActiveX 白底把提示卡片挡住。
+        _surface.Host.Visibility = Visibility.Collapsed;
         SurfaceArea.SizeChanged += (_, _) => RelayoutSurface();
         SurfaceFrame.SizeChanged += (_, _) => RelayoutSurface();
         UpdateSurfaceLayout();
@@ -153,6 +156,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 SetDot(GrayDot);
                 SubtitleText.Text = "后台服务未运行";
                 StatusText.Text = "Host 未运行";
+
+                // 双击快捷方式就该有画面，不用先手动去点「启动后台服务」。
+                // 只自动试一次，失败后留给用户点按钮，免得反复拉起。
+                if (!_autoHostTried && !_paused)
+                {
+                    _autoHostTried = true;
+                    App.Log("Host 未运行，自动拉起");
+                    StartHost();
+                }
+
                 if (!_paused)
                 {
                     ShowOverlay("后台服务没在跑", "AgentDesk 的子会话由后台服务托管，先把后台服务拉起来。", "启动后台服务");
@@ -306,11 +319,33 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         OverlayAction.Content = actionText ?? "";
         OverlayAction.Visibility = actionText is null ? Visibility.Collapsed : Visibility.Visible;
         OverlayMask.Visibility = Visibility.Visible;
+
+        // 遮罩是 WPF 元素，盖不住真正的 HWND。没画面的时候必须把它藏起来，
+        // 否则裸的 ActiveX 白底会顶在最上面，提示卡片根本看不见。
+        SetSurfaceHostVisible(false);
     }
 
     private void HideOverlay()
     {
         OverlayMask.Visibility = Visibility.Collapsed;
+        if (!_paused)
+        {
+            SetSurfaceHostVisible(true);
+        }
+    }
+
+    private void SetSurfaceHostVisible(bool visible)
+    {
+        if (_surface is null)
+        {
+            return;
+        }
+
+        var target = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (_surface.Host.Visibility != target)
+        {
+            _surface.Host.Visibility = target;
+        }
     }
 
     // ---------------------------------------------------------------- 工具条按钮
@@ -377,7 +412,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             _surface.Host.Visibility = _paused ? Visibility.Collapsed : Visibility.Visible;
         }
-
         PauseButton.Content = _paused ? "继续预览" : "暂停预览";
         PauseIcon.Symbol = _paused ? SymbolRegular.Play24 : SymbolRegular.Pause24;
         PauseButton.Appearance = _paused

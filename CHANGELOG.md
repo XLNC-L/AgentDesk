@@ -40,6 +40,8 @@
 - `WM_APP_BADGE`（0x8005）遥控：控制台 → 画面进程下发 bit0 显示 / bit1 左下
 - 拖边框缩小的下限（`WM_GETMINMAXINFO`，900×620 DIP），避免标题栏按钮被挤到互相压住
 - `InputForwarder`：画面进程侧一条长连接 + 后台线程发送，移动指令只保留最新一条（旧的没价值，链路慢也不堆积）
+- 关窗守卫：点控制台 X 时先问 `status`，子会话还活着就不让静默退出——弹框讲清"断开不等于注销、NTUSER.DAT 会被占住、下次登录 explorer.exe 起不来"，三选一（注销子会话并退出 / 仍然直接退出 / 取消）。会话已经没了就直接退，不打扰
+- `ChildSessionMarker`：Host 建出子会话时把会话号写到 `%LOCALAPPDATA%\AgentDesk\child.session`，注销或会话消失时删掉。后台服务已经不在时，控制台靠它认领"这是我们的会话"，再配合 WTS 枚举确认还活着才提示；别的会话（比如 GameViewer 断开留下的桌面）不去惊动
 
 ### Changed
 

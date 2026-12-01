@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using AgentDesk.Core;
 using AgentDesk.Core.Contract;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -68,6 +69,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         SetupTitleBar();
+        AppWindow.Closing += OnAppWindowClosing;
         SetupBackdrop();
         SetupMinSize();
         AppWindow.Resize(new SizeInt32(1200, 760));
@@ -127,6 +129,179 @@ public sealed partial class MainWindow : Window
     {
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+    }
+
+    // ---- 关窗前必须处理掉子会话 ----
+
+    private bool _exitConfirmed;
+
+    /// <summary>
+    /// 点 X 先拦下来。子会话"断开"不等于"注销"：直接关掉控制台，会话会作为
+    /// 断开但未注销的会话留在后台，继续占着本用户的配置单元（NTUSER.DAT），
+    /// 下次本地登录就可能撞配置锁——explorer 起不来，只剩壁纸和应用，任务栏、
+    /// 图标、右键菜单全没（就是昨晚那个样子）。
+    /// </summary>
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_exitConfirmed)
+        {
+            return;                     // 第二趟：确认过了，放行
+        }
+
+        args.Cancel = true;             // 一律先拦，问清楚再走
+        DispatcherQueue.TryEnqueue(async () => await ConfirmExitAsync());
+    }
+
+    private async Task ConfirmExitAsync()
+    {
+        try
+        {
+            var sessionId = 0;
+            try
+            {
+                var status = await Task.Run(() => _client.Send<StatusDto>(Commands.Status));
+                sessionId = status.ChildSessionId;
+            }
+            catch (Exception)
+            {
+                // 后台服务问不到，下面还有 WTS 兜底。
+            }
+
+            if (sessionId <= 0)
+            {
+                // 后台服务问不到，退回标记文件：只有"我们自己建的"那个会话号才认领，
+                // 其他会话（例如 GameViewer 断开留下的桌面）不关我们的事。
+                var marked = ChildSessionMarker.Read();
+                var alive = marked != 0 && WtsSessions.OtherSessionsOfCurrentUser().Contains((int)marked);
+                if (!alive)
+                {
+                    ExitNow();          // 没有子会话也没有残留，直接走
+                    return;
+                }
+
+                sessionId = (int)marked;
+                var warn = new ContentDialog
+                {
+                    XamlRoot = Content.XamlRoot,
+                    Title = "还有会话挂在后台",
+                    PrimaryButtonText = "仍然退出",
+                    CloseButtonText = "取消退出",
+                    DefaultButton = ContentDialogButton.Close,
+                    Content = new TextBlock
+                    {
+                        TextWrapping = TextWrapping.Wrap,
+                        Width = 520,
+                        Text =
+                            $"后台服务已经不在，但它建的会话 {sessionId} 还挂着（断开不等于注销）。\n\n"
+                            + "现在退出，它会继续占着配置单元（NTUSER.DAT），下次本地登录可能撞上配置锁："
+                            + "explorer.exe 起不来，桌面只剩壁纸，任务栏、图标、右键菜单全没。\n\n"
+                            + "建议取消退出，重新打开一次 AgentDesk —— 它启动时会注销残留会话；"
+                            + "确认会话没了再关窗。",
+                    },
+                };
+
+                if (await warn.ShowAsync() != ContentDialogResult.Primary)
+                {
+                    ActionText.Text = "已取消退出，请重新打开 AgentDesk 处理残留会话。";
+                }
+                else
+                {
+                    ExitNow();
+                }
+
+                return;
+            }
+
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = "先注销子会话，再退出",
+                PrimaryButtonText = "注销子会话并退出",
+                SecondaryButtonText = "仍然直接退出",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+                Content = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap,
+                    Width = 520,
+                    Text =
+                        $"子会话 {sessionId} 还在运行。直接关掉控制台不会注销它——"
+                        + "它会变成「断开但未注销」的会话挂在后台，继续占住你这个用户的配置单元（NTUSER.DAT）。\n\n"
+                        + "下次本地登录一旦撞上这把锁，桌面就只剩壁纸和能显示的应用：explorer.exe 起不来，"
+                        + "任务栏、图标、右键菜单全部消失。\n\n"
+                        + "建议先注销子会话，再退出。注销大约要 1–3 秒。",
+                },
+            };
+
+            var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.None)
+            {
+                ActionText.Text = "已取消退出，子会话保持运行。";
+                return;
+            }
+
+            if (result == ContentDialogResult.Primary && !await LogoffQuietlyAsync())
+            {
+                var again = new ContentDialog
+                {
+                    XamlRoot = Content.XamlRoot,
+                    Title = "注销没有成功",
+                    PrimaryButtonText = "仍然退出",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Close,
+                    Content = new TextBlock
+                    {
+                        TextWrapping = TextWrapping.Wrap,
+                        Width = 520,
+                        Text = "子会话没能注销掉（后台服务拒绝或已失联）。现在退出，它可能仍挂在后台。\n\n"
+                               + "更稳的做法是取消退出，回到控制中心菜单点一次「注销会话」，确认会话号变成 0 再关窗。",
+                    },
+                };
+
+                if (await again.ShowAsync() != ContentDialogResult.Primary)
+                {
+                    return;
+                }
+            }
+
+            ExitNow();
+        }
+        catch (Exception exception)
+        {
+            WriteDebug("关窗确认流程异常：" + exception.Message);
+
+            // 兜底：流程出错也不能把人锁在窗口里。
+            ExitNow();
+        }
+    }
+
+    /// <summary>注销子会话。成功（或本来就没有会话）返回 true。</summary>
+    private async Task<bool> LogoffQuietlyAsync()
+    {
+        try
+        {
+            var response = await Task.Run(() => _client.Send<ResponseDto>(Commands.Logoff));
+            if (response.Ok)
+            {
+                ActionText.Text = "子会话已注销，正在退出。";
+                await Task.Delay(600);   // 让注销真的走完再关进程
+                return true;
+            }
+
+            WriteDebug("注销子会话失败：" + response.Message);
+            return false;
+        }
+        catch (Exception exception)
+        {
+            WriteDebug("注销子会话异常：" + exception.Message);
+            return false;
+        }
+    }
+
+    private void ExitNow()
+    {
+        _exitConfirmed = true;
+        Close();
     }
 
     /// <summary>

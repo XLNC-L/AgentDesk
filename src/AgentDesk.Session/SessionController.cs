@@ -107,6 +107,7 @@ public sealed class SessionController
         }
 
         _log($"子会话 id = {ChildSessionId}");
+        ChildSessionMarker.Write(ChildSessionId);
 
         Transition(SessionState.Ready);
         await WaitForShellAsync().ConfigureAwait(true);
@@ -172,6 +173,7 @@ public sealed class SessionController
         _log($"子会话 {ChildSessionId} 已消失：{reason}");
         LastError = reason;
         ChildSessionId = 0;
+        ChildSessionMarker.Clear();
         InputBlocked = false;
         Transition(SessionState.Failed);
     }
@@ -188,6 +190,7 @@ public sealed class SessionController
         _launcher.Delete(_taskName ?? string.Empty);
         _taskName = null;
         ChildSessionId = 0;
+        ChildSessionMarker.Clear();
         InputBlocked = false;
         Transition(SessionState.LoggedOff);
     }

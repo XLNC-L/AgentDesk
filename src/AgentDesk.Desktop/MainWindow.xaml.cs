@@ -30,6 +30,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private bool _badgeOn = true;
     private string _lastState = "";
     private int _lastSessionId;
+    private StatusDto? _lastStatus;
+    private PipWindow? _pip;
     private DateTime _lastConnectAttempt = DateTime.MinValue;
     private int _settleToken;
     private int _deskToken;
@@ -63,6 +65,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Closed += (_, _) =>
         {
             _timer.Stop();
+            // 画中画不设 Owner（设了主窗口最小化会跟着最小化），所以关主窗口时得手动收掉，
+            // 否则它会留在屏幕上一个孤儿窗，进程也退不干净。
+            if (_pip is not null)
+            {
+                _pip.Close();
+                _pip = null;
+            }
+
             _surface?.Dispose();
             _surface = null;
         };
@@ -469,6 +479,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         _lastState = status.State;
         _lastSessionId = status.ChildSessionId;
+        _lastStatus = status;
+        _pip?.UpdateStatus(status);
         var connectedSession = status.ChildSessionId > 0 ? $"会话 {status.ChildSessionId}" : "无子会话";
 
         // 顶部讲"谁在操作、在干什么"，底部讲连接本身——原来两行都在说"Agent 运行中"，纯重复。
@@ -883,11 +895,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         WatchButton.Icon = show ? WatchIcon : null;
         PauseButton.Icon = show ? PauseIcon : null;
         ShotButton.Icon = show ? ShotIcon : null;
+        PipButton.Icon = show ? PipIcon : null;
         MenuButton.Icon = show ? MenuIcon : null;
 
         SetButtonLabel(WatchButton, _watchMode ? "退出观看" : "观看模式", iconOnly);
         SetButtonLabel(PauseButton, _paused ? "继续预览" : "暂停预览", iconOnly);
         SetButtonLabel(ShotButton, "抓一帧", iconOnly);
+        SetButtonLabel(PipButton, "画中画", iconOnly);
         SetButtonLabel(MenuButton, "控制中心", iconOnly);
     }
 
@@ -931,9 +945,47 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    private async void OnShotClick(object sender, RoutedEventArgs e)
+    /// <summary>画中画：置顶小窗看子会话，主窗口最小化也留着。再点一次收起。</summary>
+    private void OnPipClick(object sender, RoutedEventArgs e)
     {
-        ShotButton.IsEnabled = false;
+        if (_pip is { IsVisible: true })
+        {
+            _pip.Hide();
+            _pip.RefreshPause();
+            SetPipState(false);
+            ActionText.Text = "画中画已收起";
+            return;
+        }
+
+        if (_pip is null)
+        {
+            _pip = new PipWindow(this);
+            _pip.Dismissed += () => SetPipState(false);
+            // 窗口被别人真关掉（关闭主窗口、系统关窗、以后可能的快捷键）时，
+            // 字段要跟着置空，否则下次点按钮会在一个已关闭的窗口上 Show()，直接抛异常。
+            _pip.Closed += (_, _) =>
+            {
+                _pip = null;
+                SetPipState(false);
+            };
+        }
+
+        _pip.ShowAgain();
+        _pip.UpdateStatus(_lastStatus);
+        SetPipState(true);
+        ActionText.Text = "画中画已打开：置顶、可拖到任何角落，双击画面回到主窗口";
+    }
+
+    private void SetPipState(bool on)
+    {
+        PipItem.IsChecked = on;
+        PipButton.Appearance = on
+            ? Wpf.Ui.Controls.ControlAppearance.Primary
+            : Wpf.Ui.Controls.ControlAppearance.Transparent;
+    }
+
+    private async void OnShotClick(object sender, RoutedEventArgs e)
+    {        ShotButton.IsEnabled = false;
         ActionText.Text = "正在抓一帧…";
         try
         {

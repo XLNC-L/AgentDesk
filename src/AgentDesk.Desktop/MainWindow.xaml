@@ -51,6 +51,16 @@
                             <ui:SymbolIcon x:Name="ShotIcon" Symbol="Camera24" FontSize="16" />
                         </ui:Button.Icon>
                     </ui:Button>
+                    <ui:Button x:Name="PipButton" AutomationProperties.Name="画中画" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
+                               FontSize="13" Margin="0,0,3,0" Click="OnPipClick" Content="画中画">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon x:Name="PipIcon" Symbol="PictureInPictureEnter24" FontSize="16" />
+                        </ui:Button.Icon>
+                        <ui:Button.ToolTip>
+                            <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                       Text="开一个置顶小窗，主窗口最小化也看得见子会话画面，知道 agent 在干什么。" />
+                        </ui:Button.ToolTip>
+                    </ui:Button>
                     <ui:Button x:Name="MenuButton" AutomationProperties.Name="控制中心" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Click="OnMenuClick" Content="控制中心">
                         <ui:Button.Icon>
@@ -68,6 +78,8 @@
                                           Click="OnBadgeClick" />
                                 <MenuItem x:Name="ShotFolderItem" Header="打开截图目录"
                                           Click="OnOpenShotsClick" />
+                                <MenuItem x:Name="PipItem" Header="画中画" IsCheckable="True"
+                                          Click="OnPipClick" />
                                 <MenuItem x:Name="EnvCheckItem" Header="环境自检" Click="OnEnvCheckClick" />
                                 <MenuItem x:Name="StartHostItem" Header="启动后台服务"
                                           Click="OnStartHostClick" />

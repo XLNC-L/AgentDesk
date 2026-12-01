@@ -560,7 +560,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private StackPanel BuildEnvironmentPanel(EnvironmentReportDto report, Action<string> onFix)
+    private ScrollViewer BuildEnvironmentPanel(EnvironmentReportDto report, Action<string> onFix)
     {
         var panel = new StackPanel { Spacing = 14, Width = DialogBodyWidth };
 
@@ -631,7 +631,18 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(row);
         }
 
-        return panel;
+        // 8 项挨个排下来比对话框高，超出的部分以前直接被裁掉（"系统版本支持"那行只剩半截）。
+        // 套一层 ScrollViewer 限高：内容长了出竖向滚动条，关闭按钮始终留在下面。
+        return new ScrollViewer
+        {
+            Content = panel,
+            MaxHeight = 430,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
+            VerticalScrollMode = ScrollMode.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            Padding = new Thickness(0, 0, 12, 0),
+        };
     }
 
     private static string GlyphFor(string level) => level switch

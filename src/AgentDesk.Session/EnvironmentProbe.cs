@@ -18,21 +18,38 @@ public sealed class EnvironmentProbe
     private const string WindowsVersionKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     private const string PasswordLessKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device";
 
+    /// <summary>检查清单：id 与中性标题。控制台先用它摆出"待检查"的行，再逐条问结果。</summary>
+    public static IReadOnlyList<EnvironmentPlanItemDto> Plan { get; } = new EnvironmentPlanItemDto[]
+    {
+        new("elevated", "管理员权限"),
+        new("child-session-api", "系统版本支持"),
+        new("child-sessions-enabled", "子会话能力"),
+        new("termservice", "远程桌面服务"),
+        new("rdp-host", "远程桌面主机开关"),
+        new("edition", "系统版本"),
+        new("residual-session", "子会话占用"),
+        new("passwordless", "Windows Hello 登录配置"),
+    };
+
+    /// <summary>只跑一项。id 不在清单里就抛异常，调用方转成错误响应。</summary>
+    public EnvironmentItemDto Check(string id, int currentSessionId = 0) => id switch
+    {
+        "elevated" => CheckElevated(),
+        "child-session-api" => CheckChildSessionApi(),
+        "child-sessions-enabled" => CheckChildSessionsEnabled(),
+        "termservice" => CheckTermService(),
+        "rdp-host" => CheckRdpHost(),
+        "edition" => CheckEdition(),
+        "residual-session" => CheckResidualSession(currentSessionId),
+        "passwordless" => CheckPasswordLess(),
+        _ => throw new ArgumentException($"没有这项检查：{id}"),
+    };
+
     /// <summary>收集全部检查项。读取失败（键不存在、无权限）不抛异常，按"没查到"处理。</summary>
     /// <param name="currentSessionId">Host 自己正在使用的会话 id（0 表示没有），用来区分"会话被自己占着"和"残留"。</param>
     public EnvironmentReportDto Collect(int currentSessionId = 0)
     {
-        var items = new List<EnvironmentItemDto>
-        {
-            CheckElevated(),
-            CheckChildSessionApi(),
-            CheckChildSessionsEnabled(),
-            CheckTermService(),
-            CheckRdpHost(),
-            CheckEdition(),
-            CheckResidualSession(currentSessionId),
-            CheckPasswordLess(),
-        };
+        var items = Plan.Select(plan => Check(plan.Id, currentSessionId)).ToList();
 
         return new EnvironmentReportDto(
             ChildSessionApi.IsElevated(),

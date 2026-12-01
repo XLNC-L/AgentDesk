@@ -30,6 +30,12 @@ public static class Commands
     /// <summary>环境自检：返回一串检查结论（含可否一键修复）。</summary>
     public const string Environment = "environment";
 
+    /// <summary>环境自检的检查清单（只报 id 与中性标题，不跑检查），供控制台先摆出"待检查"行。</summary>
+    public const string EnvironmentPlan = "environmentPlan";
+
+    /// <summary>只跑一项检查。参数：<c>{"id":"termservice"}</c>。返回单条 <see cref="EnvironmentItemDto"/>。</summary>
+    public const string EnvironmentCheck = "environmentCheck";
+
     /// <summary>执行一条一键修复。参数：<c>{"id":"child-sessions-enabled"}</c></summary>
     public const string EnvironmentFix = "environmentFix";
 
@@ -99,3 +105,6 @@ public sealed record EnvironmentItemDto(
 
 /// <summary>环境自检报告。</summary>
 public sealed record EnvironmentReportDto(bool Elevated, string HostPath, IReadOnlyList<EnvironmentItemDto> Items);
+
+/// <summary>检查清单里的一项：只有 id 和中性标题，还没跑检查。</summary>
+public sealed record EnvironmentPlanItemDto(string Id, string Title);

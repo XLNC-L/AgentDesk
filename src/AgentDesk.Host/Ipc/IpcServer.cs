@@ -42,6 +42,8 @@ internal sealed class IpcServer
         Commands.Status,
         Commands.AgentStatus,
         Commands.Environment,
+        Commands.EnvironmentPlan,
+        Commands.EnvironmentCheck,
         Commands.WatchMode,
         Commands.SetInputBlock,
     };
@@ -357,6 +359,22 @@ internal sealed class IpcServer
 
             case Commands.Environment:
                 return JsonSerializer.Serialize(_probe.Collect((int)_controller.ChildSessionId), JsonOptions);
+
+            case Commands.EnvironmentPlan:
+                return JsonSerializer.Serialize(EnvironmentProbe.Plan, JsonOptions);
+
+            case Commands.EnvironmentCheck:
+                try
+                {
+                    var checkId = OptionalString(arguments, "id") ?? throw new ArgumentException("缺少 id。");
+                    return JsonSerializer.Serialize(
+                        _probe.Check(checkId, (int)_controller.ChildSessionId), JsonOptions);
+                }
+                catch (Exception exception)
+                {
+                    _log("环境检查失败：" + exception.Message);
+                    return JsonSerializer.Serialize(new ResponseDto(false, exception.Message), JsonOptions);
+                }
 
             case Commands.EnvironmentFix:
                 try

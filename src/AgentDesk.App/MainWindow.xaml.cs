@@ -59,6 +59,9 @@ public sealed partial class MainWindow : Window
 
     private bool _previewing;
     private bool _surfaceVisible;
+
+    /// <summary>有模态弹框挂着。弹框期间不让后台探查把画面又拉回来盖住弹框。</summary>
+    private bool _dialogOpen;
     private RectInt _lastBounds;
     private int _desktopWidth = 2560;
     private int _desktopHeight = 1440;
@@ -515,8 +518,7 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            var report = await Task.Run(() => _client.Send<EnvironmentReportDto>(Commands.Environment));
-            await RunEnvironmentDialogAsync(report);
+            await RunEnvironmentDialogAsync();
         }
         catch (Exception exception)
         {
@@ -525,172 +527,389 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 自检结果对话框。点「修复」或「重新自检」都不关框：拉一份新报告，原地换掉正文，
-    /// 滚动位置和对话框位置都不动，看得见结果是哪一行变了。
+    /// 环境自检对话框。先拿清单把 8 行摆出来（每行一个转圈），再一条一条真跑检查：
+    /// 检查真跑完，那一行才从转圈变成勾/感叹号；修复同理，修的时候该行转圈，回来再变结果。
     /// </summary>
-    private async Task RunEnvironmentDialogAsync(EnvironmentReportDto first)
+    private async Task RunEnvironmentDialogAsync()
     {
-        var report = first;
-        ContentDialog? dialog = null;
-
-        async Task RefreshAsync(string? fixId)
+        IReadOnlyList<EnvironmentPlanItemDto> plan;
+        try
         {
-            if (fixId is not null)
-            {
-                try
-                {
-                    var response = await Task.Run(
-                        () => _client.Send<ResponseDto>(Commands.EnvironmentFix, new { id = fixId }));
-                    ActionText.Text = response.Ok
-                        ? response.Message ?? "已修复。"
-                        : "修复失败：" + response.Message;
-                }
-                catch (Exception exception)
-                {
-                    ActionText.Text = "修复失败：" + exception.Message;
-                }
-            }
-
-            try
-            {
-                report = await Task.Run(() => _client.Send<EnvironmentReportDto>(Commands.Environment));
-            }
-            catch (Exception exception)
-            {
-                ActionText.Text = "重新自检失败：" + exception.Message;
-                return;
-            }
-
-            if (dialog is not null)
-            {
-                dialog.Content = BuildEnvironmentPanel(report, OnFix, OnRefresh);
-            }
+            plan = await Task.Run(() => _client.Send<List<EnvironmentPlanItemDto>>(Commands.EnvironmentPlan));
+        }
+        catch (Exception exception)
+        {
+            ActionText.Text = "环境自检失败：" + exception.Message;
+            return;
         }
 
-        void OnFix(string id) => _ = RefreshAsync(id);
-        void OnRefresh() => _ = RefreshAsync(null);
+        var results = new Dictionary<string, EnvironmentItemDto?>(StringComparer.Ordinal);
+        var rows = new Dictionary<string, EnvRowUi>(StringComparer.Ordinal);
 
-        dialog = new ContentDialog
-        {
-            XamlRoot = Content.XamlRoot,
-            Title = "环境自检",
-            CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.Close,
-            Content = BuildEnvironmentPanel(report, OnFix, OnRefresh),
-        };
-
-        await ShowDialogAsync(dialog);
-    }
-
-    private ScrollViewer BuildEnvironmentPanel(
-        EnvironmentReportDto report,
-        Action<string> onFix,
-        Action onRefresh)
-    {
-        var panel = new StackPanel { Spacing = 14, Width = DialogBodyWidth };
-
-        var problems = report.Items.Count(item => item.Level is "warning" or "blocked");
-        var notices = report.Items.Count(item => item.Level is "notice");
-
-        // 抬头一行：左边结论，右边「重新自检」。放进 Grid 而不是横向 StackPanel，
-        // 结论再长也只会在自己的列里折行，不会把链接顶出去。
-        var header = new Grid { ColumnSpacing = 12 };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var list = new StackPanel { Spacing = 14, Width = DialogBodyWidth };
 
         var headline = new TextBlock
         {
-            Text = problems > 0
-                ? $"{problems} 项需要注意，其余正常。"
-                : notices > 0
-                    ? $"{report.Items.Count} 项检查未见异常，其中 {notices} 项仅供参考。"
-                    : $"{report.Items.Count} 项检查全部正常。",
             Style = (Style)Application.Current.Resources["BodyTextBlockStyle"],
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(headline, 0);
-        header.Children.Add(headline);
 
         var rerun = new HyperlinkButton
         {
             Content = "重新自检",
             Padding = new Thickness(8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
+            IsEnabled = false,
         };
-        rerun.Click += (_, _) => onRefresh();
+
+        var header = new Grid { ColumnSpacing = 12 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(headline, 0);
+        header.Children.Add(headline);
         Grid.SetColumn(rerun, 1);
         header.Children.Add(rerun);
+        list.Children.Add(header);
 
-        panel.Children.Add(header);
-
-        foreach (var item in report.Items)
+        foreach (var entry in plan)
         {
-            var row = new StackPanel { Spacing = 4, Width = DialogBodyWidth };
-
-            // 标题一行（图标 + 粗体标题），摘要和细节各自另起一行、统一缩进。
-            // 之前把摘要塞进标题同一行：横向排列拿到的是无限宽，长摘要就顶出对话框右边被裁掉；
-            // 改成星型列又会把摘要挤成两三个字的窄条。分三行最稳，怎么长都裁不到。
-            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            head.Children.Add(new FontIcon
-            {
-                Glyph = GlyphFor(item.Level),
-                FontSize = 14,
-                Foreground = BrushFor(item.Level),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            head.Children.Add(new TextBlock
-            {
-                Text = item.Title,
-                Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            row.Children.Add(head);
-
-            var indent = new Thickness(22, 0, 0, 0);
-            row.Children.Add(new TextBlock
-            {
-                Text = item.Summary,
-                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-                TextWrapping = TextWrapping.Wrap,
-                Width = DialogBodyWidth - 22,
-                Margin = indent,
-            });
-
-            row.Children.Add(new TextBlock
-            {
-                Text = item.Detail,
-                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
-                TextWrapping = TextWrapping.Wrap,
-                Width = DialogBodyWidth - 22,
-                Margin = indent,
-            });
-
-            if (item.Fixable)
-            {
-                var fix = new HyperlinkButton { Content = "修复", Padding = new Thickness(0, 2, 0, 0) };
-                fix.Click += (_, _) => onFix(item.Id);
-                row.Children.Add(fix);
-            }
-
-            panel.Children.Add(row);
+            results[entry.Id] = null;
+            var row = CreateEnvironmentRow();
+            rows[entry.Id] = row;
+            list.Children.Add(row.Root);
         }
 
-        // 8 项挨个排下来比对话框高，超出的部分以前直接被裁掉（"系统版本支持"那行只剩半截）。
-        // 套一层 ScrollViewer 限高：内容长了出竖向滚动条，关闭按钮始终留在下面。
-        return new ScrollViewer
+        var dialog = new ContentDialog
         {
-            Content = panel,
-            MaxHeight = 430,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
-            VerticalScrollMode = ScrollMode.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            HorizontalScrollMode = ScrollMode.Disabled,
-            Padding = new Thickness(0, 0, 12, 0),
+            XamlRoot = Content.XamlRoot,
+            Title = "环境自检",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+            Content = new ScrollViewer
+            {
+                Content = list,
+                MaxHeight = 430,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
+                VerticalScrollMode = ScrollMode.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollMode = ScrollMode.Disabled,
+                Padding = new Thickness(0, 0, 12, 0),
+            },
         };
+
+        var checkedCount = 0;
+        var failed = new HashSet<string>(StringComparer.Ordinal);
+        void UpdateHeadline()
+        {
+            var problems = results.Values.Count(item => item is { Level: "warning" or "blocked" });
+            var notices = results.Values.Count(item => item is { Level: "notice" });
+            var finished = results.Values.Count(item => item is not null);
+
+            if (failed.Count > 0)
+            {
+                headline.Text = problems > 0
+                    ? $"{failed.Count} 项没查成，另有 {problems} 项需要注意。"
+                    : $"{failed.Count} 项没查成（点「重新自检」重试）。";
+                return;
+            }
+
+            if (finished < results.Count)
+            {
+                headline.Text = problems > 0
+                    ? $"正在检查… {checkedCount}/{results.Count}，已发现 {problems} 项需要注意。"
+                    : $"正在检查… {checkedCount}/{results.Count}";
+                return;
+            }
+
+            headline.Text = problems > 0
+                ? $"{problems} 项需要注意，其余正常。"
+                : notices > 0
+                    ? $"{results.Count} 项检查未见异常，其中 {notices} 项仅供参考。"
+                    : $"{results.Count} 项检查全部正常。";
+        }
+
+        async Task<EnvironmentItemDto?> CheckOneAsync(EnvironmentPlanItemDto entry)
+        {
+            var row = rows[entry.Id];
+            SetEnvironmentRowPending(row, entry.Title, "检查中…");
+
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            EnvironmentItemDto? item = null;
+            string? error = null;
+            try
+            {
+                item = await Task.Run(() => _client.Send<EnvironmentItemDto>(
+                    Commands.EnvironmentCheck, new { id = entry.Id }));
+                if (string.IsNullOrEmpty(item?.Id) || string.IsNullOrEmpty(item.Level))
+                {
+                    error = "Host 返回了无法识别的结果。";
+                    item = null;
+                }
+            }
+            catch (Exception exception)
+            {
+                error = exception.Message;
+            }
+
+            // 检查本身只要几毫秒，转圈会一闪到看不清；这里只保证"看得见"的下限，
+            // 转圈对应的是这一项真在跑，不是拿定时器凑进度。
+            var rest = 130 - watch.ElapsedMilliseconds;
+            if (rest > 0)
+            {
+                await Task.Delay((int)rest);
+            }
+
+            if (item is null)
+            {
+                failed.Add(entry.Id);
+                SetEnvironmentRowFailed(row, entry.Title, error ?? "检查失败。");
+            }
+            else
+            {
+                failed.Remove(entry.Id);
+                SetEnvironmentRowResult(row, item, OnFix(entry, row));
+            }
+
+            results[entry.Id] = item;
+            checkedCount++;
+            UpdateHeadline();
+            return item;
+        }
+
+        Action OnFix(EnvironmentPlanItemDto entry, EnvRowUi row) => () => _ = FixAsync(entry, row);
+
+        async Task FixAsync(EnvironmentPlanItemDto entry, EnvRowUi row)
+        {
+            row.Fix.IsEnabled = false;
+            SetEnvironmentRowPending(row, entry.Title, "正在修复…");
+
+            try
+            {
+                var response = await Task.Run(
+                    () => _client.Send<ResponseDto>(Commands.EnvironmentFix, new { id = entry.Id }));
+                if (!response.Ok)
+                {
+                    ActionText.Text = "修复失败：" + response.Message;
+                    failed.Add(entry.Id);
+                    SetEnvironmentRowFailed(row, entry.Title, "修复失败：" + response.Message);
+                    results[entry.Id] = null;
+                    UpdateHeadline();
+                    return;
+                }
+
+                ActionText.Text = response.Message ?? "已修复。";
+            }
+            catch (Exception exception)
+            {
+                ActionText.Text = "修复失败：" + exception.Message;
+                failed.Add(entry.Id);
+                SetEnvironmentRowFailed(row, entry.Title, "修复失败：" + exception.Message);
+                results[entry.Id] = null;
+                UpdateHeadline();
+                return;
+            }
+
+            // 修完必须再查一遍：勾是真的查出来的，不是修完就默认好了。
+            checkedCount--;
+            await CheckOneAsync(entry);
+        }
+
+        async Task RunAllAsync()
+        {
+            rerun.IsEnabled = false;
+            checkedCount = 0;
+            failed.Clear();
+            foreach (var entry in plan)
+            {
+                results[entry.Id] = null;
+                SetEnvironmentRowPending(rows[entry.Id], entry.Title, "检查中…");
+            }
+
+            UpdateHeadline();
+
+            foreach (var entry in plan)
+            {
+                await CheckOneAsync(entry);
+            }
+
+            rerun.IsEnabled = true;
+        }
+
+        rerun.Click += (_, _) => _ = RunAllAsync();
+
+        // 先把框显示出来，再开始跑检查；否则转圈还没画出来就已经查完了。
+        var showTask = ShowDialogAsync(dialog);
+        await Task.Delay(160);
+        await RunAllAsync();
+        await showTask;
+    }
+
+    /// <summary>一行自检结果的可更新部件：图标/转圈二选一、三行字、修复链接、错误行。</summary>
+    private sealed class EnvRowUi
+    {
+        public StackPanel Root { get; init; } = null!;
+
+        public FontIcon Icon { get; init; } = null!;
+
+        public ProgressRing Ring { get; init; } = null!;
+
+        public TextBlock Title { get; init; } = null!;
+
+        public TextBlock Summary { get; init; } = null!;
+
+        public TextBlock Detail { get; init; } = null!;
+
+        public TextBlock Error { get; init; } = null!;
+
+        public HyperlinkButton Fix { get; init; } = null!;
+
+        /// <summary>当前挂在「修复」上的处理器；每换一次结果都要换掉，不然会累积。</summary>
+        public RoutedEventHandler? FixHandler { get; set; }
+    }
+
+    private static EnvRowUi CreateEnvironmentRow()
+    {
+        var indent = new Thickness(22, 0, 0, 0);
+
+        var icon = new FontIcon
+        {
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
+
+        var ring = new ProgressRing
+        {
+            IsActive = false,
+            Width = 20,
+            Height = 20,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        // 图标和转圈占同一格，切换的是可见性，行高不会跳。
+        var slot = new Grid { Width = 20, Height = 20 };
+        slot.Children.Add(icon);
+        slot.Children.Add(ring);
+
+        var title = new TextBlock
+        {
+            Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var head = new Grid { ColumnSpacing = 8 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(slot, 0);
+        head.Children.Add(slot);
+        Grid.SetColumn(title, 1);
+        head.Children.Add(title);
+
+        var summary = new TextBlock
+        {
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap,
+            Width = DialogBodyWidth - 22,
+            Margin = indent,
+        };
+
+        var detail = new TextBlock
+        {
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+            TextWrapping = TextWrapping.Wrap,
+            Width = DialogBodyWidth - 22,
+            Margin = indent,
+            Visibility = Visibility.Collapsed,
+        };
+
+        var error = new TextBlock
+        {
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 205, 70, 66)),
+            TextWrapping = TextWrapping.Wrap,
+            Width = DialogBodyWidth - 22,
+            Margin = indent,
+            Visibility = Visibility.Collapsed,
+        };
+
+        var fix = new HyperlinkButton
+        {
+            Content = "修复",
+            Padding = new Thickness(0, 2, 0, 0),
+            Margin = indent,
+            Visibility = Visibility.Collapsed,
+        };
+
+        var root = new StackPanel { Spacing = 4, Width = DialogBodyWidth };
+        root.Children.Add(head);
+        root.Children.Add(summary);
+        root.Children.Add(detail);
+        root.Children.Add(error);
+        root.Children.Add(fix);
+
+        return new EnvRowUi
+        {
+            Root = root,
+            Icon = icon,
+            Ring = ring,
+            Title = title,
+            Summary = summary,
+            Detail = detail,
+            Error = error,
+            Fix = fix,
+        };
+    }
+
+    private static void SetEnvironmentRowPending(EnvRowUi row, string title, string note)
+    {
+        row.Ring.IsActive = true;
+        row.Ring.Visibility = Visibility.Visible;
+        row.Icon.Visibility = Visibility.Collapsed;
+        row.Title.Text = title;
+        row.Summary.Text = note;
+        row.Detail.Visibility = Visibility.Collapsed;
+        row.Error.Visibility = Visibility.Collapsed;
+        row.Fix.Visibility = Visibility.Collapsed;
+    }
+
+    private static void SetEnvironmentRowResult(EnvRowUi row, EnvironmentItemDto item, Action onFix)
+    {
+        row.Ring.IsActive = false;
+        row.Ring.Visibility = Visibility.Collapsed;
+        row.Icon.Glyph = GlyphFor(item.Level);
+        row.Icon.Foreground = BrushFor(item.Level);
+        row.Icon.Visibility = Visibility.Visible;
+        row.Title.Text = item.Title;
+        row.Summary.Text = item.Summary;
+        row.Detail.Text = item.Detail;
+        row.Detail.Visibility = Visibility.Visible;
+        row.Error.Visibility = Visibility.Collapsed;
+
+        row.Fix.Visibility = item.Fixable ? Visibility.Visible : Visibility.Collapsed;
+        row.Fix.IsEnabled = true;
+        row.Fix.Click -= row.FixHandler;
+        row.FixHandler = (_, _) => onFix();
+        row.Fix.Click += row.FixHandler;
+    }
+
+    private static void SetEnvironmentRowFailed(EnvRowUi row, string title, string message)
+    {
+        row.Ring.IsActive = false;
+        row.Ring.Visibility = Visibility.Collapsed;
+        row.Icon.Glyph = "\uEA39";
+        row.Icon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 205, 70, 66));
+        row.Icon.Visibility = Visibility.Visible;
+        row.Title.Text = title;
+        row.Summary.Text = "这一项没查成";
+        row.Detail.Visibility = Visibility.Collapsed;
+        row.Error.Text = message;
+        row.Error.Visibility = Visibility.Visible;
+        row.Fix.Visibility = Visibility.Collapsed;
     }
 
     private static string GlyphFor(string level) => level switch
@@ -763,7 +982,9 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
     {
-        var restore = _surfaceVisible;
+        // 画面窗口可能是上一次运行留下的（本地标志位不知道它显示着），所以再问一次窗口本身。
+        var restore = _surfaceVisible || (_surface.IsRunning && _surface.IsVisible);
+        _dialogOpen = true;
         if (restore)
         {
             HideSurface();
@@ -775,6 +996,7 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
+            _dialogOpen = false;
             if (restore && !_exitConfirmed)
             {
                 ShowSurface();
@@ -943,6 +1165,12 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async void OnProbeTick(object? sender, object e)
     {
+        // 模态弹框开着的时候别自动拉画面，否则原生画面是顶层窗口，会把弹框盖掉。
+        if (_dialogOpen)
+        {
+            return;
+        }
+
         // 画中画期间控制台是藏起来的：画面进程要是挂了，得把人叫回来，不能留一扇黑窗。
         if (_pip && !_surface.IsRunning)
         {

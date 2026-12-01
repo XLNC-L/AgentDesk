@@ -104,6 +104,9 @@ internal sealed class NativeSurface
         PostMessage(Handle, WmAppBounds, new IntPtr(packedSize), new IntPtr(packedPoint));
     }
 
+    /// <summary>画面窗口当前是否真的显示着。窗口可能不是我们拉起来的（例如上一次运行留下的），所以不能只看本地字段。</summary>
+    public bool IsVisible => Handle != IntPtr.Zero && IsWindowVisible(Handle);
+
     public void SetVisible(bool visible)
     {
         if (Handle == IntPtr.Zero)

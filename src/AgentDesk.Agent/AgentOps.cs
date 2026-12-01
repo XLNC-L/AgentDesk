@@ -56,6 +56,21 @@ internal static class AgentOps
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(WinPoint point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+    private const uint GaRoot = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinPoint
+    {
+        public int X;
+        public int Y;
+    }
+
     private delegate bool EnumWindowProc(IntPtr window, IntPtr parameter);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -72,7 +87,7 @@ internal static class AgentOps
     /// <paramref name="jpeg"/> 为真时按 JPEG 编码（控制台预览要的是"够快"，不是无损）。
     /// </summary>
     /// <summary>一张抓好的图：文件多大、桌面多大、缩到几分之一。</summary>
-    public readonly record struct Shot(string Path, int Width, int Height, int DesktopWidth, int DesktopHeight)
+    public readonly record struct Shot(string Path, int Width, int Height, int DesktopWidth, int DesktopHeight, double Brightness)
     {
         public double Scale => DesktopWidth <= 0 ? 1 : Width / (double)DesktopWidth;
 
@@ -80,15 +95,22 @@ internal static class AgentOps
         public string Describe()
         {
             var head = $"{Path} · 图 {Width}x{Height}，桌面 {DesktopWidth}x{DesktopHeight}";
-            if (Math.Abs(Scale - 1) < 0.001)
+            var text = Math.Abs(Scale - 1) < 0.001
+                ? head + "\n坐标就是桌面像素，图上量多少就传多少。"
+                : head + $"（缩放 {Scale:0.##}）"
+                         + $"\n坐标用桌面像素：图上的点 ×{DesktopWidth / (double)Width:0.##} 之后才是 --x / --y；"
+                         + "要原尺寸图就加 --max-width 0。";
+
+            // 全黑的图不是"没什么可看"，是抓错了或者根本没画面可抓。
+            // 阈值压到 4：深色壁纸的正常画面也在 20 以上，纯黑才是真的抓不到。
+            if (Brightness < 4)
             {
-                return head + "\n坐标就是桌面像素，图上量多少就传多少。";
+                text += $"\n注意：这张图几乎全黑（平均亮度 {Brightness:0.#}）。"
+                        + "子会话可能还没登录、屏幕已锁定，或桌面正处在安全桌面（UAC）。"
+                        + "先 status 看状态，必要时 start 重开会话。";
             }
 
-            var factor = DesktopWidth / (double)Width;
-            return head + $"（缩放 {Scale:0.##}）"
-                         + $"\n坐标用桌面像素：图上的点 ×{factor:0.##} 之后才是 --x / --y；"
-                         + "要原尺寸图就加 --max-width 0。";
+            return text;
         }
     }
 
@@ -140,7 +162,7 @@ internal static class AgentOps
                         target.Save(path, ImageFormat.Png);
                     }
 
-                    return new Shot(path, target.Width, target.Height, width, height);
+                    return new Shot(path, target.Width, target.Height, width, height, AverageBrightness(target));
                 }
                 catch (Exception) when (attempt < 3)
                 {
@@ -157,12 +179,87 @@ internal static class AgentOps
                 target.Save(path, ImageFormat.Png);
             }
 
-            return new Shot(path, target.Width, target.Height, width, height);
+            return new Shot(path, target.Width, target.Height, width, height, AverageBrightness(target));
         }
         finally
         {
             scaled?.Dispose();
         }
+    }
+
+    /// <summary>抽样算个平均亮度。只为了分辨"正常画面"和"整片黑"。每 32 像素取一个点，够快。</summary>
+    private static double AverageBrightness(Bitmap bitmap)
+    {
+        var stepX = Math.Max(1, bitmap.Width / 32);
+        var stepY = Math.Max(1, bitmap.Height / 18);
+        long sum = 0;
+        var count = 0;
+
+        for (var y = 0; y < bitmap.Height; y += stepY)
+        {
+            for (var x = 0; x < bitmap.Width; x += stepX)
+            {
+                var pixel = bitmap.GetPixel(x, y);
+                sum += (pixel.R * 299 + pixel.G * 587 + pixel.B * 114) / 1000;
+                count++;
+            }
+        }
+
+        return count == 0 ? 0 : sum / (double)count;
+    }
+
+    /// <summary>子会话桌面的像素范围。</summary>
+    private static (int Left, int Top, int Width, int Height) DesktopBounds() =>
+        (GetSystemMetrics(SmXVirtualScreen),
+         GetSystemMetrics(SmYVirtualScreen),
+         Math.Max(1, GetSystemMetrics(SmCxVirtualScreen)),
+         Math.Max(1, GetSystemMetrics(SmCyVirtualScreen)));
+
+    /// <summary>
+    /// 坐标不在桌面上就直接报错。SendInput 会把越界坐标夹到屏幕边上，
+    /// 静默点在别的按钮上，比失败更难查。
+    /// </summary>
+    private static void EnsureOnDesktop(int x, int y)
+    {
+        var (left, top, width, height) = DesktopBounds();
+        var right = left + width - 1;
+        var bottom = top + height - 1;
+        if (x < left || x > right || y < top || y > bottom)
+        {
+            throw new ArgumentException(
+                $"坐标 ({x},{y}) 不在子会话桌面内（桌面 {width}x{height}，范围 x {left}..{right} / y {top}..{bottom}）。"
+                + "先用 capture 或 uia 确认真实位置；capture 默认把图缩到 1280 宽，它的返回里写着图上的点要乘几。");
+        }
+    }
+
+    /// <summary>这个点上是什么窗口。点到桌面时说清楚，免得以为点中了目标。</summary>
+    private static string DescribeWindowAt(int x, int y)
+    {
+        var window = WindowFromPoint(new WinPoint { X = x, Y = y });
+        if (window == IntPtr.Zero)
+        {
+            return "没有窗口";
+        }
+
+        var root = GetAncestor(window, GaRoot);
+        if (root != IntPtr.Zero)
+        {
+            window = root;
+        }
+
+        var className = new System.Text.StringBuilder(256);
+        GetClassName(window, className, className.Capacity);
+        var title = new System.Text.StringBuilder(512);
+        GetWindowText(window, title, title.Capacity);
+
+        var cls = className.ToString();
+        if (cls is "Progman" or "WorkerW")
+        {
+            return "桌面（这个位置没有窗口，可能点空了）";
+        }
+
+        var name = title.ToString();
+        return name.Length == 0 ? $"「{cls}」(无标题)" : $"「{name}」";
     }
 
     private static Bitmap Downscale(Bitmap source, int maxWidth)
@@ -246,9 +343,19 @@ internal static class AgentOps
     public static JsonElement DumpUia(int depth, int maxNodes, string? window)
     {
         var root = System.Windows.Automation.AutomationElement.RootElement;
+        var fallback = false;
         if (!string.IsNullOrWhiteSpace(window))
         {
-            root = FindTopWindow(window) ?? root;
+            var matched = FindTopWindow(window);
+            // 找不到就退回整个桌面，但要说明白：不声不响给一整屏控件，调用方会照着点错东西。
+            if (matched is null)
+            {
+                fallback = true;
+            }
+            else
+            {
+                root = matched;
+            }
         }
 
         var nodes = new List<object>();
@@ -258,6 +365,8 @@ internal static class AgentOps
         return JsonSerializer.SerializeToElement(new
         {
             window = SafeUiaName(root),
+            requested = string.IsNullOrWhiteSpace(window) ? null : window,
+            fallback,
             truncated = nodes.Count >= maxNodes,
             elapsedMs = watch.ElapsedMilliseconds,
             // 表里的 x,y 是桌面像素，跟 click 用的同一套；带出来省得调用方再换算。
@@ -461,33 +570,61 @@ internal static class AgentOps
                 return (true, Capture(path, maxWidth, jpeg).Describe());
 
             case "move":
-                NativeInput.MoveTo(Require(arguments, "x"), Require(arguments, "y"));
-                return (true, "已移动指针");
+            {
+                var toX = Require(arguments, "x");
+                var toY = Require(arguments, "y");
+                EnsureOnDesktop(toX, toY);
+                NativeInput.MoveTo(toX, toY);
+                return (true, $"已移动指针 ({toX},{toY}) → {DescribeWindowAt(toX, toY)}");
+            }
 
             case "click":
+            {
+                var clickX = Require(arguments, "x");
+                var clickY = Require(arguments, "y");
+                EnsureOnDesktop(clickX, clickY);
+                // 先看清落到哪儿再点：右键会弹出菜单，点完再问就问到菜单上去了。
+                var clickTarget = DescribeWindowAt(clickX, clickY);
+                var clicks = arguments.TryGetProperty("clicks", out var clicksArg) ? clicksArg.GetInt32() : 1;
                 NativeInput.Click(
-                    Require(arguments, "x"),
-                    Require(arguments, "y"),
+                    clickX,
+                    clickY,
                     arguments.TryGetProperty("button", out var button) ? button.GetString() ?? "left" : "left",
-                    arguments.TryGetProperty("clicks", out var clicks) ? clicks.GetInt32() : 1);
-                return (true, "已点击");
+                    clicks);
+                var verb = clicks >= 2 ? "双击" : "点击";
+                return (true, $"已{verb} ({clickX},{clickY}) → {clickTarget}");
+            }
 
             case "drag":
+            {
+                var fromX = Require(arguments, "fromX");
+                var fromY = Require(arguments, "fromY");
+                var toX = Require(arguments, "toX");
+                var toY = Require(arguments, "toY");
+                EnsureOnDesktop(fromX, fromY);
+                EnsureOnDesktop(toX, toY);
+                var dragTarget = DescribeWindowAt(fromX, fromY);
                 NativeInput.Drag(
-                    Require(arguments, "fromX"),
-                    Require(arguments, "fromY"),
-                    Require(arguments, "toX"),
-                    Require(arguments, "toY"),
+                    fromX,
+                    fromY,
+                    toX,
+                    toY,
                     arguments.TryGetProperty("button", out var dragButton) ? dragButton.GetString() ?? "left" : "left",
                     arguments.TryGetProperty("steps", out var steps) ? steps.GetInt32() : 24);
-                return (true, "已拖拽");
+                return (true, $"已拖拽 ({fromX},{fromY}) → ({toX},{toY})，起点落在 {dragTarget}");
+            }
 
             case "wheel":
+            {
+                var wheelX = Require(arguments, "x");
+                var wheelY = Require(arguments, "y");
+                EnsureOnDesktop(wheelX, wheelY);
                 NativeInput.Wheel(
-                    Require(arguments, "x"),
-                    Require(arguments, "y"),
+                    wheelX,
+                    wheelY,
                     arguments.TryGetProperty("delta", out var delta) ? delta.GetInt32() : 120);
-                return (true, "已滚轮");
+                return (true, $"已滚动 ({wheelX},{wheelY}) → {DescribeWindowAt(wheelX, wheelY)}");
+            }
 
             case "type":
                 NativeInput.TypeText(arguments.GetProperty("text").GetString() ?? string.Empty);
@@ -524,6 +661,16 @@ internal static class AgentOps
 
                 if (waitMs == 0)
                 {
+                    // 程序起来就退了，说明它没在正常跑。别只回一个 pid 让人以为成功了。
+                    if (process.WaitForExit(400))
+                    {
+                        return process.ExitCode == 0
+                            ? (true, $"已启动 {imagePath}（pid={process.Id}），它立刻退出了，退出码 0。"
+                                     + "要看它的输出就加 --wait 3000。")
+                            : (false, $"已启动 {imagePath}（pid={process.Id}），但它立刻退出，退出码 {process.ExitCode}"
+                                      + " —— 路径、参数或权限可能不对。加 --wait 3000 能拿到 stderr。");
+                    }
+
                     return (true, $"已启动 {imagePath}（pid={process.Id}）");
                 }
 

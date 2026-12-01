@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using AgentDesk.Core;
 using AgentDesk.Core.Contract;
 using AgentDesk.Host.Agent;
 using AgentDesk.Session;
@@ -327,7 +328,8 @@ internal sealed class IpcServer
                 _log("观看模式拒绝输入命令：" + command);
             }
             return JsonSerializer.Serialize(
-                new ResponseDto(false, "观看模式已开启：输入命令被拒绝"),
+                new ResponseDto(false, "观看模式已开启：输入命令被拒绝（这是只看不动的状态，防止误操作）。"
+                                      + "人工接管期间本来就是这样的；要交回给 agent 操作，先 agentdesk-cli watch --off。"),
                 JsonOptions);
         }
 
@@ -408,7 +410,18 @@ internal sealed class IpcServer
                 return JsonSerializer.Serialize(new ResponseDto(true, "正在退出"), JsonOptions);
 
             case Commands.Start:
-                return JsonSerializer.Serialize(new ResponseDto(false, "P0 阶段会话在 Host 启动时自动创建"), JsonOptions);
+                // 这里不假装能重建：RDP 对同一子会话只允许一条连接，重建必须
+                // 由控制台带着自己的画面控件走一遍，从 IPC 里偷偷开一条会把画面踢掉。
+                if (_controller.State is SessionState.Running)
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(true,
+                        $"会话已经在跑（子会话 {_controller.ChildSessionId}），直接用就行，不用重建。"), JsonOptions);
+                }
+
+                return JsonSerializer.Serialize(new ResponseDto(false,
+                    $"会话当前是 {_controller.State}，没法在这里重建。"
+                    + "已注销的会话要重开后台服务：agentdesk-cli shutdown，然后在控制台点「启动并连接」"
+                    + "（或「重新开一个分身」）。"), JsonOptions);
 
             case Commands.Environment:
                 return JsonSerializer.Serialize(_probe.Collect((int)_controller.ChildSessionId), JsonOptions);
@@ -567,9 +580,11 @@ internal sealed class IpcServer
         catch (Exception ex)
         {
             _log($"转发 {agentCommand} 失败：{ex}");
-            return JsonSerializer.Serialize(
-                new ResponseDto(false, ex.GetType().Name + ": " + ex.Message),
-                JsonOptions);
+            // 参数错、状态不对这类，消息本身就是给人看的说明，别在前面糊一个异常类名。
+            var text = ex is ArgumentException or InvalidOperationException or TimeoutException
+                ? ex.Message
+                : ex.GetType().Name + ": " + ex.Message;
+            return JsonSerializer.Serialize(new ResponseDto(false, text), JsonOptions);
         }
     }
 

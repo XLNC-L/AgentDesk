@@ -157,6 +157,7 @@ internal static class Program
                                     desktopWidth = shot.DesktopWidth,
                                     desktopHeight = shot.DesktopHeight,
                                     scale = Math.Round(shot.Scale, 4),
+                                    brightness = Math.Round(shot.Brightness, 1),
                                 },
                             },
                             Json);
@@ -189,11 +190,11 @@ internal static class Program
                 catch (Exception ex)
                 {
                     LogFailure(ex);
-                    reply = JsonSerializer.Serialize(new
-                    {
-                        ok = false,
-                        message = ex.GetType().Name + ": " + ex.Message,
-                    }, Json);
+                    // 参数/状态类的异常，消息本身就是给调用方看的说明，别糊一个类名上去。
+                    var text = ex is ArgumentException or InvalidOperationException
+                        ? ex.Message
+                        : ex.GetType().Name + ": " + ex.Message;
+                    reply = JsonSerializer.Serialize(new { ok = false, message = text }, Json);
                 }
 
                 writer.WriteLine(reply);

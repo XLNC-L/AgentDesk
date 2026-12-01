@@ -362,7 +362,13 @@ internal static class Program
             : default;
 
         var count = nodes.ValueKind == JsonValueKind.Array ? nodes.GetArrayLength() : 0;
+        var requested = Text(data, "requested");
         Console.Out.WriteLine($"窗口      {(string.IsNullOrWhiteSpace(window) ? "(整个桌面)" : window)}");
+        if (Bool(data, "fallback"))
+        {
+            Console.Out.WriteLine($"          ↑ 没找到标题含「{requested}」的窗口，这份是退回整个桌面的结果。"
+                                  + "先 windows 看真实标题，再 --window 重来。");
+        }
         Console.Out.WriteLine($"控件      {count} 个" +
                               (Bool(data, "truncated") ? "（已截断，加 --max 或缩 --depth）" : string.Empty) +
                               $" · {Text(data, "elapsedMs")} ms");

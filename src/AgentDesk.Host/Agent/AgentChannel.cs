@@ -89,7 +89,9 @@ internal sealed class AgentChannel
         {
             if (_agent is null || _reader is null || _writer is null)
             {
-                throw new InvalidOperationException("Agent 未连入（会话可能还没就绪）。");
+                throw new InvalidOperationException(
+                    "子会话还没就绪，Agent 没连进来。先 agentdesk-cli start 建会话，"
+                    + "再用 agentdesk-cli status 确认状态是「Agent 运行中」。");
             }
 
             _agent.ReceiveTimeout = timeoutMs;
@@ -103,14 +105,17 @@ internal sealed class AgentChannel
             {
                 // 写失败说明链路已断（多半是子会话被注销），别再对外宣称"已连入"。
                 DisposeAgent();
-                throw new InvalidOperationException("Agent 连接已断开（子会话可能已注销）", ex);
+                throw new InvalidOperationException(
+                    "Agent 连接已断开（子会话可能已注销）。agentdesk-cli status 看当前状态，"
+                    + "需要的话 agentdesk-cli start 重开一个。", ex);
             }
 
             var line = _reader.ReadLine();
             if (line is null)
             {
                 DisposeAgent();
-                throw new InvalidOperationException("Agent 连接已断开。");
+                throw new InvalidOperationException(
+                    "Agent 连接已断开。agentdesk-cli status 看当前状态，需要的话 agentdesk-cli start 重开一个。");
             }
 
             return line;

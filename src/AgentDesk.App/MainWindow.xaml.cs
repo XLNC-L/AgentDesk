@@ -524,49 +524,81 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>自检结果对话框；点「修复」后重新拉一份报告再显示，直到用户关掉。</summary>
+    /// <summary>
+    /// 自检结果对话框。点「修复」或「重新自检」都不关框：拉一份新报告，原地换掉正文，
+    /// 滚动位置和对话框位置都不动，看得见结果是哪一行变了。
+    /// </summary>
     private async Task RunEnvironmentDialogAsync(EnvironmentReportDto first)
     {
         var report = first;
-        while (true)
-        {
-            string? fixId = null;
-            ContentDialog? dialog = null;
-            dialog = new ContentDialog
-            {
-                XamlRoot = Content.XamlRoot,
-                Title = "环境自检",
-                CloseButtonText = "关闭",
-                DefaultButton = ContentDialogButton.Close,
-                Content = BuildEnvironmentPanel(report, id =>
-                {
-                    fixId = id;
-                    dialog?.Hide();
-                }),
-            };
+        ContentDialog? dialog = null;
 
-            await ShowDialogAsync(dialog);
-            if (fixId is null)
+        async Task RefreshAsync(string? fixId)
+        {
+            if (fixId is not null)
             {
+                try
+                {
+                    var response = await Task.Run(
+                        () => _client.Send<ResponseDto>(Commands.EnvironmentFix, new { id = fixId }));
+                    ActionText.Text = response.Ok
+                        ? response.Message ?? "已修复。"
+                        : "修复失败：" + response.Message;
+                }
+                catch (Exception exception)
+                {
+                    ActionText.Text = "修复失败：" + exception.Message;
+                }
+            }
+
+            try
+            {
+                report = await Task.Run(() => _client.Send<EnvironmentReportDto>(Commands.Environment));
+            }
+            catch (Exception exception)
+            {
+                ActionText.Text = "重新自检失败：" + exception.Message;
                 return;
             }
 
-            var response = await Task.Run(
-                () => _client.Send<ResponseDto>(Commands.EnvironmentFix, new { id = fixId }));
-            ActionText.Text = response.Ok
-                ? response.Message ?? "已修复。"
-                : "修复失败：" + response.Message;
-            report = await Task.Run(() => _client.Send<EnvironmentReportDto>(Commands.Environment));
+            if (dialog is not null)
+            {
+                dialog.Content = BuildEnvironmentPanel(report, OnFix, OnRefresh);
+            }
         }
+
+        void OnFix(string id) => _ = RefreshAsync(id);
+        void OnRefresh() => _ = RefreshAsync(null);
+
+        dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "环境自检",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+            Content = BuildEnvironmentPanel(report, OnFix, OnRefresh),
+        };
+
+        await ShowDialogAsync(dialog);
     }
 
-    private ScrollViewer BuildEnvironmentPanel(EnvironmentReportDto report, Action<string> onFix)
+    private ScrollViewer BuildEnvironmentPanel(
+        EnvironmentReportDto report,
+        Action<string> onFix,
+        Action onRefresh)
     {
         var panel = new StackPanel { Spacing = 14, Width = DialogBodyWidth };
 
         var problems = report.Items.Count(item => item.Level is "warning" or "blocked");
         var notices = report.Items.Count(item => item.Level is "notice");
-        panel.Children.Add(new TextBlock
+
+        // 抬头一行：左边结论，右边「重新自检」。放进 Grid 而不是横向 StackPanel，
+        // 结论再长也只会在自己的列里折行，不会把链接顶出去。
+        var header = new Grid { ColumnSpacing = 12 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var headline = new TextBlock
         {
             Text = problems > 0
                 ? $"{problems} 项需要注意，其余正常。"
@@ -575,7 +607,23 @@ public sealed partial class MainWindow : Window
                     : $"{report.Items.Count} 项检查全部正常。",
             Style = (Style)Application.Current.Resources["BodyTextBlockStyle"],
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-        });
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(headline, 0);
+        header.Children.Add(headline);
+
+        var rerun = new HyperlinkButton
+        {
+            Content = "重新自检",
+            Padding = new Thickness(8, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        rerun.Click += (_, _) => onRefresh();
+        Grid.SetColumn(rerun, 1);
+        header.Children.Add(rerun);
+
+        panel.Children.Add(header);
 
         foreach (var item in report.Items)
         {

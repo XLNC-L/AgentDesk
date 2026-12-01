@@ -33,6 +33,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private bool _badgeOn = true;
     private string _lastState = "";
     private DateTime _lastConnectAttempt = DateTime.MinValue;
+    private int _resyncToken;
 
     public MainWindow()
     {
@@ -52,7 +53,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         _surface = new RdpSurface();
         SurfaceSlot.Children.Add(_surface.Host);
-        SurfaceSlot.SizeChanged += (_, _) => RelayoutSurface();
+        SurfaceArea.SizeChanged += (_, _) => RelayoutSurface();
+        SurfaceFrame.SizeChanged += (_, _) => RelayoutSurface();
+        UpdateSurfaceLayout();
 
         ApplyButtonIcons();
         ApplyWatchUi();
@@ -64,9 +67,44 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     /// <summary>
-    /// 画面永远铺满内容区（SmartSizing 拉伸），没有 letterbox 黑边。
-    /// 尺寸变化后要再把 ActiveX 子窗口推一次，否则窗口缩小时画面会留在旧位置。
+    /// 按设置决定画面框的尺寸：锁定比例时取 16:9 的最大内接矩形并居中，
+    /// 抽屉打开、窗口拉伸都不会把画面压扁；关掉锁定就让它铺满（会变形）。
+    /// 尺寸变了要再把 ActiveX 子窗口推一次，否则画面会停在旧位置。
     /// </summary>
+    private void UpdateSurfaceLayout()
+    {
+        if (!IsLoaded)
+        {
+            return;
+        }
+
+        var width = SurfaceArea.ActualWidth;
+        var height = SurfaceArea.ActualHeight;
+        if (width < 32 || height < 32)
+        {
+            return;
+        }
+
+        if (!App.Settings.LockAspect)
+        {
+            SurfaceFrame.Width = double.NaN;
+            SurfaceFrame.Height = double.NaN;
+            return;
+        }
+
+        const double ratio = 16.0 / 9.0;
+        var targetWidth = width;
+        var targetHeight = width / ratio;
+        if (targetHeight > height)
+        {
+            targetHeight = height;
+            targetWidth = height * ratio;
+        }
+
+        SurfaceFrame.Width = Math.Floor(targetWidth);
+        SurfaceFrame.Height = Math.Floor(targetHeight);
+    }
+
     private void RelayoutSurface()
     {
         if (_surface is null)
@@ -74,10 +112,27 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        UpdateSurfaceLayout();
         Dispatcher.BeginInvoke(new Action(() =>
         {
             _surface?.ResyncBounds();
         }), DispatcherPriority.Loaded);
+
+        // WPF 的 HwndHost 有时在本轮布局末尾又把宿主窗口设回旧尺寸，
+        // 所以等一拍再补一次，把 ActiveX 子窗口钉在最终的客户区上。
+        _ = ResyncLaterAsync();
+    }
+
+    private async Task ResyncLaterAsync()
+    {
+        var token = ++_resyncToken;
+        await Task.Delay(180);
+        if (token != _resyncToken || _surface is null)
+        {
+            return;
+        }
+
+        _surface.ResyncBounds();
     }
 
     // ---------------------------------------------------------------- 状态轮询
@@ -396,6 +451,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ThemeDarkRadio.IsChecked = App.Settings.Theme == "dark";
         ThemeLightRadio.IsChecked = App.Settings.Theme == "light";
         IconCheck.IsChecked = App.Settings.ShowIcons;
+        AspectCheck.IsChecked = App.Settings.LockAspect;
 
         SettingsPane.Visibility = Visibility.Visible;
         EnvPane.Visibility = Visibility.Collapsed;
@@ -424,11 +480,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ApplyButtonIcons();
     }
 
+    private void OnAspectCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.LockAspect = AspectCheck.IsChecked == true;
+        RelayoutSurface();
+    }
+
     private void OnSettingsSave(object sender, RoutedEventArgs e)
     {
         App.Settings.Save();
         SettingsPane.Visibility = Visibility.Collapsed;
         _settingsBackup = null;
+        RelayoutSurface();
         ActionText.Text = "设置已保存";
     }
 
@@ -446,6 +514,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         SettingsPane.Visibility = Visibility.Collapsed;
+        RelayoutSurface();
         ActionText.Text = "设置已取消";
     }
 

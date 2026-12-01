@@ -86,10 +86,12 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <Border Grid.Column="0" CornerRadius="8" ClipToBounds="True"
-                    Background="{DynamicResource AdSurfaceBackground}"
-                    BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
-                <Grid>
+            <Grid x:Name="SurfaceArea" Grid.Column="0">
+                <Border x:Name="SurfaceFrame" CornerRadius="8" ClipToBounds="True"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Background="{DynamicResource AdSurfaceBackground}"
+                        BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
+                    <Grid>
                 <Grid x:Name="SurfaceSlot" />
 
                 <Grid x:Name="OverlayMask" Background="{DynamicResource AdOverlayMask}">
@@ -124,7 +126,8 @@
                     </StackPanel>
                 </Border>
             </Grid>
-            </Border>
+                </Border>
+            </Grid>
 
             <!-- 设置：右侧抽屉，不盖画面（HWND 上盖不住 WPF 浮层，干脆并排） -->
             <Border x:Name="SettingsPane" Grid.Column="1" Width="360" Visibility="Collapsed"
@@ -159,6 +162,15 @@
                                       Checked="OnIconCheckChanged" Unchecked="OnIconCheckChanged" />
                             <TextBlock Style="{StaticResource TinyText}" Margin="26,2,0,0" TextWrapping="Wrap"
                                        Text="关掉后按钮只留文字，图标开关即时生效。" />
+
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
+                            <TextBlock Text="画面" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}" />
+                            <CheckBox x:Name="AspectCheck" Content="画面固定 16:9 比例" Margin="0,2"
+                                      Checked="OnAspectCheckChanged" Unchecked="OnAspectCheckChanged" />
+                            <TextBlock Style="{StaticResource TinyText}" Margin="26,2,0,0" TextWrapping="Wrap"
+                                       Text="锁定后按 16:9 居中留边，窗口和侧栏怎么变都不变形；关掉则铺满、会被拉伸。" />
                         </StackPanel>
                     </ScrollViewer>
 

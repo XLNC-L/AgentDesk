@@ -74,31 +74,106 @@ internal sealed class RdpSurface : IDisposable
     }
 
     /// <summary>
-    /// 父级尺寸/边距变了之后，强制把 ActiveX 子窗口按宿主客户区重排一次。
-    /// AxHost 不认识 WPF 的布局，不推一把的话画面会停在旧位置（表现为"贴左上、右边黑"）。
+    /// 父级尺寸变了之后，强制把宿主窗口和 ActiveX 子窗口按真实像素区域重排一次。
+    /// <para>
+    /// 不能只信 WPF 的 ActualWidth：<see cref="WindowsFormsHost"/> 的 HWND 有时会落后一拍，
+    /// 控件也还停在旧尺寸上，表现就是画面比边框大、被裁掉一角。这里直接问 user32
+    /// 要宿主窗口的矩形和客户区，把两边都摆正。
+    /// </para>
     /// </summary>
     public void ResyncBounds()
     {
         try
         {
-            var host = Host;
-            if (host.ActualWidth < 1 || host.ActualHeight < 1)
+            var handle = HostHandle();
+            if (handle == IntPtr.Zero || Host.ActualWidth < 1 || Host.ActualHeight < 1)
+            {
+                return;
+            }
+
+            // 1) 宿主窗口对齐到 WPF 布局矩形（物理像素）。
+            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(Host);
+            var origin = Host.PointToScreen(new System.Windows.Point(0, 0));
+            var width = (int)Math.Round(Host.ActualWidth * dpi.DpiScaleX);
+            var height = (int)Math.Round(Host.ActualHeight * dpi.DpiScaleY);
+
+            if (GetWindowRect(handle, out var windowRect))
+            {
+                var currentWidth = windowRect.Right - windowRect.Left;
+                var currentHeight = windowRect.Bottom - windowRect.Top;
+                if (windowRect.Left != (int)origin.X || windowRect.Top != (int)origin.Y
+                    || currentWidth != width || currentHeight != height)
+                {
+                    SetWindowPos(handle, IntPtr.Zero, (int)origin.X, (int)origin.Y, width, height,
+                        SwpNoZOrder | SwpNoActivate);
+                }
+            }
+
+            // 2) 控件按宿主真实客户区铺满（这里拿到的才是当前的像素尺寸）。
+            if (!GetClientRect(handle, out var client) || client.Right < 1 || client.Bottom < 1)
             {
                 return;
             }
 
             _control.SuspendLayout();
             _control.Dock = WinForms.DockStyle.None;
-            _control.Bounds = new System.Drawing.Rectangle(
-                0, 0, (int)Math.Max(1, host.ActualWidth), (int)Math.Max(1, host.ActualHeight));
+            _control.Bounds = new System.Drawing.Rectangle(0, 0, client.Right, client.Bottom);
             _control.Dock = WinForms.DockStyle.Fill;
             _control.ResumeLayout(true);
+
         }
         catch (Exception ex)
         {
             App.Log("ResyncBounds 失败：" + ex.Message);
         }
     }
+
+    /// <summary>
+    /// 宿主 HWND：WindowsFormsHost 的 Handle 是 protected 且反射拿不到，
+    /// 改从 ActiveX 控件的父容器反查——那个容器就是 HwndHost 建出来的子窗口。
+    /// </summary>
+    private IntPtr HostHandle()
+    {
+        try
+        {
+            var parent = _control.Parent;
+            if (parent is not null && parent.IsHandleCreated)
+            {
+                return parent.Handle;
+            }
+        }
+        catch
+        {
+            // 落到下面的反射兜底。
+        }
+
+        var field = typeof(System.Windows.Interop.HwndHost).GetField(
+            "handle", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? typeof(System.Windows.Interop.HwndHost).GetField(
+                "_hwnd", BindingFlags.Instance | BindingFlags.NonPublic);
+        return field?.GetValue(Host) is IntPtr handle ? handle : IntPtr.Zero;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetClientRect(IntPtr hWnd, out NativeRect rect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
     public bool Connect(int width, int height, out string? error)
     {

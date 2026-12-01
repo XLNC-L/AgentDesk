@@ -19,6 +19,9 @@ public sealed class UiSettings
 
     public bool BadgeBottomLeft { get; set; }
 
+    /// <summary>画面固定 16:9：窗口怎么缩放都不变形，比例不对时用背景留边。</summary>
+    public bool LockAspect { get; set; } = true;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -74,6 +77,7 @@ public sealed class UiSettings
         ShowIcons = ShowIcons,
         BadgeOn = BadgeOn,
         BadgeBottomLeft = BadgeBottomLeft,
+        LockAspect = LockAspect,
     };
 
     public void CopyFrom(UiSettings other)
@@ -82,5 +86,6 @@ public sealed class UiSettings
         ShowIcons = other.ShowIcons;
         BadgeOn = other.BadgeOn;
         BadgeBottomLeft = other.BadgeBottomLeft;
+        LockAspect = other.LockAspect;
     }
 }

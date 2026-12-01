@@ -30,13 +30,17 @@ internal static class Elevation
     /// <summary>弹出"需要管理员权限"提示并等待用户确认（只用于启动期，之后直接退出）。</summary>
     public static void ShowAdminRequired()
     {
+        // MessageBox 的宽度跟着最长那行走，长段落会被算得比屏幕还宽、右边直接看不见。
+        // 所以这里每行都自己断好（都控制在 30 字以内），不交给它去折。
         MessageBox(
             IntPtr.Zero,
             "AgentDesk 需要管理员权限才能运行。\n\n"
-            + "它要创建子会话、把原生画面贴到桌面上，这些动作在普通权限下会被系统直接拒绝，"
+            + "它要创建子会话、把原生画面贴到桌面上，\n"
+            + "这些动作在普通权限下会被系统直接拒绝，\n"
             + "所以这次没有启动。\n\n"
-            + "请关掉本提示，右键 AgentDesk.App.exe →「以管理员身份运行」，"
-            + "或者双击后在系统的「用户账户控制」里点「是」。",
+            + "请关掉本提示，右键 AgentDesk.App.exe\n"
+            + "→「以管理员身份运行」；或者双击后\n"
+            + "在系统的「用户账户控制」里点「是」。",
             "AgentDesk · 需要管理员权限",
             MbOk | MbIconError | MbSetForeground | MbTopMost);
     }

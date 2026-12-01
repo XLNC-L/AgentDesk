@@ -36,6 +36,13 @@ public sealed partial class MainWindow : Window
     private const double PipWidth = 512;
     private const double PipHeight = 288;
 
+    /// <summary>
+    /// 对话框正文的宽度。ContentDialog 默认最大宽度 548，扣掉两侧各 24 的内边距只剩 500，
+    /// 正文一旦写死 520 就会被裁掉右边一截（长句正好断在"配置单元"这种地方最难看）。
+    /// 452 是实测能完整放下的值，宽度交给对话框自己收。
+    /// </summary>
+    private const double DialogBodyWidth = 452;
+
     private const int GwlpWndProc = -4;
     private const int WmGetMinMaxInfo = 0x0024;
 
@@ -190,7 +197,7 @@ public sealed partial class MainWindow : Window
                     Content = new TextBlock
                     {
                         TextWrapping = TextWrapping.Wrap,
-                        Width = 520,
+                        Width = DialogBodyWidth,
                         Text =
                             $"后台服务已经不在，但它建的会话 {sessionId} 还挂着（断开不等于注销）。\n\n"
                             + "现在退出，它会继续占着配置单元（NTUSER.DAT），下次本地登录可能撞上配置锁："
@@ -223,7 +230,7 @@ public sealed partial class MainWindow : Window
                 Content = new TextBlock
                 {
                     TextWrapping = TextWrapping.Wrap,
-                    Width = 520,
+                    Width = DialogBodyWidth,
                     Text =
                         $"子会话 {sessionId} 还在运行。直接关掉控制台不会注销它——"
                         + "它会变成「断开但未注销」的会话挂在后台，继续占住你这个用户的配置单元（NTUSER.DAT）。\n\n"
@@ -252,7 +259,7 @@ public sealed partial class MainWindow : Window
                     Content = new TextBlock
                     {
                         TextWrapping = TextWrapping.Wrap,
-                        Width = 520,
+                        Width = DialogBodyWidth,
                         Text = "子会话没能注销掉（后台服务拒绝或已失联）。现在退出，它可能仍挂在后台。\n\n"
                                + "更稳的做法是取消退出，回到控制中心菜单点一次「注销会话」，确认会话号变成 0 再关窗。",
                     },
@@ -555,7 +562,7 @@ public sealed partial class MainWindow : Window
 
     private StackPanel BuildEnvironmentPanel(EnvironmentReportDto report, Action<string> onFix)
     {
-        var panel = new StackPanel { Spacing = 14, Width = 520 };
+        var panel = new StackPanel { Spacing = 14, Width = DialogBodyWidth };
 
         var problems = report.Items.Count(item => item.Level is "warning" or "blocked");
         var notices = report.Items.Count(item => item.Level is "notice");
@@ -572,29 +579,37 @@ public sealed partial class MainWindow : Window
 
         foreach (var item in report.Items)
         {
-            var row = new StackPanel { Spacing = 4 };
+            var row = new StackPanel { Spacing = 4, Width = DialogBodyWidth };
 
+            // 标题一行（图标 + 粗体标题），摘要和细节各自另起一行、统一缩进。
+            // 之前把摘要塞进标题同一行：横向排列拿到的是无限宽，长摘要就顶出对话框右边被裁掉；
+            // 改成星型列又会把摘要挤成两三个字的窄条。分三行最稳，怎么长都裁不到。
             var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             head.Children.Add(new FontIcon
             {
                 Glyph = GlyphFor(item.Level),
                 FontSize = 14,
                 Foreground = BrushFor(item.Level),
+                VerticalAlignment = VerticalAlignment.Center,
             });
             head.Children.Add(new TextBlock
             {
                 Text = item.Title,
                 Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+                VerticalAlignment = VerticalAlignment.Center,
             });
-            head.Children.Add(new TextBlock
+            row.Children.Add(head);
+
+            var indent = new Thickness(22, 0, 0, 0);
+            row.Children.Add(new TextBlock
             {
                 Text = item.Summary,
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
+                Width = DialogBodyWidth - 22,
+                Margin = indent,
             });
-            row.Children.Add(head);
 
             row.Children.Add(new TextBlock
             {
@@ -602,6 +617,8 @@ public sealed partial class MainWindow : Window
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
                 Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
                 TextWrapping = TextWrapping.Wrap,
+                Width = DialogBodyWidth - 22,
+                Margin = indent,
             });
 
             if (item.Fixable)

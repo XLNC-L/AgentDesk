@@ -50,8 +50,20 @@ public static class Commands
     /// <summary>移动 Agent 的指针。参数：<c>{"x":0,"y":0}</c></summary>
     public const string AgentMove = "agentMove";
 
-    /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle"}</c></summary>
+    /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle","clicks":1}</c></summary>
     public const string AgentClick = "agentClick";
+
+    /// <summary>拖拽。参数：<c>{"fromX":0,"fromY":0,"toX":0,"toY":0,"button":"left","steps":24}</c></summary>
+    public const string AgentDrag = "agentDrag";
+
+    /// <summary>读子会话剪贴板文本。</summary>
+    public const string AgentClipboardGet = "agentClipboardGet";
+
+    /// <summary>写子会话剪贴板文本。参数：<c>{"text":"..."}</c></summary>
+    public const string AgentClipboardSet = "agentClipboardSet";
+
+    /// <summary>把本机文件放进子会话可访问的位置。参数：<c>{"from":"...","to":"..."}</c></summary>
+    public const string PushFile = "pushFile";
 
     /// <summary>滚轮。参数：<c>{"x":0,"y":0,"delta":120}</c>（正数向上、负数向下）</summary>
     public const string AgentWheel = "agentWheel";

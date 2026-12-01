@@ -25,6 +25,11 @@
 - 感知层三件套：`agentdesk-cli uia` 导出 UIA 控件树（类型/名字/矩形/可用动作，整桌面 123 ms、单窗口 54 ms）；`wait` 按窗口出现、窗口消失、会话状态或画面稳定等待，条件满足立刻返回；`diff` 抓图并和基准逐像素比较，给出变化比例与变化矩形
 - Agent 新增 `uia` 命令（`AgentOps.DumpUia`）：ControlView 遍历、深度/节点数上限、6 秒硬超时，控件中途消失按跳过处理；Agent 为拿 UIAutomationClient 打开 `UseWPF`（不建任何窗口）
 - Host 新增 `agentUia` 转发，并列入只读白名单（查控件树不会把"谁在操作"改成调用方）
+- 动作层六件套：`drag`（按下→分步移动→抬起，默认 24 步）、`doubleclick` / `rightclick`（`click --clicks` / `--button` 的短名字）、`clipboard`（读写子会话剪贴板）、`push`（把本机文件投进子会话可访问路径）、`shell --wait`（等退出，回退出码与 stdout/stderr）
+- Agent 新增 `drag` / `clipboard-get` / `clipboard-set` 命令；`Click` 支持 `clicks` 次数（两次按下之间停 70 ms）；剪贴板走 Win32 `OpenClipboard` / `SetClipboardData`，被占用时重试 6 次
+- Host 新增 `agentDrag` / `agentClipboardGet` / `agentClipboardSet` / `pushFile` 转发；拖拽与写剪贴板纳入观看模式拦截，拖拽/写剪贴板/投文件计入"最近动作"
+- `CommandText` 补 `agentDrag`（正在拖拽）、`agentClipboardGet` / `Set`（正在读写剪贴板）、`pushFile`（正在投放文件）、`agentUia`（正在读控件树）
+
 ### Changed
 
 - 标题栏左上角的应用图标放大到 30 px（原 16），标题字号 15，并按字形中线把标题上提 4 px，图标与文字的视觉中线对齐（TextBlock 按文本框居中会比图标低 4 px）

@@ -173,8 +173,8 @@ internal static class NativeInput
         Send(new[] { MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy) });
     }
 
-    /// <summary>在指定坐标点击。</summary>
-    public static void Click(int x, int y, string button)
+    /// <summary>在指定坐标点击。<paramref name="clicks"/> 为 2 时是双击（中间停 70 ms，双击间隔上限内）。</summary>
+    public static void Click(int x, int y, string button, int clicks = 1)
     {
         var (dx, dy) = Normalize(x, y);
         var down = button switch
@@ -190,12 +190,64 @@ internal static class NativeInput
             _ => MouseLeftUp,
         };
 
+        var events = new List<Input> { MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy) };
+        for (var i = 0; i < Math.Clamp(clicks, 1, 3); i++)
+        {
+            events.Add(MouseEvent(down));
+            events.Add(MouseEvent(up));
+            if (i == 0)
+            {
+                // 两次按下之间必须留一点间隙，否则系统会当成一次长按而不是双击。
+                Send(events.ToArray());
+                events.Clear();
+                Thread.Sleep(70);
+            }
+        }
+
+        Send(events.ToArray());
+    }
+
+    /// <summary>
+    /// 从一点拖到另一点：按下 → 分步移动（中间要发几次移动事件，
+    /// 一步到位很多程序识别不出拖拽）→ 抬起。
+    /// </summary>
+    public static void Drag(int fromX, int fromY, int toX, int toY, string button, int steps)
+    {
+        var (startX, startY) = Normalize(fromX, fromY);
+        var (endDx, endDy) = Normalize(toX, toY);
+
+        var down = button switch
+        {
+            "right" => MouseRightDown,
+            "middle" => MouseMiddleDown,
+            _ => MouseLeftDown,
+        };
+        var up = button switch
+        {
+            "right" => MouseRightUp,
+            "middle" => MouseMiddleUp,
+            _ => MouseLeftUp,
+        };
+
         Send(new[]
         {
-            MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy),
+            MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, startX, startY),
             MouseEvent(down),
-            MouseEvent(up),
         });
+        Thread.Sleep(60);
+
+        var count = Math.Clamp(steps, 4, 60);
+        var (startDx, startDy) = Normalize(fromX, fromY);
+        for (var i = 1; i <= count; i++)
+        {
+            var dx = startDx + (int)Math.Round((endDx - startDx) * (i / (double)count));
+            var dy = startDy + (int)Math.Round((endDy - startDy) * (i / (double)count));
+            Send(new[] { MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy) });
+            Thread.Sleep(12);
+        }
+
+        Thread.Sleep(60);
+        Send(new[] { MouseEvent(up) });
     }
 
     /// <summary>在指定坐标滚轮。<paramref name="delta"/> 正数向上滚、负数向下滚，一格 120。</summary>

@@ -17,8 +17,17 @@ public static class AgentCommands
     /// <summary>移动鼠标到绝对坐标。参数：<c>{"x":0,"y":0}</c></summary>
     public const string Move = "move";
 
-    /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle"}</c></summary>
+    /// <summary>点击。参数：<c>{"x":0,"y":0,"button":"left|right|middle","clicks":1}</c></summary>
     public const string Click = "click";
+
+    /// <summary>拖拽。参数：<c>{"fromX":0,"fromY":0,"toX":0,"toY":0,"button":"left","steps":24}</c></summary>
+    public const string Drag = "drag";
+
+    /// <summary>读剪贴板文本。无参数。</summary>
+    public const string ClipboardGet = "clipboard-get";
+
+    /// <summary>写剪贴板文本。参数：<c>{"text":"..."}</c></summary>
+    public const string ClipboardSet = "clipboard-set";
 
     /// <summary>滚轮：<c>{"x":0,"y":0,"delta":120}</c>。</summary>
     public const string Wheel = "wheel";

@@ -30,7 +30,12 @@ agentdesk-cli status
 | `status` | — | 会话、Agent、输入屏蔽、观看模式、谁在操作 |
 | `whoami` | — | 这次调用被认成谁、凭什么认出来的 |
 | `capture` | `--out 路径` `--max-width N` | 抓子会话画面，stdout 输出图片路径 |
-| `click` | `--x` `--y` `--button left\|right\|middle` | 点一下 |
+| `click` | `--x` `--y` `--button left\|right\|middle` `--clicks 2` | 点一下，`--clicks 2` 是双击 |
+| `rightclick` | `--x` `--y` | 右键（等于 `click --button right`） |
+| `doubleclick` | `--x` `--y` | 双击（等于 `click --clicks 2`） |
+| `drag` | `--from "x,y"` `--to "x,y"` `--button` `--steps 24` | 按下拖过去，中间分步移动 |
+| `clipboard` | `--set "…"` | 不带 `--set` 读剪贴板，带了写入 |
+| `push` | `--from "本地路径"` `--to "目标路径"` | 把文件放进子会话能访问的位置，输出目标全路径 |
 | `move` | `--x` `--y` | 移动指针 |
 | `wheel` | `--x` `--y` `--delta N` | 滚动，正数向上 |
 | `type` | `--text "…"` | 输入文本；不给 `--text` 就读标准输入 |
@@ -39,7 +44,7 @@ agentdesk-cli status
 | `uia` | `--window "标题"` `--depth 5` `--max 200` | 导出控件树：类型、名字、矩形、可用动作 |
 | `wait` | `--window "标题"` / `--gone "标题"` / `--state Running` / `--stable` `--timeout 30` `--interval 400` | 等条件成立，满足即返回 |
 | `diff` | `--since 基准.png` `--out 当前.png` `--threshold 8` | 抓图；给基准就比出变化比例和变化矩形 |
-| `shell` | `--path notepad.exe` `--args "…"` | 在子会话里起程序 |
+| `shell` | `--path notepad.exe` `--args "…"` `--wait 3000` | 起程序；带 `--wait` 等它退出，回退出码和 stdout/stderr |
 | `start` | — | 让后台服务建会话 |
 | `logoff` | — | 注销当前会话 |
 | `shutdown` | — | 后台服务退出（先注销） |
@@ -95,6 +100,26 @@ agentdesk-cli diff --since before.png          # 变化 0.06%（577 像素，阈
 ```
 
 不用再传一张全屏图给模型看：几百字节就知道"点这一下到底有没有反应"。`--threshold` 调高可以忽略抗锯齿噪点，调 0 则是逐像素严格比。
+
+## 拖、双击、右键、剪贴板、投文件
+
+```powershell
+agentdesk-cli drag --from "8,97" --to "178,97"          # 从行首拖到行尾，选中整行
+agentdesk-cli doubleclick --x 76 --y 97                 # 双击选中一个词
+agentdesk-cli rightclick --x 76 --y 97                  # 右键菜单
+agentdesk-cli key --keys "Ctrl+C"
+agentdesk-cli clipboard                                 # 读出来，验证刚才选中的是什么
+
+agentdesk-cli clipboard --set "要粘的内容"               # 先写，再 Ctrl+V 粘
+agentdesk-cli push --from ".\report.docx" --to "C:\Users\XLNC\Desktop\report.docx"
+agentdesk-cli shell --path cmd.exe --args "/c dir" --wait 3000   # 退出码 + stdout
+```
+
+- **拖拽**必须分步走（默认 24 步、每步 12 ms）。一步到位的移动很多程序认不出是拖，只当鼠标瞬移。
+- **双击**两次按下之间停 70 ms，超过系统双击间隔就会变成两次单击。
+- **`push`** 是复制到目标路径，因为子会话和主会话共用同一个文件系统；目标目录不存在会自动建。不给 `--to` 就落到 `%TEMP%`。
+- **`shell --wait`** 会等进程退出，回退出码和 `stdout` / `stderr`（各截 1600 字符）。不带 `--wait` 只报 pid，适合启动 GUI 程序。
+- 剪贴板是子会话自己的那一份，和本机桌面互不影响。
 
 ## 谁在操作
 

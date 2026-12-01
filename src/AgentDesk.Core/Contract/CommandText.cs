@@ -9,12 +9,17 @@ public static class CommandText
     public static string Describe(string? command) => command switch
     {
         "agentClick" => "正在点击",
+        "agentDrag" => "正在拖拽",
+        "agentClipboardGet" => "正在读剪贴板",
+        "agentClipboardSet" => "正在写剪贴板",
+        "pushFile" => "正在投放文件",
         "agentType" => "正在输入文字",
         "agentKey" => "正在按键",
         "agentMove" => "正在移动鼠标",
         "agentWheel" => "正在滚动",
         "agentCapture" => "正在截屏",
         "agentWindows" => "正在查窗口",
+        "agentUia" => "正在读控件树",
         "agentShell" => "正在启动程序",
         "snapshot" => "正在抓帧",
         "start" => "正在启动会话",

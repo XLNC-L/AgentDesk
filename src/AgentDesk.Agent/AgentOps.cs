@@ -423,8 +423,19 @@ internal static class AgentOps
                 NativeInput.Click(
                     Require(arguments, "x"),
                     Require(arguments, "y"),
-                    arguments.TryGetProperty("button", out var button) ? button.GetString() ?? "left" : "left");
+                    arguments.TryGetProperty("button", out var button) ? button.GetString() ?? "left" : "left",
+                    arguments.TryGetProperty("clicks", out var clicks) ? clicks.GetInt32() : 1);
                 return (true, "已点击");
+
+            case "drag":
+                NativeInput.Drag(
+                    Require(arguments, "fromX"),
+                    Require(arguments, "fromY"),
+                    Require(arguments, "toX"),
+                    Require(arguments, "toY"),
+                    arguments.TryGetProperty("button", out var dragButton) ? dragButton.GetString() ?? "left" : "left",
+                    arguments.TryGetProperty("steps", out var steps) ? steps.GetInt32() : 24);
+                return (true, "已拖拽");
 
             case "wheel":
                 NativeInput.Wheel(
@@ -442,17 +453,72 @@ internal static class AgentOps
                 return (true, "已发送组合键");
 
             case "shell":
+            {
                 var imagePath = arguments.GetProperty("path").GetString() ?? throw new ArgumentException("缺少 path。");
                 var commandLine = arguments.TryGetProperty("arguments", out var extra) ? extra.GetString() ?? string.Empty : string.Empty;
+                var waitMs = arguments.TryGetProperty("wait", out var waitArg) ? Math.Max(0, waitArg.GetInt32()) : 0;
+
                 // 不用 UseShellExecute：ShellExecuteEx 在子会话里会因找不到交互式 shell 状态报 InvalidOperationException。
                 // CreateProcess（UseShellExecute=false）会自行在 PATH 里找 exe，也不需要关联程序。
-                var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                var startInfo = new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = imagePath,
                     Arguments = commandLine,
                     UseShellExecute = false,
-                });
-                return (true, $"已启动 {imagePath}（pid={(process?.Id.ToString() ?? "未知")}）");
+                    CreateNoWindow = true,
+                };
+
+                if (waitMs > 0)
+                {
+                    startInfo.RedirectStandardOutput = true;
+                    startInfo.RedirectStandardError = true;
+                }
+
+                var process = System.Diagnostics.Process.Start(startInfo)
+                              ?? throw new InvalidOperationException("进程没起来。");
+
+                if (waitMs == 0)
+                {
+                    return (true, $"已启动 {imagePath}（pid={process.Id}）");
+                }
+
+                // 先把读管道挂上，再去等退出：等完再读，遇到输出多的程序会互相卡住。
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                var exited = process.WaitForExit(waitMs);
+
+                if (!exited)
+                {
+                    return (true, $"{imagePath} 已启动（pid={process.Id}），{waitMs} ms 内没退出");
+                }
+
+                var output = new System.Text.StringBuilder();
+                var outText = stdout.Wait(1000) ? stdout.Result : string.Empty;
+                var errText = stderr.Wait(1000) ? stderr.Result : string.Empty;
+                if (outText.Trim().Length > 0)
+                {
+                    output.Append("stdout: ").Append(Clip(outText.Trim(), 1600));
+                }
+
+                if (errText.Trim().Length > 0)
+                {
+                    if (output.Length > 0) output.Append('\n');
+                    output.Append("stderr: ").Append(Clip(errText.Trim(), 1600));
+                }
+
+                var head = $"已启动 {imagePath}（pid={process.Id}）退出码 {process.ExitCode}";
+                return (true, output.Length == 0 ? head : head + "\n" + output);
+            }
+
+            case "clipboard-get":
+                return (true, ReadClipboard() ?? string.Empty);
+
+            case "clipboard-set":
+            {
+                var text = arguments.TryGetProperty("text", out var clipText) ? clipText.GetString() ?? string.Empty : string.Empty;
+                WriteClipboard(text);
+                return (true, $"已写入剪贴板（{text.Length} 字符）");
+            }
 
             default:
                 return (false, "未知命令：" + command);
@@ -462,6 +528,143 @@ internal static class AgentOps
     private static int Require(JsonElement arguments, string name)
     {
         return (int)Math.Round(arguments.GetProperty(name).GetDouble());
+    }
+
+    private static string Clip(string value, int max) =>
+        value.Length <= max ? value : value[..max] + "…";
+
+    // ------------------------------------------------------------ 剪贴板
+
+    private const uint CfUnicodeText = 13;
+    private const uint GmemMoveable = 0x0002;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool OpenClipboard(IntPtr owner);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetClipboardData(uint format, IntPtr memory);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr GetClipboardData(uint format);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsClipboardFormatAvailable(uint format);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalLock(IntPtr memory);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GlobalUnlock(IntPtr memory);
+
+    /// <summary>剪贴板同一时刻只允许一个进程持有，被占用时重试几次。</summary>
+    private static void WithClipboard(Action action)
+    {
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            if (!OpenClipboard(IntPtr.Zero))
+            {
+                Thread.Sleep(60);
+                continue;
+            }
+
+            try
+            {
+                action();
+                return;
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+        }
+
+        throw new InvalidOperationException("剪贴板一直被别人占着，没能打开。");
+    }
+
+    private static string? ReadClipboard()
+    {
+        string? text = null;
+        WithClipboard(() =>
+        {
+            if (!IsClipboardFormatAvailable(CfUnicodeText))
+            {
+                return;
+            }
+
+            var handle = GetClipboardData(CfUnicodeText);
+            if (handle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var pointer = GlobalLock(handle);
+            if (pointer == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                text = Marshal.PtrToStringUni(pointer);
+            }
+            finally
+            {
+                GlobalUnlock(handle);
+            }
+        });
+
+        return text;
+    }
+
+    private static void WriteClipboard(string text)
+    {
+        WithClipboard(() =>
+        {
+            EmptyClipboard();
+
+            var bytes = System.Text.Encoding.Unicode.GetByteCount(text) + 2;
+            var handle = GlobalAlloc(GmemMoveable, (UIntPtr)bytes);
+            if (handle == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("分配剪贴板内存失败。");
+            }
+
+            var pointer = GlobalLock(handle);
+            if (pointer == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("锁定剪贴板内存失败。");
+            }
+
+            try
+            {
+                Marshal.Copy(text.ToCharArray(), 0, pointer, text.Length);
+                Marshal.WriteInt16(pointer, text.Length * 2, 0);
+            }
+            finally
+            {
+                GlobalUnlock(handle);
+            }
+
+            // SetClipboardData 成功后内存归系统所有，不能自己释放。
+            if (SetClipboardData(CfUnicodeText, handle) == IntPtr.Zero)
+            {
+                throw new InvalidOperationException("写剪贴板失败，错误码 " + Marshal.GetLastWin32Error());
+            }
+        });
     }
 
     private static string DefaultShotPath() => Path.Combine(

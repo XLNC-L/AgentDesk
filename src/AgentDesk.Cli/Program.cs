@@ -165,7 +165,69 @@ internal static class Program
                     x = line.GetInt("x", 0),
                     y = line.GetInt("y", 0),
                     button = line.Get("button") ?? "left",
+                    clicks = line.Has("clicks") ? line.GetInt("clicks", 1) : 1,
                 }, null);
+
+            // 右键、双击都是 click 的变体，单独给个短名字省得记参数。
+            case "rightclick":
+            case "doubleclick":
+            {
+                if (!line.Has("x") || !line.Has("y"))
+                {
+                    return (null, null, line.Command + " 需要 --x 和 --y");
+                }
+
+                return (Commands.AgentClick, new
+                {
+                    x = line.GetInt("x", 0),
+                    y = line.GetInt("y", 0),
+                    button = line.Command == "rightclick" ? "right" : "left",
+                    clicks = line.Command == "doubleclick" ? 2 : 1,
+                }, null);
+            }
+
+            case "drag":
+            {
+                var from = ParsePoint(line.Get("from"));
+                var to = ParsePoint(line.Get("to"));
+                if (from is null || to is null)
+                {
+                    return (null, null, "drag 需要 --from \"x,y\" 和 --to \"x,y\"");
+                }
+
+                return (Commands.AgentDrag, new
+                {
+                    fromX = from.Value.X,
+                    fromY = from.Value.Y,
+                    toX = to.Value.X,
+                    toY = to.Value.Y,
+                    button = line.Get("button") ?? "left",
+                    steps = line.Has("steps") ? line.GetInt("steps", 24) : 24,
+                }, null);
+            }
+
+            case "clipboard":
+            {
+                var text = line.Get("set") ?? line.Get("text");
+                return text is null
+                    ? (Commands.AgentClipboardGet, null, null)
+                    : (Commands.AgentClipboardSet, new { text }, null);
+            }
+
+            case "push":
+            {
+                var from = line.Get("from") ?? line.Get("file") ?? line.Get("path");
+                if (string.IsNullOrWhiteSpace(from))
+                {
+                    return (null, null, "push 需要 --from \"本地文件路径\"");
+                }
+
+                return (Commands.PushFile, new
+                {
+                    from = Path.GetFullPath(from),
+                    to = line.Get("to"),
+                }, null);
+            }
 
             case "move":
                 if (!line.Has("x") || !line.Has("y"))
@@ -228,7 +290,14 @@ internal static class Program
                 var path = line.Get("path") ?? line.Get("exe");
                 return string.IsNullOrWhiteSpace(path)
                     ? (null, null, "shell 需要 --path，例如 --path notepad.exe")
-                    : (Commands.AgentShell, new { path, arguments = line.Get("args") ?? string.Empty }, null);
+                    : (Commands.AgentShell, new
+                    {
+                        path,
+                        arguments = line.Get("args") ?? string.Empty,
+                        wait = line.Has("wait")
+                            ? (line.Get("wait") is { Length: > 0 } raw && int.TryParse(raw, out var ms) ? ms : 3000)
+                            : 0,
+                    }, null);
             }
 
             case "start":
@@ -258,6 +327,23 @@ internal static class Program
             default:
                 return (null, null, "不认识的命令：" + line.Command);
         }
+    }
+
+    /// <summary>把 "x,y" / "x y" / "x*y" 解析成坐标。</summary>
+    private static (int X, int Y)? ParsePoint(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var parts = raw.Split(new[] { ',', ' ', 'x', 'X' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2)
+        {
+            return null;
+        }
+
+        return int.TryParse(parts[0], out var x) && int.TryParse(parts[1], out var y) ? (x, y) : null;
     }
 
     /// <summary>把 UIA 清单打成人能读的表：类型、名字、矩形、能做什么。</summary>
@@ -627,6 +713,13 @@ internal static class Program
             return PrintUia(root);
         }
 
+        if (command == Commands.AgentClipboardGet)
+        {
+            var clip = Text(root, "message");
+            Console.Out.WriteLine(string.IsNullOrEmpty(clip) ? "（剪贴板是空的）" : clip);
+            return ExitOk;
+        }
+
         var ok = !root.TryGetProperty("ok", out var okValue) || okValue.ValueKind != JsonValueKind.False;
         var message = root.TryGetProperty("message", out var messageValue) ? messageValue.GetString() : null;
 
@@ -728,11 +821,18 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   status                              看会话与 Agent 状态
   whoami                              看这次调用被认成谁、凭什么
   capture [--out 路径] [--max-width N] 抓一张子会话画面，输出图片路径（默认缩到 1280 宽）
-  click  --x N --y N [--button left|right|middle]
+  click  --x N --y N [--button left|right|middle] [--clicks 2]
+  rightclick --x N --y N             等于 click --button right
+  doubleclick --x N --y N            等于 click --clicks 2
+  drag   --from "x,y" --to "x,y" [--button left] [--steps 24]
+                                      按住拖过去，中间分步走（一步到底很多程序不认）
   move   --x N --y N
   wheel  --x N --y N [--delta 120]    正数向上、负数向下
   type   --text "…"                   文本也可以从标准输入管进来
   key    --keys "Ctrl+S"
+  clipboard [--set "…"]               不带 --set 是读，带了是写
+  push   --from "本地路径" [--to "目标路径"]
+                                      把文件放进子会话能访问的位置（默认 %TEMP%），输出目标全路径
   windows                             列出子会话的顶层窗口
   uia    [--window "标题"] [--depth 5] [--max 200]
                                       导出控件树（名字、矩形、能不能点），比截图省得多
@@ -740,7 +840,8 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
                                       等条件成立，而不是盲等 sleep（--timeout 30 --interval 400）
   diff   [--since 基准.png] [--out 当前.png] [--threshold 8]
                                       抓图；给了基准就比出变化比例和变化区域
-  shell  --path notepad.exe [--args "…"]
+  shell  --path notepad.exe [--args "…"] [--wait 3000]
+                                      不带 --wait 只报 pid；带 --wait 等它退出，回退出码和输出
   start                               让后台服务建一个新会话
   logoff                              注销当前会话
   shutdown                            让后台服务退出（会先注销）

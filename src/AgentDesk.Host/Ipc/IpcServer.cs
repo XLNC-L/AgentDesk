@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -57,8 +58,11 @@ internal sealed class IpcServer
         Commands.EnvironmentFix,
         Commands.AgentCapture,
         Commands.AgentClick,
+        Commands.AgentDrag,
         Commands.AgentType,
         Commands.AgentKey,
+        Commands.AgentClipboardSet,
+        Commands.PushFile,
         Commands.AgentShell,
     };
 
@@ -315,7 +319,8 @@ internal sealed class IpcServer
         RecordActivity(command);
 
         // 观看模式下 Host 自己兜底拦截，客户端就算绕过界面也发不进去。
-        if (_watchMode && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentType or Commands.AgentKey)
+        if (_watchMode && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentDrag
+                or Commands.AgentType or Commands.AgentKey or Commands.AgentClipboardSet)
         {
             if (command is not Commands.AgentMove)
             {
@@ -459,7 +464,55 @@ internal sealed class IpcServer
                     x = Int(arguments, "x"),
                     y = Int(arguments, "y"),
                     button = arguments.TryGetProperty("button", out var button) ? button.GetString() : "left",
+                    clicks = Int(arguments, "clicks") is 0 ? 1 : Int(arguments, "clicks"),
                 });
+
+            case Commands.AgentDrag:
+                return Forward(AgentCommands.Drag, new
+                {
+                    fromX = Int(arguments, "fromX"),
+                    fromY = Int(arguments, "fromY"),
+                    toX = Int(arguments, "toX"),
+                    toY = Int(arguments, "toY"),
+                    button = arguments.TryGetProperty("button", out var dragButton) ? dragButton.GetString() : "left",
+                    steps = Int(arguments, "steps") is 0 ? 24 : Int(arguments, "steps"),
+                });
+
+            case Commands.AgentClipboardGet:
+                return Forward(AgentCommands.ClipboardGet, null);
+
+            case Commands.AgentClipboardSet:
+                return Forward(AgentCommands.ClipboardSet, new
+                {
+                    text = arguments.TryGetProperty("text", out var clipText) ? clipText.GetString() : string.Empty,
+                });
+
+            case Commands.PushFile:
+            {
+                // 子会话和主会话共用同一个文件系统（同一台机器、同一个用户），
+                // 所以"投放"就是复制到目标路径，不需要走网络搬字节。
+                var from = OptionalString(arguments, "from");
+                if (string.IsNullOrWhiteSpace(from) || !File.Exists(from))
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(false, "源文件不存在：" + from), JsonOptions);
+                }
+
+                var to = OptionalString(arguments, "to");
+                if (string.IsNullOrWhiteSpace(to))
+                {
+                    to = Path.Combine(Path.GetTempPath(), Path.GetFileName(from));
+                }
+
+                var directory = Path.GetDirectoryName(to);
+                if (!string.IsNullOrEmpty(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                File.Copy(from, to, overwrite: true);
+                return JsonSerializer.Serialize(
+                    new ResponseDto(true, $"已投放 {new FileInfo(to).Length:N0} 字节 → {to}"), JsonOptions);
+            }
 
             case Commands.AgentWheel:
                 return Forward(AgentCommands.Wheel, new
@@ -497,6 +550,7 @@ internal sealed class IpcServer
                 {
                     path = arguments.TryGetProperty("path", out var image) ? image.GetString() : string.Empty,
                     arguments = arguments.TryGetProperty("arguments", out var extra) ? extra.GetString() : string.Empty,
+                    wait = Int(arguments, "wait"),
                 });
 
             default:

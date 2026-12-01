@@ -521,7 +521,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             SetDot(AmberDot);
             if (!_paused)
             {
-                ShowOverlay("正在准备子会话…", "后台服务正在建会话，建好后会自动连上画面，不用管它。", null, dot: AmberDot);
+                ShowOverlay("正在准备子会话…", "后台服务正在建会话，建好后会自动连上画面，不用管它。", null, dot: AmberDot, busy: true);
                 ActionText.Text = "正在准备子会话…";
             }
 
@@ -560,7 +560,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         else
         {
             _deskApplied = false;
-            ShowOverlay("正在连接画面…", "会话已经起来了，RDP 正在把画面接进窗口。", null, dot: AmberDot);
+            ShowOverlay("正在连接画面…", "会话已经起来了，RDP 正在把画面接进窗口。", null, dot: AmberDot, busy: true);
             ActionText.Text = "正在连接画面…";
         }
 
@@ -656,7 +656,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     private void ShowOverlay(string title, string body, string? actionText, bool restartHost = false,
-        Brush? dot = null)
+        Brush? dot = null, bool busy = false)
     {
         // 弹窗正在等用户回答时先不摆卡片：两层半透明叠一起看不清，关掉后下一轮 poll 会补上。
         if (_modalTcs is not null)
@@ -670,6 +670,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _overlayRestartHost = restartHost;
         OverlayAction.Content = actionText ?? "";
         OverlayAction.Visibility = actionText is null ? Visibility.Collapsed : Visibility.Visible;
+
+        // 等待态（建会话、接画面）在同一块位置转圈，别让人盯着一句"正在…"发呆
+        OverlayIcon.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+        OverlayBusy.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+
         OverlayMask.Visibility = Visibility.Visible;
         UpdateOverlayDetail();
 
@@ -1307,10 +1312,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ModalBody.Text = body;
         ModalButtons.Children.Clear();
 
+        // 弹窗里的按钮和主界面共用一套动效（悬停放大变蓝、按下回缩）
+        var plainStyle = TryFindResource("AdAnimButton") as Style;
+        var accentStyle = TryFindResource("AdAnimButtonAccent") as Style ?? plainStyle;
+
         if (secondaryText is not null)
         {
             var secondary = new UiButton
             {
+                Style = accentStyle,
                 Content = secondaryText,
                 MinWidth = 104,
                 HorizontalAlignment = HorizontalAlignment.Right,
@@ -1321,6 +1331,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         var primary = new UiButton
         {
+            Style = plainStyle,
             Content = primaryText,
             Appearance = Wpf.Ui.Controls.ControlAppearance.Primary,
             MinWidth = 120,

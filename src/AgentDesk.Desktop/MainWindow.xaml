@@ -33,25 +33,25 @@
                     <TextBlock x:Name="SubtitleText" Style="{StaticResource TinyText}" VerticalAlignment="Center"
                                Margin="0,0,14,0" Text="正在连接…" />
 
-                    <ui:Button x:Name="WatchButton" AutomationProperties.Name="观看模式切换" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="WatchButton" AutomationProperties.Name="观看模式切换" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnWatchClick" Content="观看模式">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="WatchIcon" Symbol="Eye24" FontSize="16" />
                         </ui:Button.Icon>
                     </ui:Button>
-                    <ui:Button x:Name="PauseButton" AutomationProperties.Name="预览暂停" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="PauseButton" AutomationProperties.Name="预览暂停" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnPauseClick" Content="暂停预览">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="PauseIcon" Symbol="Pause24" FontSize="16" />
                         </ui:Button.Icon>
                     </ui:Button>
-                    <ui:Button x:Name="ShotButton" AutomationProperties.Name="抓一帧" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="ShotButton" AutomationProperties.Name="抓一帧" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnShotClick" Content="抓一帧">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="ShotIcon" Symbol="Camera24" FontSize="16" />
                         </ui:Button.Icon>
                     </ui:Button>
-                    <ui:Button x:Name="MenuButton" AutomationProperties.Name="控制中心" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="MenuButton" AutomationProperties.Name="控制中心" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Click="OnMenuClick" Content="控制中心">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="MenuIcon" Symbol="Settings24" FontSize="16" />
@@ -111,10 +111,19 @@
                             BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
                             Padding="34,26,34,24" Width="478">
                         <StackPanel>
-                            <!-- 图标：程序自己的应用图标（墨黑圆角底 + 青绿双环），不再用系统符号 -->
-                            <Image x:Name="OverlayIcon" Width="72" Height="72" HorizontalAlignment="Center"
-                                   Source="Assets/AgentDesk-256.png"
-                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                            <!-- 图标：程序自己的应用图标（墨黑圆角底 + 青绿双环），不再用系统符号。
+                                 「正在准备」这类等待态换成同一个位置上的转圈，别让人只看见一句干等。 -->
+                            <Grid Width="72" Height="72" HorizontalAlignment="Center">
+                                <Image x:Name="OverlayIcon" Width="72" Height="72"
+                                       Source="Assets/AgentDesk-256.png"
+                                       RenderOptions.BitmapScalingMode="HighQuality" />
+                                <Grid x:Name="OverlayBusy" Width="72" Height="72" Visibility="Collapsed">
+                                    <!-- 淡底环 + 转动的弧：单独一段弧看着太细，像条线 -->
+                                    <Ellipse Width="58" Height="58" Stroke="{DynamicResource AdAccentDim}" StrokeThickness="3" />
+                                    <ui:ProgressRing Width="58" Height="58" IsIndeterminate="True"
+                                                     Foreground="{DynamicResource AdAccent}" />
+                                </Grid>
+                            </Grid>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
                                 <Ellipse x:Name="OverlayDot" Width="9" Height="9" Fill="{DynamicResource AdBadRed}"
@@ -144,13 +153,15 @@
                             </Border>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
-                                <ui:Button x:Name="OverlayAction" Appearance="Primary" Content="启动并连接"
+                                <ui:Button x:Name="OverlayAction" Style="{StaticResource AdAnimButton}"
+                                           Appearance="Primary" Content="启动并连接"
                                            MinWidth="142" Height="34" Visibility="Collapsed" Click="OnOverlayActionClick">
                                     <ui:Button.Icon>
                                         <ui:SymbolIcon Symbol="Play24" FontSize="15" />
                                     </ui:Button.Icon>
                                 </ui:Button>
-                                <ui:Button x:Name="OverlayHelp" Content="环境自检" Appearance="Transparent"
+                                <ui:Button x:Name="OverlayHelp" Style="{StaticResource AdAnimButtonAccent}"
+                                           Content="环境自检" Appearance="Transparent"
                                            Height="34" Padding="12,0" Margin="8,0,0,0" Click="OnEnvCheckClick" />
                             </StackPanel>
 
@@ -268,8 +279,8 @@
                     </ScrollViewer>
 
                     <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
-                        <ui:Button Content="取消" Margin="0,0,8,0" Click="OnSettingsCancel" />
-                        <ui:Button Appearance="Primary" Content="保存" Click="OnSettingsSave" />
+                        <ui:Button Style="{StaticResource AdAnimButtonAccent}" Content="取消" Margin="0,0,8,0" Click="OnSettingsCancel" />
+                        <ui:Button Style="{StaticResource AdAnimButton}" Appearance="Primary" Content="保存" Click="OnSettingsSave" />
                     </StackPanel>
                 </Grid>
             </Border>
@@ -303,10 +314,10 @@
                     </ScrollViewer>
 
                     <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-                        <ui:Button x:Name="EnvRerunButton" Content="重新自检" Margin="0,0,8,0"
-                                   Click="OnEnvRerunClick" />
-                        <ui:Button AutomationProperties.Name="关闭自检" Appearance="Primary" Content="关闭"
-                                   Click="OnEnvCloseClick" />
+                        <ui:Button x:Name="EnvRerunButton" Style="{StaticResource AdAnimButtonAccent}"
+                                   Content="重新自检" Margin="0,0,8,0" Click="OnEnvRerunClick" />
+                        <ui:Button Style="{StaticResource AdAnimButton}" AutomationProperties.Name="关闭自检"
+                                   Appearance="Primary" Content="关闭" Click="OnEnvCloseClick" />
                     </StackPanel>                </Grid>
             </Border>
         </Grid>
@@ -361,8 +372,8 @@
                     <TextBlock x:Name="ElevationError" Visibility="Collapsed" TextWrapping="Wrap"
                                FontSize="12" Margin="0,8,0,0" Foreground="{DynamicResource AdBadRed}" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
-                        <ui:Button Content="先看看界面" MinWidth="104" Click="OnElevationLaterClick" />
-                        <ui:Button Content="以管理员身份启动" Appearance="Primary" MinWidth="146"
+                        <ui:Button Style="{StaticResource AdAnimButtonAccent}" Content="先看看界面" MinWidth="104" Click="OnElevationLaterClick" />
+                        <ui:Button Style="{StaticResource AdAnimButton}" Content="以管理员身份启动" Appearance="Primary" MinWidth="146"
                                    Margin="10,0,0,0" Click="OnElevationNowClick">
                             <ui:Button.Icon>
                                 <ui:SymbolIcon Symbol="Shield24" FontSize="15" />

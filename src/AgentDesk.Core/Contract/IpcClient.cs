@@ -48,6 +48,16 @@ public sealed class IpcClient
     /// <summary>发送命令并读取单行响应。</summary>
     public TResponse Send<TResponse>(string command, object? arguments = null) where TResponse : class
     {
+        return JsonSerializer.Deserialize<TResponse>(SendRaw(command, arguments), JsonOptions)
+               ?? throw new InvalidOperationException("Host 返回了无法解析的响应。");
+    }
+
+    /// <summary>
+    /// 发送命令，原样返回那一行 JSON。
+    /// <para>命令行工具要把 Host 的响应直接透给调用方（脚本、外部 agent），中间不做类型转换。</para>
+    /// </summary>
+    public string SendRaw(string command, object? arguments = null)
+    {
         var endpoint = IpcEndpointStore.Load()
                        ?? throw new InvalidOperationException("Host 未运行（找不到端点文件 host.endpoint）。");
 
@@ -67,8 +77,6 @@ public sealed class IpcClient
         stream.Write(payload, 0, payload.Length);
 
         using var reader = new StreamReader(stream, Encoding.UTF8);
-        var line = reader.ReadLine() ?? "{\"ok\":false,\"message\":\"Host 无响应\"}";
-        return JsonSerializer.Deserialize<TResponse>(line, JsonOptions)
-               ?? throw new InvalidOperationException("Host 返回了无法解析的响应。");
+        return reader.ReadLine() ?? "{\"ok\":false,\"message\":\"Host 无响应\"}";
     }
 }

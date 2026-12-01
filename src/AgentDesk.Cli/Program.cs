@@ -1,0 +1,402 @@
+using System.Text;
+using System.Text.Json;
+using AgentDesk.Core.Contract;
+
+namespace AgentDesk.Cli;
+
+/// <summary>
+/// agentdesk-cli：给外部 agent（Claude Code、Codex、脚本）用的命令行入口。
+/// <para>
+/// 它只做两件事：把命令行参数翻译成 IPC 命令送进 Host，再把 Host 的响应交回去。
+/// 所有参数名与 <see cref="Commands"/> 里的一致，不加额外抽象，方便对着文档直接拼。
+/// </para>
+/// </summary>
+internal static class Program
+{
+    private const string DefaultClient = "agentdesk-cli";
+
+    private const int ExitOk = 0;
+    private const int ExitFailed = 1;
+    private const int ExitUsage = 2;
+    private const int ExitNoHost = 3;
+
+    private static int Main(string[] args)
+    {
+        try
+        {
+            Console.OutputEncoding = new UTF8Encoding(false);
+        }
+        catch (IOException)
+        {
+            // 输出被重定向到不支持改编码的地方，保持默认即可。
+        }
+
+        var line = CommandLine.Parse(args);
+        if (line.Command is null)
+        {
+            PrintHelp();
+            return ExitUsage;
+        }
+
+        if (line.Command is "help" or "-h" or "--help")
+        {
+            PrintHelp();
+            return ExitOk;
+        }
+
+        var client = line.Get("client")
+                     ?? Environment.GetEnvironmentVariable("AGENTDESK_CLIENT")
+                     ?? DefaultClient;
+
+        var (command, payload, error) = Build(line);
+        if (command is null)
+        {
+            Console.Error.WriteLine("用法错误：" + error);
+            Console.Error.WriteLine("跑 `agentdesk-cli help` 看用法。");
+            return ExitUsage;
+        }
+
+        string raw;
+        try
+        {
+            // 端点文件可能是上一次 Host 被强杀留下来的，先真连一下，好给出"服务没起"而不是"连接被拒"。
+            if (!IpcClient.IsHostRunning())
+            {
+                Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
+                Console.Error.WriteLine("先在控制台里点「启动并连接」，或者直接启动 AgentDesk 后台服务。");
+                return ExitNoHost;
+            }
+
+            raw = new IpcClient { ClientName = client }.SendRaw(command, payload);
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Host 没起来时这里是唯一会抛 InvalidOperationException 的地方（端点文件不存在）。
+            Console.Error.WriteLine(ex.Message);
+            Console.Error.WriteLine("先在控制台里点「启动并连接」，或者直接启动 AgentDesk 后台服务。");
+            return ExitNoHost;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("调用失败：" + ex.Message);
+            return ExitFailed;
+        }
+
+        return Report(line, command, raw);
+    }
+
+    /// <summary>把命令行翻译成一条 IPC 命令。返回 null 命令表示参数不对。</summary>
+    private static (string? Command, object? Payload, string? Error) Build(CommandLine line)
+    {
+        switch (line.Command)
+        {
+            case "status":
+                return (Commands.Status, null, null);
+
+            case "capture":
+            {
+                // 默认缩到 1280 宽：2560 的原图一张五兆多，agent 看一眼用不上那么大。
+                // 要原图就显式 --max-width 0。
+                var path = line.Get("out") ?? line.Get("path");
+                var maxWidth = line.Has("max-width") ? line.GetInt("max-width", 0) : 1280;
+                return (Commands.AgentCapture, new { path, maxWidth }, null);
+            }
+
+            case "click":
+                if (!line.Has("x") || !line.Has("y"))
+                {
+                    return (null, null, "click 需要 --x 和 --y");
+                }
+
+                return (Commands.AgentClick, new
+                {
+                    x = line.GetInt("x", 0),
+                    y = line.GetInt("y", 0),
+                    button = line.Get("button") ?? "left",
+                }, null);
+
+            case "move":
+                if (!line.Has("x") || !line.Has("y"))
+                {
+                    return (null, null, "move 需要 --x 和 --y");
+                }
+
+                return (Commands.AgentMove, new { x = line.GetInt("x", 0), y = line.GetInt("y", 0) }, null);
+
+            case "wheel":
+                if (!line.Has("x") || !line.Has("y"))
+                {
+                    return (null, null, "wheel 需要 --x 和 --y");
+                }
+
+                return (Commands.AgentWheel, new
+                {
+                    x = line.GetInt("x", 0),
+                    y = line.GetInt("y", 0),
+                    delta = line.GetInt("delta", 120),
+                }, null);
+
+            case "type":
+            {
+                var text = line.Get("text");
+                if (text is null)
+                {
+                    if (!Console.IsInputRedirected)
+                    {
+                        return (null, null, "type 需要 --text \"…\"（或把文本从标准输入管进来）");
+                    }
+
+                    text = Console.In.ReadToEnd();
+                }
+
+                return (Commands.AgentType, new { text }, null);
+            }
+
+            case "key":
+            {
+                var keys = line.Get("keys") ?? line.Get("key");
+                return keys is null
+                    ? (null, null, "key 需要 --keys \"Ctrl+S\"")
+                    : (Commands.AgentKey, new { keys }, null);
+            }
+
+            case "windows":
+                return (Commands.AgentWindows, null, null);
+
+            case "shell":
+            {
+                var path = line.Get("path") ?? line.Get("exe");
+                return string.IsNullOrWhiteSpace(path)
+                    ? (null, null, "shell 需要 --path，例如 --path notepad.exe")
+                    : (Commands.AgentShell, new { path, arguments = line.Get("args") ?? string.Empty }, null);
+            }
+
+            case "start":
+                return (Commands.Start, null, null);
+
+            case "logoff":
+                return (Commands.Logoff, null, null);
+
+            case "shutdown":
+                return (Commands.Shutdown, null, null);
+
+            case "watch":
+            {
+                var on = !line.Has("off");
+                return (Commands.WatchMode, new { enabled = on }, null);
+            }
+
+            case "block":
+            {
+                var blocked = !line.Has("off");
+                return (Commands.SetInputBlock, new { blocked }, null);
+            }
+
+            case "env":
+                return (Commands.Environment, null, null);
+
+            default:
+                return (null, null, "不认识的命令：" + line.Command);
+        }
+    }
+
+    private static int Report(CommandLine line, string command, string raw)
+    {
+        if (line.Has("json"))
+        {
+            Console.Out.WriteLine(raw);
+            return ReadOk(raw) ? ExitOk : ExitFailed;
+        }
+
+        using var document = JsonDocument.Parse(raw);
+        var root = document.RootElement;
+
+        if (command == Commands.Status)
+        {
+            PrintStatus(root);
+            return ExitOk;
+        }
+
+        if (command == Commands.AgentWindows && root.TryGetProperty("data", out var list)
+            && list.ValueKind == JsonValueKind.Array)
+        {
+            Console.Out.WriteLine("handle\tpid\tclass\ttitle");
+            foreach (var window in list.EnumerateArray())
+            {
+                Console.Out.WriteLine(string.Join('\t',
+                    Text(window, "handle"), Text(window, "pid"), Text(window, "class"), Text(window, "title")));
+            }
+
+            return ExitOk;
+        }
+
+        var ok = !root.TryGetProperty("ok", out var okValue) || okValue.ValueKind != JsonValueKind.False;
+        var message = root.TryGetProperty("message", out var messageValue) ? messageValue.GetString() : null;
+
+        if (ok)
+        {
+            Console.Out.WriteLine(string.IsNullOrWhiteSpace(message) ? "完成" : message);
+            return ExitOk;
+        }
+
+        Console.Error.WriteLine(string.IsNullOrWhiteSpace(message) ? "失败" : message);
+        return ExitFailed;
+    }
+
+    private static void PrintStatus(JsonElement root)
+    {
+        Console.Out.WriteLine($"状态      {StateText(Text(root, "state"))}");
+        Console.Out.WriteLine($"会话      {Text(root, "childSessionId")}");
+        Console.Out.WriteLine($"输入屏蔽  {(Bool(root, "inputBlocked") ? "开" : "关")}");
+        Console.Out.WriteLine($"观看模式  {(Bool(root, "watchMode") ? "开" : "关")}");
+
+        var client = Text(root, "clientName");
+        if (!string.IsNullOrWhiteSpace(client))
+        {
+            Console.Out.WriteLine($"调用方    {client}");
+        }
+
+        var action = Text(root, "lastAction");
+        if (!string.IsNullOrWhiteSpace(action))
+        {
+            Console.Out.WriteLine($"最近动作  {action}");
+        }
+
+        var error = Text(root, "lastError");
+        if (!string.IsNullOrWhiteSpace(error))
+        {
+            Console.Out.WriteLine($"错误      {error}");
+        }
+    }
+
+    private static string StateText(string state) => state switch
+    {
+        "Idle" => "空闲（会话还没建）",
+        "Enabling" => "正在开启子会话支持",
+        "Connecting" => "正在连接",
+        "WaitingForSession" => "等待系统注册会话",
+        "Ready" => "会话已就绪",
+        "Launching" => "正在启动 Agent",
+        "Running" => "Agent 运行中",
+        "LoggedOff" => "已注销",
+        "Failed" => "失败",
+        _ => state,
+    };
+
+    private static bool ReadOk(string raw)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(raw);
+            return !document.RootElement.TryGetProperty("ok", out var ok)
+                   || ok.ValueKind != JsonValueKind.False;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string Text(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value))
+        {
+            return string.Empty;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString() ?? string.Empty,
+            JsonValueKind.Null => string.Empty,
+            _ => value.ToString(),
+        };
+    }
+
+    private static bool Bool(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static void PrintHelp()
+    {
+        Console.Out.WriteLine("""
+agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
+
+用法
+  agentdesk-cli <命令> [参数] [--client "谁在用"] [--json]
+
+命令
+  status                              看会话与 Agent 状态
+  capture [--out 路径] [--max-width N] 抓一张子会话画面，输出图片路径（默认缩到 1280 宽）
+  click  --x N --y N [--button left|right|middle]
+  move   --x N --y N
+  wheel  --x N --y N [--delta 120]    正数向上、负数向下
+  type   --text "…"                   文本也可以从标准输入管进来
+  key    --keys "Ctrl+S"
+  windows                             列出子会话的顶层窗口
+  shell  --path notepad.exe [--args "…"]
+  start                               让后台服务建一个新会话
+  logoff                              注销当前会话
+  shutdown                            让后台服务退出（会先注销）
+  watch  [--off]                      开/关观看模式（只读，键鼠进不去）
+  block  [--off]                      开/关输入屏蔽（挡本机键鼠进子会话）
+  env                                 环境自检
+
+坐标
+  --x / --y 是子会话桌面上的像素坐标，左上角为 0,0。
+  先用 capture 抓一张图，量好位置再点。
+
+退出码
+  0 成功 / 1 失败 / 2 用法错误 / 3 后台服务没运行
+""");
+    }
+}
+
+/// <summary>够用就好的参数解析：位置参数一个（命令），其余都是 --名字 值。</summary>
+internal sealed class CommandLine
+{
+    private readonly Dictionary<string, string?> _options = new(StringComparer.OrdinalIgnoreCase);
+
+    public string? Command { get; private set; }
+
+    public static CommandLine Parse(string[] args)
+    {
+        var line = new CommandLine();
+        for (var index = 0; index < args.Length; index++)
+        {
+            var token = args[index];
+            if (!token.StartsWith("--", StringComparison.Ordinal))
+            {
+                line.Command ??= token;
+                continue;
+            }
+
+            var name = token[2..];
+            string? value = null;
+
+            var equals = name.IndexOf('=');
+            if (equals > 0)
+            {
+                value = name[(equals + 1)..];
+                name = name[..equals];
+            }
+            else if (index + 1 < args.Length && !args[index + 1].StartsWith("--", StringComparison.Ordinal))
+            {
+                value = args[++index];
+            }
+
+            line._options[name] = value;
+        }
+
+        return line;
+    }
+
+    public bool Has(string name) => _options.ContainsKey(name);
+
+    public string? Get(string name) =>
+        _options.TryGetValue(name, out var value) && !string.IsNullOrEmpty(value) ? value : null;
+
+    public int GetInt(string name, int fallback) =>
+        _options.TryGetValue(name, out var value)
+        && int.TryParse(value, System.Globalization.NumberStyles.Integer, null, out var parsed)
+            ? parsed
+            : fallback;
+}

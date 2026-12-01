@@ -6,6 +6,13 @@
 
 ### Added
 
+- `agentdesk-cli`：给外部 agent 用的命令行入口（`src/AgentDesk.Cli`，产物 `agentdesk-cli.exe`）。子命令 `status` / `capture` / `click` / `move` / `wheel` / `type` / `key` / `windows` / `shell` / `start` / `logoff` / `shutdown` / `watch` / `block` / `env`，参数名与 IPC 命令一一对应
+- CLI 的 `--client "名字"`（或环境变量 `AGENTDESK_CLIENT`）：外部 agent 自报家门，控制台顶部显示"谁在操作"
+- `--json` 透出 Host 原始响应；退出码 0 成功 / 1 失败 / 2 用法错误 / 3 后台服务没运行
+- `capture` 默认缩到 1280 宽（2560 原图一张五兆多，agent 看一眼用不上），`--max-width 0` 取原图
+- `IpcClient.SendRaw`：命令行直接把 Host 的响应透出去，不做类型转换
+- Host 新增只读命令白名单：`status` / `agentStatus` / `agentWindows` / `environment*` 不再更新"谁在操作"，避免外部 agent 查一次状态就把自己的名字冲掉
+
 - P0 骨架：`Core` / `Session` / `Host` / `Agent` / `App` 五层结构
 - 子会话 API 封装：`WTSEnableChildSessions`、`WTSGetChildSessionId`、`WTSLogoffSession`
 - 计划任务拉起器：`RunEx` + `TASK_RUN_USE_SESSION_ID`，含拉起后进程存活回查

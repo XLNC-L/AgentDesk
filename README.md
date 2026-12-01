@@ -49,6 +49,7 @@ src/
   AgentDesk.Host/    提权常驻进程（IPC 服务端）
   AgentDesk.Agent/   子会话内 daemon
   AgentDesk.Desktop/ WPF 控制台：内嵌 RDP 画面、设置抽屉、环境自检
+  AgentDesk.Cli/     命令行入口 agentdesk-cli：给外部 agent 用的点击/输入/截屏
 docs/                架构、限制、ADR
 ```
 
@@ -75,6 +76,34 @@ AgentDesk.exe
 建会话是有代价的动作（拉起 Host、开子会话、注入 Agent，约 4–5 秒），所以控制台不背着人做：启动与注销后都停在空状态卡上，由人点按钮。
 
 Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.Agent.exe`。
+
+## 让外部 agent 用：agentdesk-cli
+
+控制台是给人看的；外部 agent（Claude Code、Codex、自己的脚本）要动手，走命令行：
+
+```powershell
+agentdesk-cli status                                  # 会话在不在、Agent 通不通
+agentdesk-cli capture --out shot.jpg                  # 抓一张子会话画面，默认缩到 1280 宽
+agentdesk-cli click --x 800 --y 520                   # 在子会话里点一下
+agentdesk-cli type --text "hello"                     # 输入文本
+agentdesk-cli key --keys "Ctrl+S"                     # 组合键
+agentdesk-cli windows                                 # 列子会话的顶层窗口
+agentdesk-cli shell --path notepad.exe                # 在子会话里起程序
+```
+
+坐标是子会话桌面的像素坐标，左上角为 0,0：先 `capture` 抓一张，量好位置再点。
+
+**谁在操作**：每个调用方都应该自报家门，控制台顶部那行会显示它：
+
+```powershell
+agentdesk-cli click --x 800 --y 520 --client "Claude Code"
+# 或者设一次环境变量，后面不用每条都带
+$env:AGENTDESK_CLIENT = "Claude Code"
+```
+
+只读命令（`status` / `windows` / `env`）不更新"谁在操作"，免得中途查一次状态就把真名冲掉；`capture` 因为会出现在画面旁的动作提示里，仍算一次动作。
+
+`--json` 把 Host 的原始响应透出来，适合脚本解析；退出码 0 成功、1 失败、2 用法错误、3 后台服务没运行。
 
 ### P0 实测记录（本机 Windows 10 Pro 26300）
 

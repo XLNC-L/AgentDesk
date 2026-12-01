@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>agentdesk-cli</AssemblyName>
+    <RootNamespace>AgentDesk.Cli</RootNamespace>
+    <Product>AgentDesk</Product>
+    <Description>给外部 agent 用的命令行入口：把点击、输入、截屏这些动作送进 AgentDesk 的子会话。</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentDesk.Core\AgentDesk.Core.csproj" />
+  </ItemGroup>
+
+</Project>

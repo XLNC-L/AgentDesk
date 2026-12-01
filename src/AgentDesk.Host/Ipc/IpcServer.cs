@@ -62,6 +62,20 @@ internal sealed class IpcServer
         Commands.AgentShell,
     };
 
+    /// <summary>
+    /// 只看不动的命令。外部 agent 干活时会穿插查状态、列窗口，这些不能把"谁在操作"改成它自己——
+    /// 否则控制台顶部会一直在真名和工具名之间来回跳。
+    /// </summary>
+    private static readonly HashSet<string> ReadOnlyCommands = new(StringComparer.Ordinal)
+    {
+        Commands.Status,
+        Commands.AgentStatus,
+        Commands.AgentWindows,
+        Commands.Environment,
+        Commands.EnvironmentPlan,
+        Commands.EnvironmentCheck,
+    };
+
     private readonly object _activityGate = new();
     private string? _lastCommand;
     private long _lastCommandAt;
@@ -193,7 +207,7 @@ internal sealed class IpcServer
                                 ? cl.GetString()
                                 : null;
                             quiet = command is Commands.AgentMove or Commands.AgentWheel;
-                            RecordClient(caller);
+                            RecordClient(ReadOnlyCommands.Contains(command) ? null : caller);
                             response = Dispatch(command, arguments);
                         }
                     }

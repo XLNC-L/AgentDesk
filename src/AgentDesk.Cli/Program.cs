@@ -1,3 +1,7 @@
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AgentDesk.Core.Contract;
@@ -22,7 +26,7 @@ internal static class Program
     /// <summary>只看不动的命令：不需要报名字，因为不会在画面旁留下"谁在操作"。</summary>
     private static readonly HashSet<string> ReadOnly = new(StringComparer.OrdinalIgnoreCase)
     {
-        "status", "windows", "env", "whoami", "help",
+        "status", "windows", "uia", "wait", "env", "whoami", "help",
     };
 
     private static int Main(string[] args)
@@ -57,6 +61,26 @@ internal static class Program
 
         var identity = ClientDetector.Identify(line.Get("client"));
 
+        // wait / diff 要在本地反复调好几条命令，不能走"一条命令一次往返"那条路。
+        // 名字的准入规则一样：没认出来就别动（这两个也只读，先放行）。
+        var clientForBatch = identity.Name ?? (ReadOnly.Contains(line.Command) ? ClientDetector.AnonymousName : null);
+        if (clientForBatch is null && !line.Has("anonymous"))
+        {
+            return RefuseNoName(line);
+        }
+
+        var caller = clientForBatch ?? (identity.Name ?? ClientDetector.AnonymousName);
+
+        if (string.Equals(line.Command, "wait", StringComparison.OrdinalIgnoreCase))
+        {
+            return RunWait(line, caller);
+        }
+
+        if (string.Equals(line.Command, "diff", StringComparison.OrdinalIgnoreCase))
+        {
+            return RunDiff(line, caller);
+        }
+
         var (command, payload, error) = Build(line);
         if (command is null)
         {
@@ -68,13 +92,7 @@ internal static class Program
         // 动手的命令必须报名字：控制台顶部那行要写清"谁在操作"，匿名调用等于让人看天书。
         if (identity.Name is null && !ReadOnly.Contains(line.Command) && !line.Has("anonymous"))
         {
-            Console.Error.WriteLine("认不出你是谁，这条命令先不执行。");
-            Console.Error.WriteLine("报个名字再试，三选一：");
-            Console.Error.WriteLine("  agentdesk-cli " + line.Command + " … --client \"你的工具名\"");
-            Console.Error.WriteLine("  $env:AGENTDESK_CLIENT = \"你的工具名\"   （设一次，之后都算你的）");
-            Console.Error.WriteLine("  确实不想署名：加 --anonymous");
-            Console.Error.WriteLine("看看现在被认成了什么：agentdesk-cli whoami");
-            return ExitNoName;
+            return RefuseNoName(line);
         }
 
         var client = identity.Name ?? ClientDetector.AnonymousName;
@@ -105,6 +123,18 @@ internal static class Program
         }
 
         return Report(line, command, raw);
+    }
+
+    /// <summary>没署名时的统一拒绝：提示三种署名方式，退出码 4。</summary>
+    private static int RefuseNoName(CommandLine line)
+    {
+        Console.Error.WriteLine("认不出你是谁，这条命令先不执行。");
+        Console.Error.WriteLine("报个名字再试，三选一：");
+        Console.Error.WriteLine("  agentdesk-cli " + line.Command + " … --client \"你的工具名\"");
+        Console.Error.WriteLine("  $env:AGENTDESK_CLIENT = \"你的工具名\"   （设一次，之后都算你的）");
+        Console.Error.WriteLine("  确实不想署名：加 --anonymous");
+        Console.Error.WriteLine("看看现在被认成了什么：agentdesk-cli whoami");
+        return ExitNoName;
     }
 
     /// <summary>把命令行翻译成一条 IPC 命令。返回 null 命令表示参数不对。</summary>
@@ -185,6 +215,14 @@ internal static class Program
             case "windows":
                 return (Commands.AgentWindows, null, null);
 
+            case "uia":
+                return (Commands.AgentUia, new
+                {
+                    depth = line.GetInt("depth", 5),
+                    max = line.GetInt("max", 200),
+                    window = line.Get("window"),
+                }, null);
+
             case "shell":
             {
                 var path = line.Get("path") ?? line.Get("exe");
@@ -221,6 +259,324 @@ internal static class Program
                 return (null, null, "不认识的命令：" + line.Command);
         }
     }
+
+    /// <summary>把 UIA 清单打成人能读的表：类型、名字、矩形、能做什么。</summary>
+    private static int PrintUia(JsonElement root)
+    {
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+        {
+            var message = Text(root, "message");
+            Console.Error.WriteLine(string.IsNullOrWhiteSpace(message) ? "没拿到控件树" : message);
+            return ExitFailed;
+        }
+
+        var window = Text(data, "window");
+        var nodes = data.TryGetProperty("nodes", out var list) && list.ValueKind == JsonValueKind.Array
+            ? list
+            : default;
+
+        var count = nodes.ValueKind == JsonValueKind.Array ? nodes.GetArrayLength() : 0;
+        Console.Out.WriteLine($"窗口      {(string.IsNullOrWhiteSpace(window) ? "(整个桌面)" : window)}");
+        Console.Out.WriteLine($"控件      {count} 个" +
+                              (Bool(data, "truncated") ? "（已截断，加 --max 或缩 --depth）" : string.Empty) +
+                              $" · {Text(data, "elapsedMs")} ms");
+        Console.Out.WriteLine("类型\t名字\tx,y\t宽x高\t动作");
+
+        if (count == 0)
+        {
+            return ExitOk;
+        }
+
+        foreach (var node in nodes.EnumerateArray())
+        {
+            var actions = node.TryGetProperty("actions", out var act) && act.ValueKind == JsonValueKind.Array
+                ? string.Join(',', act.EnumerateArray().Select(a => a.GetString()))
+                : string.Empty;
+            Console.Out.WriteLine(string.Join('\t',
+                Text(node, "type"),
+                string.IsNullOrWhiteSpace(Text(node, "name")) ? "(无名)" : Text(node, "name"),
+                $"{Text(node, "x")},{Text(node, "y")}",
+                $"{Text(node, "width")}x{Text(node, "height")}",
+                actions));
+        }
+
+        return ExitOk;
+    }
+
+    // ------------------------------------------------------------ wait / diff
+
+    /// <summary>
+    /// 等一个条件成立：窗口出现、窗口消失、状态到位、或者画面不再变化。
+    /// 比让 agent 拍脑袋 sleep 5 靠谱——条件满足就立刻返回。
+    /// </summary>
+    private static int RunWait(CommandLine line, string client)
+    {
+        var wantWindow = line.Get("window");
+        var wantGone = line.Get("gone");
+        var wantState = line.Get("state");
+        var wantStable = line.Has("stable");
+
+        if (wantWindow is null && wantGone is null && wantState is null && !wantStable)
+        {
+            Console.Error.WriteLine("wait 至少要给一个条件：");
+            Console.Error.WriteLine("  --window \"记事本\"    等这个窗口出现");
+            Console.Error.WriteLine("  --gone \"记事本\"      等这个窗口消失");
+            Console.Error.WriteLine("  --state Running      等会话状态变成这个值");
+            Console.Error.WriteLine("  --stable             等画面不再变化（连续两次抓图完全一致）");
+            Console.Error.WriteLine("可加 --timeout 30 --interval 400");
+            return ExitUsage;
+        }
+
+        var timeout = Math.Max(1, line.GetInt("timeout", 30));
+        var interval = Math.Max(100, line.GetInt("interval", 400));
+        var deadline = DateTime.UtcNow.AddSeconds(timeout);
+
+        IpcClient Ipc() => new() { ClientName = client };
+
+        if (!IpcClient.IsHostRunning())
+        {
+            Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
+            return ExitNoHost;
+        }
+
+        var previousShot = string.Empty;
+        var stableHits = 0;
+        var started = DateTime.UtcNow;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                if (wantWindow is not null && WindowPresent(Ipc(), wantWindow))
+                {
+                    return Waited("窗口出现了", wantWindow, started);
+                }
+
+                if (wantGone is not null && !WindowPresent(Ipc(), wantGone))
+                {
+                    return Waited("窗口消失了", wantGone, started);
+                }
+
+                if (wantState is not null && StateIs(Ipc(), wantState))
+                {
+                    return Waited("状态到了", wantState, started);
+                }
+
+                if (wantStable)
+                {
+                    var shot = Path.Combine(Path.GetTempPath(), $"agentdesk-wait-{Environment.ProcessId}.jpg");
+                    var raw = Ipc().SendRaw(Commands.AgentCapture, new { path = shot, maxWidth = 640 });
+                    if (ReadOk(raw) && File.Exists(shot))
+                    {
+                        var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(shot)));
+                        if (hash == previousShot)
+                        {
+                            stableHits++;
+                            if (stableHits >= 2)
+                            {
+                                return Waited("画面稳定了", shot, started);
+                            }
+                        }
+                        else
+                        {
+                            stableHits = 0;
+                            previousShot = hash;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("等待中出错：" + ex.Message);
+                return ExitFailed;
+            }
+
+            Thread.Sleep(interval);
+        }
+
+        Console.Error.WriteLine($"等了 {timeout} 秒还没等到：" +
+                                string.Join(" ", new[] { wantWindow, wantGone, wantState }.Where(s => s is not null)) +
+                                (wantStable ? " 画面稳定" : string.Empty));
+        return ExitFailed;
+    }
+
+    private static int Waited(string what, string detail, DateTime started)
+    {
+        var ms = (DateTime.UtcNow - started).TotalMilliseconds;
+        Console.Out.WriteLine($"{what}：{detail}（{ms:F0} ms）");
+        return ExitOk;
+    }
+
+    private static bool WindowPresent(IpcClient ipc, string titleFragment)
+    {
+        var raw = ipc.SendRaw(Commands.AgentWindows, null);
+        if (!ReadOk(raw))
+        {
+            return false;
+        }
+
+        using var document = JsonDocument.Parse(raw);
+        if (!document.RootElement.TryGetProperty("data", out var list) || list.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var window in list.EnumerateArray())
+        {
+            var title = Text(window, "title");
+            if (title.Length > 0 && title.Contains(titleFragment, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StateIs(IpcClient ipc, string wanted)
+    {
+        var raw = ipc.SendRaw(Commands.Status, null);
+        if (!ReadOk(raw))
+        {
+            return false;
+        }
+
+        using var document = JsonDocument.Parse(raw);
+        return string.Equals(Text(document.RootElement, "state"), wanted, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 抓一张图并和基准比。<c>--since 基准.png</c> 给基准；不给就只抓这一张当基准，
+    /// 顺带把路径打出来，下次用它。
+    /// </summary>
+    private static int RunDiff(CommandLine line, string client)
+    {
+        var since = line.Get("since");
+        var threshold = Math.Max(0, line.GetInt("threshold", 8));
+        var currentPath = line.Get("out")
+                          ?? Path.Combine(Path.GetTempPath(), $"agentdesk-diff-{DateTime.Now:HHmmss}.png");
+        var maxWidth = line.Has("max-width") ? line.GetInt("max-width", 0) : 0;
+
+        if (!IpcClient.IsHostRunning())
+        {
+            Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
+            return ExitNoHost;
+        }
+
+        var raw = new IpcClient { ClientName = client }
+            .SendRaw(Commands.AgentCapture, new { path = currentPath, maxWidth });
+        if (!ReadOk(raw))
+        {
+            Console.Error.WriteLine("抓图失败：" + Text(Parse(raw).RootElement, "message"));
+            return ExitFailed;
+        }
+
+        if (since is null)
+        {
+            Console.Out.WriteLine($"基准图  {currentPath}");
+            Console.Out.WriteLine("下次这么比：agentdesk-cli diff --since \"" + currentPath + "\"");
+            return ExitOk;
+        }
+
+        if (!File.Exists(since))
+        {
+            Console.Error.WriteLine("找不到基准图：" + since);
+            return ExitUsage;
+        }
+
+        try
+        {
+            using var before = new Bitmap(since);
+            using var after = new Bitmap(currentPath);
+
+            if (before.Width != after.Width || before.Height != after.Height)
+            {
+                Console.Out.WriteLine($"尺寸变了：{before.Width}x{before.Height} → {after.Width}x{after.Height}");
+                Console.Out.WriteLine($"当前图  {currentPath}");
+                return ExitOk;
+            }
+
+            var result = MeasureChange(before, after, threshold);
+            Console.Out.WriteLine($"变化      {result.Ratio:P2}（{result.Changed:N0} 像素，阈值 {threshold}）");
+            if (result.Changed == 0)
+            {
+                Console.Out.WriteLine("结论      两张图一样");
+            }
+            else
+            {
+                Console.Out.WriteLine($"区域      x={result.Left} y={result.Top} {result.Width}x{result.Height}");
+            }
+
+            Console.Out.WriteLine($"当前图    {currentPath}");
+            return ExitOk;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("比图失败：" + ex.Message);
+            return ExitFailed;
+        }
+    }
+
+    private readonly record struct ChangeInfo(int Changed, double Ratio, int Left, int Top, int Width, int Height);
+
+    /// <summary>逐像素比：每个通道差超过阈值才算变化，顺便框出变化所在的矩形。</summary>
+    private static ChangeInfo MeasureChange(Bitmap before, Bitmap after, int threshold)
+    {
+        var width = before.Width;
+        var height = before.Height;
+        var rect = new Rectangle(0, 0, width, height);
+        var changed = 0;
+        var left = int.MaxValue;
+        var top = int.MaxValue;
+        var right = -1;
+        var bottom = -1;
+
+        var a = before.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        var b = after.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            var bufferA = new byte[a.Stride * height];
+            var bufferB = new byte[b.Stride * height];
+            System.Runtime.InteropServices.Marshal.Copy(a.Scan0, bufferA, 0, bufferA.Length);
+            System.Runtime.InteropServices.Marshal.Copy(b.Scan0, bufferB, 0, bufferB.Length);
+
+            for (var y = 0; y < height; y++)
+            {
+                var row = y * a.Stride;
+                for (var x = 0; x < width; x++)
+                {
+                    var offset = row + x * 4;
+                    var delta = Math.Abs(bufferA[offset] - bufferB[offset])
+                                + Math.Abs(bufferA[offset + 1] - bufferB[offset + 1])
+                                + Math.Abs(bufferA[offset + 2] - bufferB[offset + 2]);
+                    if (delta <= threshold)
+                    {
+                        continue;
+                    }
+
+                    changed++;
+                    if (x < left) left = x;
+                    if (y < top) top = y;
+                    if (x > right) right = x;
+                    if (y > bottom) bottom = y;
+                }
+            }
+        }
+        finally
+        {
+            before.UnlockBits(a);
+            after.UnlockBits(b);
+        }
+
+        if (changed == 0)
+        {
+            return new ChangeInfo(0, 0, 0, 0, 0, 0);
+        }
+
+        return new ChangeInfo(changed, changed / (double)(width * height), left, top, right - left + 1, bottom - top + 1);
+    }
+
+    private static JsonDocument Parse(string raw) => JsonDocument.Parse(raw);
 
     /// <summary>告诉调用方"你现在被认成谁、凭什么"，排查识别问题时用。</summary>
     private static void PrintWhoami(CommandLine line)
@@ -264,6 +620,11 @@ internal static class Program
             }
 
             return ExitOk;
+        }
+
+        if (command == Commands.AgentUia)
+        {
+            return PrintUia(root);
         }
 
         var ok = !root.TryGetProperty("ok", out var okValue) || okValue.ValueKind != JsonValueKind.False;
@@ -373,6 +734,12 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   type   --text "…"                   文本也可以从标准输入管进来
   key    --keys "Ctrl+S"
   windows                             列出子会话的顶层窗口
+  uia    [--window "标题"] [--depth 5] [--max 200]
+                                      导出控件树（名字、矩形、能不能点），比截图省得多
+  wait   --window "标题" | --gone "标题" | --state Running | --stable
+                                      等条件成立，而不是盲等 sleep（--timeout 30 --interval 400）
+  diff   [--since 基准.png] [--out 当前.png] [--threshold 8]
+                                      抓图；给了基准就比出变化比例和变化区域
   shell  --path notepad.exe [--args "…"]
   start                               让后台服务建一个新会话
   logoff                              注销当前会话

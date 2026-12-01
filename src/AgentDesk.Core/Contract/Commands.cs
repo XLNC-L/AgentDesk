@@ -65,6 +65,9 @@ public static class Commands
     /// <summary>枚举子会话的顶层窗口。</summary>
     public const string AgentWindows = "agentWindows";
 
+    /// <summary>枚举子会话的 UIA 控件树。参数：<c>{"depth":5,"max":200,"window":"标题片段"}</c></summary>
+    public const string AgentUia = "agentUia";
+
     /// <summary>在子会话里启动程序。参数：<c>{"path":"notepad.exe","arguments":""}</c></summary>
     public const string AgentShell = "agentShell";
 }

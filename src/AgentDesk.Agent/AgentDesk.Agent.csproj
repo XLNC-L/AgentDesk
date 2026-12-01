@@ -6,6 +6,9 @@
     <AssemblyName>AgentDesk.Agent</AssemblyName>
     <!-- 需要 System.Drawing 做整屏位图抓取 -->
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- UIAutomationClient 在 WindowsDesktop 的 WPF 那一份里：开 UseWPF 只为拿到它，
+         Agent 本身不建任何窗口，不会拉起 UI 线程 -->
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
 
   <ItemGroup>

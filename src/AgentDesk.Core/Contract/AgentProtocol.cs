@@ -32,6 +32,9 @@ public static class AgentCommands
     /// <summary>枚举顶层窗口。返回 title / class / pid / rect。</summary>
     public const string Windows = "windows";
 
+    /// <summary>枚举 UIA 控件树。参数：<c>{"depth":5,"max":200,"window":"标题片段"}</c>。</summary>
+    public const string Uia = "uia";
+
     /// <summary>在子会话里启动一个程序。参数：<c>{"path":"notepad.exe","arguments":""}</c></summary>
     public const string Shell = "shell";
 }

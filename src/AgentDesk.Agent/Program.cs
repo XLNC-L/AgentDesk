@@ -1,3 +1,4 @@
+using System.IO;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
@@ -141,6 +142,21 @@ internal static class Program
                     else if (command == AgentCommands.Windows)
                     {
                         reply = JsonSerializer.Serialize(new { ok = true, data = AgentOps.ListWindows() }, Json);
+                    }
+                    else if (command == AgentCommands.Uia)
+                    {
+                        var depth = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("depth", out var d)
+                            ? d.GetInt32()
+                            : 5;
+                        var max = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("max", out var m)
+                            ? m.GetInt32()
+                            : 200;
+                        var window = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("window", out var w)
+                                     && w.ValueKind == JsonValueKind.String
+                            ? w.GetString()
+                            : null;
+                        reply = JsonSerializer.Serialize(
+                            new { ok = true, data = AgentOps.DumpUia(depth, max, window) }, Json);
                     }
                     else
                     {

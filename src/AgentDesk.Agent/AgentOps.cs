@@ -1,3 +1,4 @@
+using System.IO;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -212,6 +213,190 @@ internal static class AgentOps
         }, IntPtr.Zero);
 
         return JsonSerializer.SerializeToElement(list);
+    }
+
+    /// <summary>
+    /// 枚举 UIA 控件树，给 agent 一份"带名字和矩形"的清单。
+    /// <para>
+    /// 比整屏截图省得多：一个按钮在这里是 120 字节，在 PNG 里是几十 KB 的像素。
+    /// 也只读，不会碰任何控件。
+    /// </para>
+    /// </summary>
+    public static JsonElement DumpUia(int depth, int maxNodes, string? window)
+    {
+        var root = System.Windows.Automation.AutomationElement.RootElement;
+        if (!string.IsNullOrWhiteSpace(window))
+        {
+            root = FindTopWindow(window) ?? root;
+        }
+
+        var nodes = new List<object>();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        WalkUia(root, 1, Math.Clamp(depth, 1, 12), Math.Clamp(maxNodes, 1, 600), nodes, watch);
+
+        return JsonSerializer.SerializeToElement(new
+        {
+            window = SafeUiaName(root),
+            truncated = nodes.Count >= maxNodes,
+            elapsedMs = watch.ElapsedMilliseconds,
+            nodes,
+        });
+    }
+
+    private static void WalkUia(System.Windows.Automation.AutomationElement element, int level, int depth,
+        int maxNodes, List<object> bag, System.Diagnostics.Stopwatch watch)
+    {
+        if (level > depth || bag.Count >= maxNodes || watch.ElapsedMilliseconds > 6000)
+        {
+            return;
+        }
+
+        var walker = System.Windows.Automation.TreeWalker.ControlViewWalker;
+        System.Windows.Automation.AutomationElement? child;
+        try
+        {
+            child = walker.GetFirstChild(element);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        while (child is not null && bag.Count < maxNodes && watch.ElapsedMilliseconds <= 6000)
+        {
+            var described = DescribeUia(child);
+            if (described is not null)
+            {
+                bag.Add(described);
+            }
+
+            WalkUia(child, level + 1, depth, maxNodes, bag, watch);
+
+            try
+            {
+                child = walker.GetNextSibling(child);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>挑真正有用的信息：名字、类型、自动化 id、类名、屏幕矩形、能不能点。</summary>
+    private static object? DescribeUia(System.Windows.Automation.AutomationElement element)
+    {
+        string name;
+        string type;
+        string automationId;
+        string className;
+        bool enabled;
+        bool offscreen;
+        int x, y, width, height;
+
+        try
+        {
+            var current = element.Current;
+            name = Trim(current.Name, 120);
+            automationId = current.AutomationId ?? string.Empty;
+            className = current.ClassName ?? string.Empty;
+            type = (current.ControlType?.ProgrammaticName ?? "ControlType.Custom").Replace("ControlType.", string.Empty);
+            enabled = current.IsEnabled;
+            offscreen = current.IsOffscreen;
+            var bounds = current.BoundingRectangle;
+            x = (int)Math.Round(bounds.X);
+            y = (int)Math.Round(bounds.Y);
+            width = (int)Math.Round(bounds.Width);
+            height = (int)Math.Round(bounds.Height);
+        }
+        catch (Exception)
+        {
+            // 控件在枚举途中消失是常态（列表重绘、窗口关闭），跳过即可。
+            return null;
+        }
+
+        var actions = new List<string>();
+        try
+        {
+            if (element.TryGetCurrentPattern(System.Windows.Automation.InvokePattern.Pattern, out _)) actions.Add("invoke");
+            if (element.TryGetCurrentPattern(System.Windows.Automation.TogglePattern.Pattern, out _)) actions.Add("toggle");
+            if (element.TryGetCurrentPattern(System.Windows.Automation.SelectionItemPattern.Pattern, out _)) actions.Add("select");
+            if (element.TryGetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern, out _)) actions.Add("value");
+            if (element.TryGetCurrentPattern(System.Windows.Automation.ExpandCollapsePattern.Pattern, out _)) actions.Add("expand");
+        }
+        catch (Exception)
+        {
+            // 支持的模式查不出来不算错，只是这份清单少一列。
+        }
+
+        // 纯容器、没名字、也不可操作：对 agent 没信息量，别占额度。
+        var isNoise = name.Length == 0 && automationId.Length == 0 && actions.Count == 0
+                      && (offscreen || type is "Pane" or "Group" or "Custom" or "Unknown");
+        if (isNoise)
+        {
+            return null;
+        }
+
+        return new
+        {
+            name,
+            type,
+            id = automationId,
+            @class = className,
+            x,
+            y,
+            width,
+            height,
+            enabled,
+            actions,
+        };
+    }
+
+    private static System.Windows.Automation.AutomationElement? FindTopWindow(string title)
+    {
+        try
+        {
+            var children = System.Windows.Automation.AutomationElement.RootElement
+                .FindAll(System.Windows.Automation.TreeScope.Children,
+                    System.Windows.Automation.Condition.TrueCondition);
+
+            foreach (System.Windows.Automation.AutomationElement child in children)
+            {
+                var name = SafeUiaName(child);
+                if (name.Length > 0 && name.Contains(title, StringComparison.OrdinalIgnoreCase))
+                {
+                    return child;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 找不到就退回整个桌面。
+        }
+
+        return null;
+    }
+
+    private static string SafeUiaName(System.Windows.Automation.AutomationElement element)
+    {
+        try
+        {
+            return Trim(element.Current.Name, 120);
+        }
+        catch (Exception)
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string Trim(string? value, int max)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        return value.Length <= max ? value : value[..max];
     }
 
     /// <summary>

@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <!-- diff 要在本地解码两张 PNG 比像素；System.Drawing 走 Windows 桌面框架那一份 -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>agentdesk-cli</AssemblyName>
     <RootNamespace>AgentDesk.Cli</RootNamespace>
     <Product>AgentDesk</Product>

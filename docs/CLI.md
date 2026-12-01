@@ -36,6 +36,9 @@ agentdesk-cli status
 | `type` | `--text "…"` | 输入文本；不给 `--text` 就读标准输入 |
 | `key` | `--keys "Ctrl+S"` | 组合键 |
 | `windows` | — | 列子会话的顶层窗口（handle / pid / class / title） |
+| `uia` | `--window "标题"` `--depth 5` `--max 200` | 导出控件树：类型、名字、矩形、可用动作 |
+| `wait` | `--window "标题"` / `--gone "标题"` / `--state Running` / `--stable` `--timeout 30` `--interval 400` | 等条件成立，满足即返回 |
+| `diff` | `--since 基准.png` `--out 当前.png` `--threshold 8` | 抓图；给基准就比出变化比例和变化矩形 |
 | `shell` | `--path notepad.exe` `--args "…"` | 在子会话里起程序 |
 | `start` | — | 让后台服务建会话 |
 | `logoff` | — | 注销当前会话 |
@@ -56,6 +59,42 @@ agentdesk-cli click --x 800 --y 520
 ```
 
 `capture` 默认把图缩到 1280 宽（一张 2560 原图 PNG 五兆多，看图用不上）。要原图像素就用 `--max-width 0`，此时 `--x/--y` 应相对原图量。
+
+## 按名字点，别猜坐标
+
+`uia` 把子会话的控件树摊开，每行是"类型、名字、坐标、尺寸、能做什么"：
+
+```powershell
+agentdesk-cli uia --window "Notepad" --depth 4
+# 类型      名字        x,y        宽x高      动作
+# Document  文本编辑器  321,356    1268x627   value
+# MenuItem  文件        325,318    54x37      invoke,expand
+# Button    保存        780,318    56x32      invoke
+```
+
+一个按钮在这里约 120 字节，在截图里是几十 KB 像素。先 `uia` 找目标，再拿它的 `x+width/2, y+height/2` 去 `click`，就不用对着图量坐标了。找不到想要的名字就加大 `--depth`；列表太长用 `--window` 只导一个窗口。
+
+## 等条件，别 sleep
+
+```powershell
+agentdesk-cli shell --path notepad.exe
+agentdesk-cli wait --window "Notepad" --timeout 15   # 窗口一出现立刻返回
+agentdesk-cli wait --stable --timeout 10             # 画面连续两次抓图一致
+agentdesk-cli wait --state Running                    # 等会话状态到位
+```
+
+条件满足就返回并打印耗时，超时返回退出码 `1`。
+
+## 只比变化的那一块
+
+```powershell
+agentdesk-cli diff --out before.png            # 先存个基准，记住路径
+agentdesk-cli click --x 700 --y 600
+agentdesk-cli diff --since before.png          # 变化 0.06%（577 像素，阈值 8）
+                                               # 区域 x=203 y=148 1068x558
+```
+
+不用再传一张全屏图给模型看：几百字节就知道"点这一下到底有没有反应"。`--threshold` 调高可以忽略抗锯齿噪点，调 0 则是逐像素严格比。
 
 ## 谁在操作
 

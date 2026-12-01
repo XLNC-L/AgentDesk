@@ -71,6 +71,7 @@ internal sealed class IpcServer
         Commands.Status,
         Commands.AgentStatus,
         Commands.AgentWindows,
+        Commands.AgentUia,
         Commands.Environment,
         Commands.EnvironmentPlan,
         Commands.EnvironmentCheck,
@@ -482,6 +483,14 @@ internal sealed class IpcServer
 
             case Commands.AgentWindows:
                 return Forward(AgentCommands.Windows, null);
+
+            case Commands.AgentUia:
+                return Forward(AgentCommands.Uia, new
+                {
+                    depth = Int(arguments, "depth") is 0 ? 5 : Int(arguments, "depth"),
+                    max = Int(arguments, "max") is 0 ? 200 : Int(arguments, "max"),
+                    window = OptionalString(arguments, "window"),
+                });
 
             case Commands.AgentShell:
                 return Forward(AgentCommands.Shell, new

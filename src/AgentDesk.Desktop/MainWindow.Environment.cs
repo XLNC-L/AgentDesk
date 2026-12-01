@@ -217,7 +217,11 @@ public partial class MainWindow
 
     private void OnEnvRerunClick(object sender, RoutedEventArgs e) => _ = RunEnvironmentCheckAsync();
 
-    private void OnEnvCloseClick(object sender, RoutedEventArgs e) => EnvPane.Visibility = Visibility.Collapsed;
+    private void OnEnvCloseClick(object sender, RoutedEventArgs e)
+    {
+        EnvPane.Visibility = Visibility.Collapsed;
+        RelayoutSurfaceDeferred();
+    }
 
     private void UpdateEnvHeadline()
     {

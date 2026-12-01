@@ -33,9 +33,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private bool _badgeOn = true;
     private string _lastState = "";
     private DateTime _lastConnectAttempt = DateTime.MinValue;
-    private int _resyncToken;
+    private int _settleToken;
+    private int _deskToken;
+    private bool _deskApplied;
     private bool _autoHostTried;
-
+    private int _lastRdpState = -1;
     public MainWindow()
     {
         InitializeComponent();
@@ -56,8 +58,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SurfaceSlot.Children.Add(_surface.Host);
         // 还没连上之前先藏起来，免得露出一块 ActiveX 白底把提示卡片挡住。
         _surface.Host.Visibility = Visibility.Collapsed;
-        SurfaceArea.SizeChanged += (_, _) => RelayoutSurface();
-        SurfaceFrame.SizeChanged += (_, _) => RelayoutSurface();
+        // 拖边框时别每帧都去重排 HWND：那会把 Refresh / RedrawWindow / 改 WinForms 尺寸
+        // 这些重活全跑一遍，肉眼就是一顿一顿的。先让 WPF 自己把框缩好（纯几何、很轻），
+        // 停手 240ms 之后再一次性把窗口和会话分辨率对齐。
+        SurfaceArea.SizeChanged += (_, _) => { UpdateSurfaceLayout(); QueueSettle(); };
+        SurfaceFrame.SizeChanged += (_, _) => { UpdateSurfaceLayout(); QueueSettle(); };
+        SurfaceSlot.SizeChanged += (_, _) => QueueSettle();
+        // 抽屉是浮层，开关它不改画面尺寸，但 RDP 窗口得重新裁一刀，不然会盖到面板上。
+        SettingsPane.IsVisibleChanged += (_, _) =>
+            Dispatcher.BeginInvoke(new Action(ApplySurfaceClip), DispatcherPriority.Loaded);
+        EnvPane.IsVisibleChanged += (_, _) =>
+            Dispatcher.BeginInvoke(new Action(ApplySurfaceClip), DispatcherPriority.Loaded);
         UpdateSurfaceLayout();
 
         ApplyButtonIcons();
@@ -74,6 +85,69 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// 抽屉打开、窗口拉伸都不会把画面压扁；关掉锁定就让它铺满（会变形）。
     /// 尺寸变了要再把 ActiveX 子窗口推一次，否则画面会停在旧位置。
     /// </summary>
+    /// <summary>
+    /// 逼 HwndHost 重新量一次：它可以被 Collapsed 或被压窄后把自身期望尺寸钉死，
+    /// 光设 Width/Height 没用，必须让测量失效再走一遍布局。
+    /// </summary>
+    private void ForceHostRelayout()
+    {
+        if (_surface is null)
+        {
+            return;
+        }
+
+        var host = _surface.Host;
+        host.Width = double.NaN;
+        host.Height = double.NaN;
+        host.InvalidateMeasure();
+        host.InvalidateArrange();
+        SurfaceSlot.InvalidateMeasure();
+        SurfaceSlot.UpdateLayout();
+    }
+
+    /// <summary>
+    /// 算一次 RDP 窗口的裁剪区域：铺满时按画面区裁，抽屉浮在上面时把被盖住的那条也剪掉。
+    /// 画面区尺寸本身不变，所以开关抽屉不会引起画面重新缩放、比例重算。
+    /// </summary>
+    private void ApplySurfaceClip()
+    {
+        if (_surface is null || SurfaceArea.ActualWidth < 1 || SurfaceArea.ActualHeight < 1)
+        {
+            return;
+        }
+
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(SurfaceArea);
+        var origin = SurfaceArea.PointToScreen(new System.Windows.Point(0, 0));
+        var width = SurfaceArea.ActualWidth * dpi.DpiScaleX;
+        var height = SurfaceArea.ActualHeight * dpi.DpiScaleY;
+
+        var pane = 0.0;
+        if (SettingsPane.Visibility == Visibility.Visible)
+        {
+            pane = SettingsPane.ActualWidth;
+        }
+        else if (EnvPane.Visibility == Visibility.Visible)
+        {
+            pane = EnvPane.ActualWidth;
+        }
+
+        // 锁比例 + 铺满时框比区域大（自适应缩放与 1:1 都一样），必须靠 SetWindowRgn 把溢出的边剪掉，
+        // 否则 HwndHost 是真正的窗口，会直接盖到标题栏、状态栏上。
+        var clip = App.Settings.LockAspect && App.Settings.FillScreen;
+        if (pane > 1)
+        {
+            width -= pane * dpi.DpiScaleX;
+            clip = true;
+        }
+
+        _surface.SetClipRect(
+            (int)Math.Round(origin.X),
+            (int)Math.Round(origin.Y),
+            (int)Math.Round(Math.Max(1, width)),
+            (int)Math.Round(height),
+            clip);
+    }
+
     private void UpdateSurfaceLayout()
     {
         if (!IsLoaded)
@@ -88,25 +162,104 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        // 自适应缩放：会话分辨率钉死，画面由 RDP 客户端缩进这个框。
+        // 框只决定显示区域形状——固定比例决定等比/拉伸，铺满决定裁边/留边。
+        if (App.Settings.AdaptiveScale)
+        {
+            if (!App.Settings.LockAspect)
+            {
+                // 不锁比例：框跟着区域走，画面按这块形状缩进去，拉伸但绝不裁边。
+                SurfaceFrame.Width = Math.Floor(width);
+                SurfaceFrame.Height = Math.Floor(height);
+            }
+            else if (App.Settings.FillScreen)
+            {
+                // 锁比例 + 铺满：等比放大到盖住整块区域，多出来的两条边由裁剪区剪掉。
+                CoverFrame(width, height, 16.0 / 9.0);
+            }
+            else
+            {
+                // 锁比例 + 不铺满：等比内接，四周留边，什么都不裁。
+                FitFrame(width, height, 16.0 / 9.0);
+            }
+
+            return;
+        }
+
+        // 钉死分辨率：格子就是这一档的实际像素（窗口放不下时等比降级），
+        // 画面 1:1 居中显示，多出来的地方留边。这时锁定比例/铺满都不参与。
+        if (FixedDesktopSize is (var fixedW, var fixedH))
+        {
+            var areaDpi = System.Windows.Media.VisualTreeHelper.GetDpi(SurfaceArea);
+            var pxW = width * areaDpi.DpiScaleX;
+            var pxH = height * areaDpi.DpiScaleY;
+            var scale = Math.Min(1.0, Math.Min(pxW / fixedW, pxH / fixedH));
+            SurfaceFrame.Width = Math.Floor(fixedW * scale);
+            SurfaceFrame.Height = Math.Floor(fixedH * scale);
+            return;
+        }
+
         if (!App.Settings.LockAspect)
         {
-            SurfaceFrame.Width = double.NaN;
-            SurfaceFrame.Height = double.NaN;
+            // 自适应：框直接拉满，会话分辨率同样拉满，像素 1:1，画面不会被拉伸变形。
+            SurfaceFrame.Width = Math.Floor(width);
+            SurfaceFrame.Height = Math.Floor(height);
             return;
         }
 
         const double ratio = 16.0 / 9.0;
-        var targetWidth = width;
-        var targetHeight = width / ratio;
-        if (targetHeight > height)
+
+        if (App.Settings.FillScreen)
         {
-            targetHeight = height;
-            targetWidth = height * ratio;
+            // 铺满：框直接跟着区域走，会话分辨率也改成同样大小（1:1 像素对齐）。
+            // 以前按 16:9 放大到盖住区域再把多出来的边剪掉，桌面最外两列图标就被裁没了。
+            SurfaceFrame.Width = Math.Floor(width);
+            SurfaceFrame.Height = Math.Floor(height);
+            return;
+        }
+
+        FitFrame(width, height, ratio);
+    }
+
+    /// <summary>按给定宽高比在区域里取最大内接矩形（contain）：四周留边，不裁也不拉伸。</summary>
+    private void FitFrame(double areaWidth, double areaHeight, double ratio)
+    {
+        var targetWidth = areaWidth;
+        var targetHeight = areaWidth / ratio;
+        if (targetHeight > areaHeight)
+        {
+            targetHeight = areaHeight;
+            targetWidth = areaHeight * ratio;
         }
 
         SurfaceFrame.Width = Math.Floor(targetWidth);
         SurfaceFrame.Height = Math.Floor(targetHeight);
     }
+
+    /// <summary>按给定宽高比取能盖住区域的矩形（cover）：等比放大到两边都够，多出来的部分由裁剪区剪掉。</summary>
+    private void CoverFrame(double areaWidth, double areaHeight, double ratio)
+    {
+        var targetWidth = areaWidth;
+        var targetHeight = areaWidth / ratio;
+        if (targetHeight < areaHeight)
+        {
+            targetHeight = areaHeight;
+            targetWidth = areaHeight * ratio;
+        }
+
+        SurfaceFrame.Width = Math.Floor(targetWidth);
+        SurfaceFrame.Height = Math.Floor(targetHeight);
+    }
+
+    /// <summary>设置里钉死的会话分辨率；跟随窗口时返回 null。</summary>
+    private (int W, int H)? FixedDesktopSize => App.Settings.DesktopSize switch
+    {
+        "1280x720" => (1280, 720),
+        "1600x900" => (1600, 900),
+        "1920x1080" => (1920, 1080),
+        "2560x1440" => (2560, 1440),
+        _ => null,
+    };
 
     private void RelayoutSurface()
     {
@@ -116,26 +269,80 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         UpdateSurfaceLayout();
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            _surface?.ResyncBounds();
-        }), DispatcherPriority.Loaded);
-
-        // WPF 的 HwndHost 有时在本轮布局末尾又把宿主窗口设回旧尺寸，
-        // 所以等一拍再补一次，把 ActiveX 子窗口钉在最终的客户区上。
-        _ = ResyncLaterAsync();
+        QueueSettle();
     }
 
-    private async Task ResyncLaterAsync()
+    /// <summary>
+    /// 抽屉收起后要等这一轮布局落定再算一次：立刻算会拿到抽屉还占着宽度的旧值，
+    /// 结果画面停在缩小后的尺寸上，看起来就是"关了侧栏窗口没复原"。
+    /// </summary>
+    private void RelayoutSurfaceDeferred() =>
+        Dispatcher.BeginInvoke(new Action(RelayoutSurface), DispatcherPriority.Loaded);
+
+    /// <summary>
+    /// 尺寸还在变的时候什么都不做，只在停手之后算一次。
+    /// 拖动边框时 WPF 每秒能报几十次 SizeChanged，逐次重排窗口就会一顿一顿。
+    /// </summary>
+    private void QueueSettle()
     {
-        var token = ++_resyncToken;
-        await Task.Delay(180);
-        if (token != _resyncToken || _surface is null)
+        var token = ++_settleToken;
+        _ = SettleAsync(token);
+    }
+
+    private async Task SettleAsync(int token)
+    {
+        await Task.Delay(240);
+        if (token != _settleToken || _surface is null)
         {
             return;
         }
 
-        _surface.ResyncBounds();
+        ForceHostRelayout();
+        _surface.ResyncBounds(SurfaceSlot);
+
+        // 铺满模式下画面框比格子大，窗口得按黑边外沿裁一刀；
+        // 抽屉浮在上面时，被盖住的那条也要剪掉，否则 RDP 窗口会盖到面板上。
+        ApplySurfaceClip();
+
+        // 自适应缩放：会话分辨率不动，控件尺寸变了 RDP 自己会把画面缩进去，这里什么都不用做。
+        if (App.Settings.AdaptiveScale)
+        {
+            return;
+        }
+
+        // 钉死分辨率时不去改会话尺寸，只保证会话就是那一档（放不下就等比降级）。
+        if (FixedDesktopSize is not null)
+        {
+            ApplyDesktopSize();
+        }
+        else
+        {
+            _ = FollowDesktopSizeAsync();
+        }
+    }
+
+    /// <summary>
+    /// 画面格子定了之后，把会话分辨率也拉到同样大小；不然最大化后画面只会缩在左上角。
+    /// 等得更久一点：拖窗口时中途改分辨率会让桌面一直重排，看着像画面在变形。
+    /// </summary>
+    private async Task FollowDesktopSizeAsync()
+    {
+        if (App.Settings.AdaptiveScale || FixedDesktopSize is not null)
+        {
+            return;
+        }
+
+        var token = ++_deskToken;
+        await Task.Delay(560);
+        if (token != _deskToken || _surface is null || SurfaceSlot.ActualWidth < 1)
+        {
+            return;
+        }
+
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(SurfaceSlot);
+        var width = (int)Math.Round(SurfaceSlot.ActualWidth * dpi.DpiScaleX);
+        var height = (int)Math.Round(SurfaceSlot.ActualHeight * dpi.DpiScaleY);
+        _surface.ResizeDesktop(width, height);
     }
 
     // ---------------------------------------------------------------- 状态轮询
@@ -235,6 +442,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         SetDot(_surface?.IsConnected == true ? GreenDot : AmberDot);
 
+        var rdpState = _surface?.State ?? -1;
+        if (rdpState != _lastRdpState)
+        {
+            _lastRdpState = rdpState;
+            App.Log($"画面状态 {rdpState}（host={status.State}）");
+        }
+
         if (_paused)
         {
             return;
@@ -244,11 +458,27 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         if (_surface?.IsConnected == true)
         {
+            if (!_deskApplied)
+            {
+                _deskApplied = true;
+
+                // 缩放属性连接前设会把连接踢掉，只能等连上之后再打开。
+                if (App.Settings.AdaptiveScale)
+                {
+                    _surface.EnableAdaptive();
+                    _surface.ForceRepaint();
+                }
+
+                UpdateSurfaceLayout();
+                QueueSettle();
+            }
+
             HideOverlay();
             ActionText.Text = _watchMode ? "观看模式：画面只读，键鼠进不去子会话" : "画面已连通，可以直接在画面里操作";
         }
         else
         {
+            _deskApplied = false;
             ShowOverlay("正在连接画面…", "后台服务已经把子会话拉起来了，画面正在接入。", null);
         }
 
@@ -294,7 +524,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _lastConnectAttempt = DateTime.Now;
         try
         {
-            var ok = _surface.Connect(1920, 1080, out var error);
+            // 自适应缩放时会话一开始就按目标档位建，之后窗口再变也不重设。
+            var (connectW, connectH) = App.Settings.AdaptiveScale
+                ? FixedDesktopSize ?? (1920, 1080)
+                : (1920, 1080);
+
+            var ok = _surface.Connect(connectW, connectH, out var error);
             _connectRequested = ok;
             if (!ok)
             {
@@ -346,6 +581,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             _surface.Host.Visibility = target;
         }
+
+        if (visible)
+        {
+            // 从 Collapsed 回来时它记着隐藏前的尺寸，必须重排，否则画面停在旧大小。
+            ForceHostRelayout();
+            _ = SettleAsync(++_settleToken);
+        }
     }
 
     // ---------------------------------------------------------------- 工具条按钮
@@ -382,7 +624,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void ApplyWatchUi()
     {
         _surface?.SetInputEnabled(!_watchMode);
-        WatchButton.Content = _watchMode ? "退出观看" : "观看模式";
+        SetButtonLabel(WatchButton, _watchMode ? "退出观看" : "观看模式",
+            App.Settings.ShowIcons && App.Settings.IconOnly);
         WatchIcon.Symbol = _watchMode ? SymbolRegular.EyeOff24 : SymbolRegular.Eye24;
         WatchButton.Appearance = _watchMode
             ? Wpf.Ui.Controls.ControlAppearance.Primary
@@ -392,10 +635,25 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void ApplyButtonIcons()
     {
         var show = App.Settings.ShowIcons;
+        var iconOnly = show && App.Settings.IconOnly;
+
         WatchButton.Icon = show ? WatchIcon : null;
         PauseButton.Icon = show ? PauseIcon : null;
         ShotButton.Icon = show ? ShotIcon : null;
         MenuButton.Icon = show ? MenuIcon : null;
+
+        SetButtonLabel(WatchButton, _watchMode ? "退出观看" : "观看模式", iconOnly);
+        SetButtonLabel(PauseButton, _paused ? "继续预览" : "暂停预览", iconOnly);
+        SetButtonLabel(ShotButton, "抓一帧", iconOnly);
+        SetButtonLabel(MenuButton, "控制中心", iconOnly);
+    }
+
+    /// <summary>只留图标时摘掉文字、按钮收成正方形，文字挪进悬停提示。</summary>
+    private static void SetButtonLabel(Wpf.Ui.Controls.Button button, string text, bool iconOnly)
+    {
+        button.Content = iconOnly ? null : text;
+        button.ToolTip = iconOnly ? text : null;
+        button.Padding = iconOnly ? new Thickness(8, 0, 8, 0) : new Thickness(11, 0, 11, 0);
     }
 
     private void UpdateBadge()
@@ -412,7 +670,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             _surface.Host.Visibility = _paused ? Visibility.Collapsed : Visibility.Visible;
         }
-        PauseButton.Content = _paused ? "继续预览" : "暂停预览";
+        SetButtonLabel(PauseButton, _paused ? "继续预览" : "暂停预览",
+            App.Settings.ShowIcons && App.Settings.IconOnly);
         PauseIcon.Symbol = _paused ? SymbolRegular.Play24 : SymbolRegular.Pause24;
         PauseButton.Appearance = _paused
             ? Wpf.Ui.Controls.ControlAppearance.Primary
@@ -473,6 +732,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private UiSettings? _settingsBackup;
 
+    // 设置抽屉开着的时候，画面相关项有没有被动过。只有动过才重排/重设会话分辨率：
+    // 以前关抽屉每次都无条件"关缩放 → 重设分辨率 → 再开缩放 → 整窗重绘"，
+    // 明明只是改了图标显示，画面也要白闪两下。
+    private bool _displayModeDirty;   // 画面自适应缩放 / 会话分辨率
+    private bool _displayLayoutDirty; // 固定比例 / 铺满可用区域
+
     /// <summary>
     /// 设置做成右侧抽屉：RDP 画面是真正的 HWND，WPF 浮层盖不住它，
     /// 以前把画面藏掉再弹对话框，看起来就像"打开设置画面就黑了"。
@@ -480,12 +745,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void OnSettingsClick(object sender, RoutedEventArgs e)
     {
         _settingsBackup = App.Settings.Clone();
+        _displayModeDirty = false;
+        _displayLayoutDirty = false;
 
         ThemeSystemRadio.IsChecked = App.Settings.Theme == "system";
         ThemeDarkRadio.IsChecked = App.Settings.Theme == "dark";
         ThemeLightRadio.IsChecked = App.Settings.Theme == "light";
         IconCheck.IsChecked = App.Settings.ShowIcons;
+        IconOnlyCheck.IsChecked = App.Settings.IconOnly;
+        IconOnlyCheck.IsEnabled = App.Settings.ShowIcons;
+        AdaptiveCheck.IsChecked = App.Settings.AdaptiveScale;
         AspectCheck.IsChecked = App.Settings.LockAspect;
+        FillCheck.IsChecked = App.Settings.FillScreen;
+        FillCheck.IsEnabled = App.Settings.LockAspect;
+        SelectResolutionItem(App.Settings.DesktopSize);
+        SyncSurfaceOptionStates();
 
         SettingsPane.Visibility = Visibility.Visible;
         EnvPane.Visibility = Visibility.Collapsed;
@@ -511,6 +785,34 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         App.Settings.ShowIcons = IconCheck.IsChecked == true;
+
+        // 图标都没了，「只显示图标」就是一句空话：跟着关掉并灰掉。
+        IconOnlyCheck.IsEnabled = App.Settings.ShowIcons;
+        if (!App.Settings.ShowIcons && App.Settings.IconOnly)
+        {
+            App.Settings.IconOnly = false;
+            IconOnlyCheck.IsChecked = false;
+        }
+
+        ApplyButtonIcons();
+    }
+
+    private void OnIconOnlyChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.IconOnly = IconOnlyCheck.IsChecked == true;
+
+        // 反过来也可以：勾了只显示图标，说明用户要图标，自动把「显示图标」补上。
+        if (App.Settings.IconOnly && !App.Settings.ShowIcons)
+        {
+            App.Settings.ShowIcons = true;
+            IconCheck.IsChecked = true;
+        }
+
         ApplyButtonIcons();
     }
 
@@ -522,16 +824,214 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         App.Settings.LockAspect = AspectCheck.IsChecked == true;
+        _displayLayoutDirty = true;
+        FillCheck.IsEnabled = App.Settings.LockAspect && (App.Settings.AdaptiveScale || FixedDesktopSize is null);
+        if (!App.Settings.LockAspect)
+        {
+            FillCheck.IsChecked = false;
+        }
+
         RelayoutSurface();
+    }
+
+    private void OnFillCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.FillScreen = FillCheck.IsChecked == true;
+        _displayLayoutDirty = true;
+        RelayoutSurface();
+    }
+
+    private void OnAdaptiveCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.AdaptiveScale = AdaptiveCheck.IsChecked == true;
+        _displayModeDirty = true;
+        SyncSurfaceOptionStates();
+        UpdateSurfaceLayout();
+        _ = ApplyDisplayModeAsync();
+        ShowResolutionHint();
+    }
+
+    private void OnResolutionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        var tag = (ResCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
+        App.Settings.DesktopSize = tag;
+        _displayModeDirty = true;
+
+        SyncSurfaceOptionStates();
+        UpdateSurfaceLayout();
+        _ = ApplyDisplayModeAsync();
+        ShowResolutionHint();
+    }
+
+    /// <summary>选固定档位时告诉用户当前实际在跑多大，窗口放不下会等比降级。</summary>
+    private void ShowResolutionHint()
+    {
+        if (App.Settings.AdaptiveScale)
+        {
+            var (aw, ah) = FixedDesktopSize ?? (1920, 1080);
+            ActionText.Text = $"自适应缩放：会话固定 {aw}×{ah}，窗口怎么变都不重设";
+            return;
+        }
+
+        if (FixedDesktopSize is not (var fw, var fh))
+        {
+            ActionText.Text = "画面分辨率：跟随窗口";
+            return;
+        }
+
+        var slot = SlotPixels();
+        var scale = Math.Min(1.0, Math.Min((double)slot.W / fw, (double)slot.H / fh));
+        ActionText.Text = scale < 0.999
+            ? $"窗口放不下 {fw}×{fh}，现在按 {Math.Round(fw * scale)}×{Math.Round(fh * scale)} 跑；拉大窗口会自动补满"
+            : $"画面分辨率：{fw}×{fh}";
+    }
+
+    private int _displayToken;
+
+    /// <summary>
+    /// 切缩放模式 / 换分辨率档位时统一走这里。顺序很关键：
+    /// 先在"不缩放"的状态下把会话分辨率定好，等它重排落定，再打开客户端缩放，
+    /// 最后逼一次整窗重绘。反过来的话客户端会在旧帧上只补画脏区，画面就定格了。
+    /// </summary>
+    private async Task ApplyDisplayModeAsync()
+    {
+        var token = ++_displayToken;
+        if (_surface is null || !_surface.IsConnected)
+        {
+            return;
+        }
+
+        _surface.DisableAdaptive();
+        ApplyDesktopSize();
+
+        await Task.Delay(360);
+        if (token != _displayToken || _surface is null || !_surface.IsConnected)
+        {
+            return;
+        }
+
+        if (App.Settings.AdaptiveScale)
+        {
+            _surface.EnableAdaptive();
+        }
+
+        _surface.ForceRepaint();
+        ApplySurfaceClip();
+    }
+
+    /// <summary>
+    /// 定会话分辨率：选固定档位就用档位尺寸，但窗口放不下时按比例缩到能放得下的最大值
+    /// （mstscax 在子会话模式下没法把大画面缩进小控件，会话一旦比控件大就只会露左上角）。
+    /// </summary>
+    private void ApplyDesktopSize()
+    {
+        if (_surface is null)
+        {
+            return;
+        }
+
+        // 自适应缩放：会话钉在一个档位（下拉选的，没选就是 1920×1080），
+        // 窗口多大都不再改它，画面交给 RDP 客户端缩放。
+        if (App.Settings.AdaptiveScale)
+        {
+            var (aw, ah) = FixedDesktopSize ?? (1920, 1080);
+            _surface.ResizeDesktop(aw, ah);
+            return;
+        }
+
+        var slot = SlotPixels();
+        if (FixedDesktopSize is (var fw, var fh))
+        {
+            var scale = Math.Min(1.0, Math.Min((double)slot.W / fw, (double)slot.H / fh));
+            _surface.ResizeDesktop((int)Math.Round(fw * scale), (int)Math.Round(fh * scale));
+            return;
+        }
+
+        _surface.ResizeDesktop(slot.W, slot.H);
+    }
+
+    /// <summary>画面格子当前的像素尺寸（物理像素）。</summary>
+    private (int W, int H) SlotPixels()
+    {
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(SurfaceSlot);
+        return ((int)Math.Round(SurfaceSlot.ActualWidth * dpi.DpiScaleX),
+                (int)Math.Round(SurfaceSlot.ActualHeight * dpi.DpiScaleY));
+    }
+
+    /// <summary>选了固定分辨率，锁定比例和铺满就没意义了，灰掉避免误会。</summary>
+    private void SyncSurfaceOptionStates()
+    {
+        // 自适应缩放时比例/铺满只影响显示框，永远可用；
+        // 1:1 模式下选了固定档位，这两个就没意义了。
+        var usable = App.Settings.AdaptiveScale || FixedDesktopSize is null;
+        AspectCheck.IsEnabled = usable;
+        FillCheck.IsEnabled = usable && App.Settings.LockAspect;
+    }
+
+    private void SelectResolutionItem(string tag)
+    {
+        foreach (var item in ResCombo.Items)
+        {
+            if (item is ComboBoxItem c && (c.Tag as string) == tag)
+            {
+                ResCombo.SelectedItem = c;
+                return;
+            }
+        }
+
+        ResCombo.SelectedIndex = 0;
     }
 
     private void OnSettingsSave(object sender, RoutedEventArgs e)
     {
         App.Settings.Save();
+        CloseSettings();
+        ActionText.Text = "设置已保存";
+    }
+
+    /// <summary>
+    /// 关抽屉。只有真动过画面相关的项才重排 / 重设会话分辨率，
+    /// 否则只把被抽屉盖住的那条露出来，画面本身一点不动——以前无条件切一遍缩放，正好白闪两下。
+    /// </summary>
+    private void CloseSettings()
+    {
         SettingsPane.Visibility = Visibility.Collapsed;
         _settingsBackup = null;
-        RelayoutSurface();
-        ActionText.Text = "设置已保存";
+
+        var mode = _displayModeDirty;
+        var layout = _displayLayoutDirty;
+        _displayModeDirty = false;
+        _displayLayoutDirty = false;
+
+        if (mode)
+        {
+            RelayoutSurfaceDeferred();
+            _ = ApplyDisplayModeAsync();
+            return;
+        }
+
+        if (layout)
+        {
+            UpdateSurfaceLayout();
+        }
+
+        // 抽屉收起后裁剪区要还回去；参数没变时 SetClipRect 自己会跳过，不会连带重绘。
+        ApplySurfaceClip();
     }
 
     private void OnSettingsCancel(object sender, RoutedEventArgs e)
@@ -544,11 +1044,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _badgeOn = App.Settings.BadgeOn;
             BadgeItem.IsChecked = _badgeOn;
             UpdateBadge();
-            _settingsBackup = null;
         }
 
-        SettingsPane.Visibility = Visibility.Collapsed;
-        RelayoutSurface();
+        // 回滚后画面按"改回原样"的标脏情况走：没动过画面项就完全不动，动过才重设。
+        CloseSettings();
         ActionText.Text = "设置已取消";
     }
 

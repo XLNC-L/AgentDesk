@@ -14,6 +14,8 @@
                  SnapsToDevicePixels="True"
                  TextOptions.TextFormattingMode="Display"
                  TextOptions.TextRenderingMode="ClearType"
+                 ToolTipService.InitialShowDelay="320"
+                 ToolTipService.ShowDuration="30000"
                  Closing="OnWindowClosing">
 
     <Grid>
@@ -31,25 +33,25 @@
                     <TextBlock x:Name="SubtitleText" Style="{StaticResource TinyText}" VerticalAlignment="Center"
                                Margin="0,0,14,0" Text="正在连接…" />
 
-                    <ui:Button x:Name="WatchButton" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="WatchButton" AutomationProperties.Name="观看模式切换" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnWatchClick" Content="观看模式">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="WatchIcon" Symbol="Eye24" FontSize="16" />
                         </ui:Button.Icon>
                     </ui:Button>
-                    <ui:Button x:Name="PauseButton" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="PauseButton" AutomationProperties.Name="预览暂停" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnPauseClick" Content="暂停预览">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="PauseIcon" Symbol="Pause24" FontSize="16" />
                         </ui:Button.Icon>
                     </ui:Button>
-                    <ui:Button x:Name="ShotButton" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="ShotButton" AutomationProperties.Name="抓一帧" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnShotClick" Content="抓一帧">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="ShotIcon" Symbol="Camera24" FontSize="16" />
                         </ui:Button.Icon>
                     </ui:Button>
-                    <ui:Button x:Name="MenuButton" Appearance="Transparent" Height="32" Padding="11,0"
+                    <ui:Button x:Name="MenuButton" AutomationProperties.Name="控制中心" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Click="OnMenuClick" Content="控制中心">
                         <ui:Button.Icon>
                             <ui:SymbolIcon x:Name="MenuIcon" Symbol="Settings24" FontSize="16" />
@@ -83,10 +85,9 @@
         <Grid Grid.Row="1" Margin="16,2,16,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <Grid x:Name="SurfaceArea" Grid.Column="0">
+            <Grid x:Name="SurfaceArea" Grid.Column="0" ClipToBounds="True">
                 <Border x:Name="SurfaceFrame" CornerRadius="8" ClipToBounds="True"
                         HorizontalAlignment="Center" VerticalAlignment="Center"
                         Background="{DynamicResource AdSurfaceBackground}"
@@ -112,26 +113,16 @@
                     </Border>
                 </Grid>
 
-                <!-- 状态层：左下角一条半透明胶囊 -->
-                <Border x:Name="WatchBadge" Background="{DynamicResource AdBadgeBackground}" CornerRadius="12"
-                        Padding="11,6"
-                        BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
-                        HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14"
-                        Visibility="Collapsed">
-                    <StackPanel Orientation="Horizontal">
-                        <Ellipse Width="7" Height="7" Fill="{DynamicResource AdOkGreen}"
-                                 VerticalAlignment="Center" Margin="0,0,7,0" />
-                        <TextBlock x:Name="BadgeText" Style="{StaticResource TinyText}"
-                                   Foreground="{DynamicResource AdTextPrimary}" Text="观看中" />
-                    </StackPanel>
-                </Border>
+                <!-- 状态层：原来浮在画面左下角，但画面是真正的 HWND，WPF 永远盖不上去，
+                     用户点了开关也看不见变化。现在挂到状态栏右侧，一定看得见。 -->
             </Grid>
                 </Border>
             </Grid>
 
-            <!-- 设置：右侧抽屉，不盖画面（HWND 上盖不住 WPF 浮层，干脆并排） -->
-            <Border x:Name="SettingsPane" Grid.Column="1" Width="360" Visibility="Collapsed"
-                    Margin="12,0,0,0" CornerRadius="8"
+            <!-- 设置：右侧抽屉。浮在画面区上面而不是把画面挤窄——画面尺寸一变就会重算比例，
+                 打开个设置画面跟着缩放/裁切，看着像抽风。被盖住的那条由 RDP 窗口自己裁掉。 -->
+            <Border x:Name="SettingsPane" Grid.Column="0" Width="360" Visibility="Collapsed"
+                    HorizontalAlignment="Right" Panel.ZIndex="20" Margin="0,0,0,0" CornerRadius="8"
                     Background="{DynamicResource AdCardBackground}"
                     BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
                 <Grid Margin="18,16,18,16">
@@ -159,18 +150,71 @@
                             <TextBlock Text="界面" FontWeight="SemiBold" Margin="0,0,0,6"
                                        Foreground="{DynamicResource AdTextPrimary}" />
                             <CheckBox x:Name="IconCheck" Content="在按钮上显示图标" Margin="0,2"
-                                      Checked="OnIconCheckChanged" Unchecked="OnIconCheckChanged" />
-                            <TextBlock Style="{StaticResource TinyText}" Margin="26,2,0,0" TextWrapping="Wrap"
-                                       Text="关掉后按钮只留文字，图标开关即时生效。" />
+                                      Checked="OnIconCheckChanged" Unchecked="OnIconCheckChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="关掉后按钮只留文字。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+                            <CheckBox x:Name="IconOnlyCheck" Content="只显示图标" Margin="26,4,0,0"
+                                      Checked="OnIconOnlyChanged" Unchecked="OnIconOnlyChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="按钮只留图标、去掉文字，鼠标悬停能看到功能名。关掉「显示图标」时这一项自动失效。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
 
                             <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
 
                             <TextBlock Text="画面" FontWeight="SemiBold" Margin="0,0,0,6"
                                        Foreground="{DynamicResource AdTextPrimary}" />
-                            <CheckBox x:Name="AspectCheck" Content="画面固定 16:9 比例" Margin="0,2"
-                                      Checked="OnAspectCheckChanged" Unchecked="OnAspectCheckChanged" />
-                            <TextBlock Style="{StaticResource TinyText}" Margin="26,2,0,0" TextWrapping="Wrap"
-                                       Text="锁定后按 16:9 居中留边，窗口和侧栏怎么变都不变形；关掉则铺满、会被拉伸。" />
+
+                            <Grid Margin="0,2,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="会话分辨率" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource AdTextPrimary}">
+                                    <TextBlock.ToolTip>
+                                        <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                                   Text="这是远端桌面自己的像素数，窗口和它无关。开启自适应时它决定清晰度上限（选大一点，窗口拉大也不糊）；关闭自适应时选固定档会把画面钉死在这个尺寸并用 1 像素对 1 像素显示，选「跟着窗口走」则随窗口重设。" />
+                                    </TextBlock.ToolTip>
+                                </TextBlock>
+                                <ComboBox x:Name="ResCombo" Grid.Column="1" MinWidth="150"
+                                          SelectionChanged="OnResolutionChanged">
+                                    <ComboBox.ToolTip>
+                                        <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                                   Text="这是远端桌面自己的像素数，窗口和它无关。开启自适应时它决定清晰度上限；关闭自适应时选固定档会把画面钉死在所选尺寸。" />
+                                    </ComboBox.ToolTip>
+                                    <ComboBoxItem Content="跟着窗口走" Tag="auto" />
+                                    <ComboBoxItem Content="1280 × 720" Tag="1280x720" />
+                                    <ComboBoxItem Content="1600 × 900" Tag="1600x900" />
+                                    <ComboBoxItem Content="1920 × 1080" Tag="1920x1080" />
+                                    <ComboBoxItem Content="2560 × 1440" Tag="2560x1440" />
+                                </ComboBox>
+                            </Grid>
+                            <CheckBox x:Name="AdaptiveCheck" Content="画面自适应缩放" Margin="0,6,0,0"
+                                      Checked="OnAdaptiveCheckChanged" Unchecked="OnAdaptiveCheckChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="开启：会话分辨率不动，窗口怎么拉都由 RDP 客户端把整幅画面缩放进去，拖边框即时跟手，代价是插值略糊。关闭：按窗口实际像素重设会话分辨率，清晰但每拉一次要等重排。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+                            <CheckBox x:Name="AspectCheck" Content="固定比例" Margin="0,6,0,0"
+                                      Checked="OnAspectCheckChanged" Unchecked="OnAspectCheckChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="画面按 16:9 等比缩放，不会被拉扁；关掉就按窗口形状拉伸。两项都不勾时最稳：等比、四周留边、什么都不裁。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+                            <CheckBox x:Name="FillCheck" Content="铺满可用区域" Margin="26,4,0,0"
+                                      Checked="OnFillCheckChanged" Unchecked="OnFillCheckChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="整块区域都用画面盖住，比例对不上就裁掉多出来的边（固定比例关掉时是拉伸，不裁边但会变形）。需要先勾「固定比例」。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
                         </StackPanel>
                     </ScrollViewer>
 
@@ -182,7 +226,8 @@
             </Border>
 
             <!-- 环境自检：同样走右侧抽屉，逐项跑真检查 -->
-            <Border x:Name="EnvPane" Grid.Column="1" Width="420" Visibility="Collapsed"
+            <Border x:Name="EnvPane" Grid.Column="0" Width="420" Visibility="Collapsed"
+                    HorizontalAlignment="Right" Panel.ZIndex="21"
                     Margin="12,0,0,0" CornerRadius="8"
                     Background="{DynamicResource AdCardBackground}"
                     BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
@@ -211,7 +256,8 @@
                     <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
                         <ui:Button x:Name="EnvRerunButton" Content="重新自检" Margin="0,0,8,0"
                                    Click="OnEnvRerunClick" />
-                        <ui:Button Appearance="Primary" Content="关闭" Click="OnEnvCloseClick" />
+                        <ui:Button AutomationProperties.Name="关闭自检" Appearance="Primary" Content="关闭"
+                                   Click="OnEnvCloseClick" />
                     </StackPanel>                </Grid>
             </Border>
         </Grid>
@@ -222,8 +268,21 @@
             <Grid>
                 <TextBlock x:Name="ActionText" Style="{StaticResource CaptionText}"
                            VerticalAlignment="Center" Text="准备就绪" />
-                <TextBlock x:Name="StatusText" Style="{StaticResource TinyText}"
-                           HorizontalAlignment="Right" VerticalAlignment="Center" Text="" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Border x:Name="WatchBadge" Background="{DynamicResource AdBadgeBackground}" CornerRadius="9"
+                            Padding="9,2,9,2" Margin="0,0,10,0"
+                            BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
+                            Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="7" Height="7" Fill="{DynamicResource AdOkGreen}"
+                                     VerticalAlignment="Center" Margin="0,0,6,0" />
+                            <TextBlock x:Name="BadgeText" Style="{StaticResource TinyText}"
+                                       Foreground="{DynamicResource AdTextPrimary}" Text="观看中" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="StatusText" Style="{StaticResource TinyText}"
+                               VerticalAlignment="Center" Text="" />
+                </StackPanel>
             </Grid>
         </Border>
 
@@ -231,3 +290,5 @@
         <ui:ContentDialogHost Grid.Row="0" Grid.RowSpan="3" x:Name="DialogHost" />
     </Grid>
 </ui:FluentWindow>
+
+

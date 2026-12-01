@@ -15,12 +15,34 @@ public sealed class UiSettings
     /// <summary>工具条按钮上要不要显示图标（有人嫌图标粗糙就关掉）。</summary>
     public bool ShowIcons { get; set; } = true;
 
+    /// <summary>只显示图标、不显示文字。关掉「显示图标」时这一项没有意义。</summary>
+    public bool IconOnly { get; set; }
+
     public bool BadgeOn { get; set; } = true;
 
     public bool BadgeBottomLeft { get; set; }
 
     /// <summary>画面固定 16:9：窗口怎么缩放都不变形，比例不对时用背景留边。</summary>
     public bool LockAspect { get; set; } = true;
+
+    /// <summary>
+    /// 固定比例时是否铺满可用区域：开着就按 16:9 等比放大到盖住整块区域，多出来的边裁掉；
+    /// 关着就用最大内接矩形，四周留边看完整画面。
+    /// </summary>
+    public bool FillScreen { get; set; }
+
+    /// <summary>
+    /// 画面对应的会话分辨率：auto 表示跟着窗口走；其余是 宽x高（如 1920x1080）。
+    /// 选固定档位后会话分辨率不再随窗口变，画面由 RDP 自己缩放到控件里。
+    /// </summary>
+    public string DesktopSize { get; set; } = "auto";
+
+    /// <summary>
+    /// 画面自适应缩放：开着的时候会话分辨率钉死不动，窗口放大缩小由 RDP 客户端把整幅画面
+    /// 缩放进控件（SmartSizing + EnableZoom），拖动窗口即时跟手、不重排桌面。
+    /// 关掉就是 1:1 模式：画面像素和窗口像素对齐，清晰，但改尺寸要重设会话分辨率。
+    /// </summary>
+    public bool AdaptiveScale { get; set; } = true;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -75,17 +97,25 @@ public sealed class UiSettings
     {
         Theme = Theme,
         ShowIcons = ShowIcons,
+        IconOnly = IconOnly,
         BadgeOn = BadgeOn,
         BadgeBottomLeft = BadgeBottomLeft,
         LockAspect = LockAspect,
+        FillScreen = FillScreen,
+        DesktopSize = DesktopSize,
+        AdaptiveScale = AdaptiveScale,
     };
 
     public void CopyFrom(UiSettings other)
     {
         Theme = other.Theme;
         ShowIcons = other.ShowIcons;
+        IconOnly = other.IconOnly;
         BadgeOn = other.BadgeOn;
         BadgeBottomLeft = other.BadgeBottomLeft;
         LockAspect = other.LockAspect;
+        FillScreen = other.FillScreen;
+        DesktopSize = other.DesktopSize;
+        AdaptiveScale = other.AdaptiveScale;
     }
 }

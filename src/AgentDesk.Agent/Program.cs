@@ -139,6 +139,28 @@ internal static class Program
                     {
                         reply = JsonSerializer.Serialize(new { ok = true, message = "pong" }, Json);
                     }
+                    else if (command == AgentCommands.Capture)
+                    {
+                        // 抓图要连尺寸一起回去：图是缩过的，坐标是桌面的，
+                        // 调用方（CLI / MCP / HTTP）不拿到这两个数就只能猜，一猜就点偏。
+                        var (ok, message, shot) = AgentOps.CaptureShot(arguments);
+                        reply = JsonSerializer.Serialize(
+                            new
+                            {
+                                ok,
+                                message,
+                                data = new
+                                {
+                                    path = shot.Path,
+                                    width = shot.Width,
+                                    height = shot.Height,
+                                    desktopWidth = shot.DesktopWidth,
+                                    desktopHeight = shot.DesktopHeight,
+                                    scale = Math.Round(shot.Scale, 4),
+                                },
+                            },
+                            Json);
+                    }
                     else if (command == AgentCommands.Windows)
                     {
                         reply = JsonSerializer.Serialize(new { ok = true, data = AgentOps.ListWindows() }, Json);

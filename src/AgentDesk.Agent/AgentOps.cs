@@ -71,7 +71,28 @@ internal static class AgentOps
     /// 抓整屏（虚拟桌面范围）。<paramref name="maxWidth"/> &gt; 0 时先等比缩小再存，
     /// <paramref name="jpeg"/> 为真时按 JPEG 编码（控制台预览要的是"够快"，不是无损）。
     /// </summary>
-    public static string Capture(string path, int maxWidth = 0, bool jpeg = false)
+    /// <summary>一张抓好的图：文件多大、桌面多大、缩到几分之一。</summary>
+    public readonly record struct Shot(string Path, int Width, int Height, int DesktopWidth, int DesktopHeight)
+    {
+        public double Scale => DesktopWidth <= 0 ? 1 : Width / (double)DesktopWidth;
+
+        /// <summary>给调用方看的一段话，重点是别拿截图坐标去点。</summary>
+        public string Describe()
+        {
+            var head = $"{Path} · 图 {Width}x{Height}，桌面 {DesktopWidth}x{DesktopHeight}";
+            if (Math.Abs(Scale - 1) < 0.001)
+            {
+                return head + "\n坐标就是桌面像素，图上量多少就传多少。";
+            }
+
+            var factor = DesktopWidth / (double)Width;
+            return head + $"（缩放 {Scale:0.##}）"
+                         + $"\n坐标用桌面像素：图上的点 ×{factor:0.##} 之后才是 --x / --y；"
+                         + "要原尺寸图就加 --max-width 0。";
+        }
+    }
+
+    public static Shot Capture(string path, int maxWidth = 0, bool jpeg = false)
     {
         var left = GetSystemMetrics(SmXVirtualScreen);
         var top = GetSystemMetrics(SmYVirtualScreen);
@@ -119,7 +140,7 @@ internal static class AgentOps
                         target.Save(path, ImageFormat.Png);
                     }
 
-                    return path;
+                    return new Shot(path, target.Width, target.Height, width, height);
                 }
                 catch (Exception) when (attempt < 3)
                 {
@@ -136,7 +157,7 @@ internal static class AgentOps
                 target.Save(path, ImageFormat.Png);
             }
 
-            return path;
+            return new Shot(path, target.Width, target.Height, width, height);
         }
         finally
         {
@@ -399,6 +420,27 @@ internal static class AgentOps
         return value.Length <= max ? value : value[..max];
     }
 
+    /// <summary>按命令参数抓一张图，连同尺寸一起返回（给 Program 组 data 用）。</summary>
+    public static (bool Ok, string Message, Shot Shot) CaptureShot(JsonElement arguments)
+    {
+        var path = arguments.TryGetProperty("path", out var pathArg) && pathArg.ValueKind == JsonValueKind.String
+            ? pathArg.GetString()
+            : null;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            path = DefaultShotPath();
+        }
+
+        var maxWidth = arguments.TryGetProperty("maxWidth", out var widthArg) ? widthArg.GetInt32() : 0;
+        var jpeg = path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                   || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                   || (arguments.TryGetProperty("format", out var formatArg)
+                       && string.Equals(formatArg.GetString(), "jpeg", StringComparison.OrdinalIgnoreCase));
+
+        var shot = Capture(path, maxWidth, jpeg);
+        return (true, shot.Describe(), shot);
+    }
+
     /// <summary>
     /// 执行一条 Agent 命令。参数已解析好，返回 (成功, 说明)。
     /// </summary>
@@ -413,7 +455,7 @@ internal static class AgentOps
                            || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
                            || (arguments.TryGetProperty("format", out var formatArg)
                                && string.Equals(formatArg.GetString(), "jpeg", StringComparison.OrdinalIgnoreCase));
-                return (true, Capture(path, maxWidth, jpeg));
+                return (true, Capture(path, maxWidth, jpeg).Describe());
 
             case "move":
                 NativeInput.MoveTo(Require(arguments, "x"), Require(arguments, "y"));

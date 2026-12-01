@@ -84,10 +84,10 @@
         <!-- 标题栏自己也画一遍图标：WPF-UI 的 TitleBar.Icon 在自绘标题栏下不落位，这里叠一层只读元素 -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left"
                     Margin="14,0,0,0" IsHitTestVisible="False">
-            <Image Source="Assets/AgentDesk-48.png" Width="16" Height="16"
+            <Image Source="Assets/AgentDesk-48.png" Width="22" Height="22"
                    RenderOptions.BitmapScalingMode="HighQuality" />
-            <TextBlock Text="AgentDesk" Margin="8,0,0,0" VerticalAlignment="Center"
-                       FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AdTextPrimary}" />
+            <TextBlock Text="AgentDesk" Margin="9,0,0,0" VerticalAlignment="Center"
+                       FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource AdTextPrimary}" />
         </StackPanel>
 
         <!-- 画面区：RDP 控件是这里真正的子控件，跟着窗口一起动、一起缩 -->

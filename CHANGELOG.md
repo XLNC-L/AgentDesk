@@ -20,6 +20,11 @@
 - `IpcClient.SendRaw`：命令行直接把 Host 的响应透出去，不做类型转换
 - Host 新增只读命令白名单：`status` / `agentStatus` / `agentWindows` / `environment*` 不再更新"谁在操作"，避免外部 agent 查一次状态就把自己的名字冲掉
 
+### Changed
+
+- 标题栏左上角的应用图标从 16 px 放大到 22 px，标题字号 12.5 → 13.5，和右侧按钮组的视觉重量对齐
+
+### Added（历史阶段）
 - P0 骨架：`Core` / `Session` / `Host` / `Agent` / `App` 五层结构
 - 子会话 API 封装：`WTSEnableChildSessions`、`WTSGetChildSessionId`、`WTSLogoffSession`
 - 计划任务拉起器：`RunEx` + `TASK_RUN_USE_SESSION_ID`，含拉起后进程存活回查

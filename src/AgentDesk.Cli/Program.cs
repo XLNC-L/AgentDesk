@@ -366,6 +366,13 @@ internal static class Program
         Console.Out.WriteLine($"控件      {count} 个" +
                               (Bool(data, "truncated") ? "（已截断，加 --max 或缩 --depth）" : string.Empty) +
                               $" · {Text(data, "elapsedMs")} ms");
+        var desktopWidth = Text(data, "desktopWidth");
+        var desktopHeight = Text(data, "desktopHeight");
+        if (desktopWidth.Length > 0)
+        {
+            Console.Out.WriteLine($"桌面      {desktopWidth}x{desktopHeight}（表里的 x,y 就是桌面像素，可直接给 click / drag）");
+        }
+
         Console.Out.WriteLine("类型\t名字\tx,y\t宽x高\t动作");
 
         if (count == 0)

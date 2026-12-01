@@ -260,6 +260,9 @@ internal static class AgentOps
             window = SafeUiaName(root),
             truncated = nodes.Count >= maxNodes,
             elapsedMs = watch.ElapsedMilliseconds,
+            // 表里的 x,y 是桌面像素，跟 click 用的同一套；带出来省得调用方再换算。
+            desktopWidth = Math.Max(1, GetSystemMetrics(SmCxVirtualScreen)),
+            desktopHeight = Math.Max(1, GetSystemMetrics(SmCyVirtualScreen)),
             nodes,
         });
     }

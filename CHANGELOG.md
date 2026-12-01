@@ -29,6 +29,7 @@
 - Agent 新增 `drag` / `clipboard-get` / `clipboard-set` 命令；`Click` 支持 `clicks` 次数（两次按下之间停 70 ms）；剪贴板走 Win32 `OpenClipboard` / `SetClipboardData`，被占用时重试 6 次
 - Host 新增 `agentDrag` / `agentClipboardGet` / `agentClipboardSet` / `pushFile` 转发；拖拽与写剪贴板纳入观看模式拦截，拖拽/写剪贴板/投文件计入"最近动作"
 - `CommandText` 补 `agentDrag`（正在拖拽）、`agentClipboardGet` / `Set`（正在读写剪贴板）、`pushFile`（正在投放文件）、`agentUia`（正在读控件树）
+- `uia` 输出头部带上 `桌面 2560x1440（表里的 x,y 就是桌面像素，可直接给 click / drag）`，省得再被截图的缩放比例误导
 - `capture` 返回里带尺寸：`图 1280x720，桌面 2560x1440（缩放 0.5）`，并明说"图上坐标 ×2 才是 `--x/--y`"；`--json` 额外给 `width` / `height` / `desktopWidth` / `desktopHeight` / `scale`，MCP / HTTP 调用方不必自己猜缩放关系
 
 ### Changed

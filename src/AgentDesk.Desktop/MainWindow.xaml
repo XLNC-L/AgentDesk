@@ -8,7 +8,12 @@
                  WindowBackdropType="Mica"
                  WindowCornerPreference="Round"
                  Background="{DynamicResource ApplicationBackgroundBrush}"
-                 FontFamily="Segoe UI Variable Text, Segoe UI"
+                 FontFamily="Microsoft YaHei UI, Segoe UI Variable Text, Segoe UI"
+                 FontSize="13"
+                 UseLayoutRounding="True"
+                 SnapsToDevicePixels="True"
+                 TextOptions.TextFormattingMode="Display"
+                 TextOptions.TextRenderingMode="ClearType"
                  Closing="OnWindowClosing">
 
     <Grid>
@@ -21,32 +26,44 @@
         <ui:TitleBar Grid.Row="0" Title="AgentDesk" ShowMinimize="True" ShowMaximize="True" ShowClose="True">
             <ui:TitleBar.TrailingContent>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
-                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{StaticResource AdTextTertiary}"
+                    <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{DynamicResource AdTextTertiary}"
                              VerticalAlignment="Center" Margin="0,0,8,0" />
                     <TextBlock x:Name="SubtitleText" Style="{StaticResource TinyText}" VerticalAlignment="Center"
-                               Margin="0,0,12,0" Text="正在连接…" />
+                               Margin="0,0,14,0" Text="正在连接…" />
 
-                    <ui:Button x:Name="WatchButton" Appearance="Transparent" Height="30" Padding="10,0"
-                               FontSize="12" Margin="0,0,2,0" Click="OnWatchClick"
-                               Icon="{ui:SymbolIcon Eye24}" Content="观看模式" />
-                    <ui:Button x:Name="PauseButton" Appearance="Transparent" Height="30" Padding="10,0"
-                               FontSize="12" Margin="0,0,2,0" Click="OnPauseClick"
-                               Icon="{ui:SymbolIcon Pause24}" Content="暂停预览" />
-                    <ui:Button x:Name="ShotButton" Appearance="Transparent" Height="30" Padding="10,0"
-                               FontSize="12" Margin="0,0,2,0" Click="OnShotClick"
-                               Icon="{ui:SymbolIcon Camera24}" Content="抓一帧" />
-                    <ui:Button x:Name="MenuButton" Appearance="Transparent" Height="30" Padding="10,0"
-                               FontSize="12" Click="OnMenuClick"
-                               Icon="{ui:SymbolIcon Settings24}" Content="控制中心">
+                    <ui:Button x:Name="WatchButton" Appearance="Transparent" Height="32" Padding="11,0"
+                               FontSize="13" Margin="0,0,3,0" Click="OnWatchClick" Content="观看模式">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon x:Name="WatchIcon" Symbol="Eye24" FontSize="16" />
+                        </ui:Button.Icon>
+                    </ui:Button>
+                    <ui:Button x:Name="PauseButton" Appearance="Transparent" Height="32" Padding="11,0"
+                               FontSize="13" Margin="0,0,3,0" Click="OnPauseClick" Content="暂停预览">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon x:Name="PauseIcon" Symbol="Pause24" FontSize="16" />
+                        </ui:Button.Icon>
+                    </ui:Button>
+                    <ui:Button x:Name="ShotButton" Appearance="Transparent" Height="32" Padding="11,0"
+                               FontSize="13" Margin="0,0,3,0" Click="OnShotClick" Content="抓一帧">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon x:Name="ShotIcon" Symbol="Camera24" FontSize="16" />
+                        </ui:Button.Icon>
+                    </ui:Button>
+                    <ui:Button x:Name="MenuButton" Appearance="Transparent" Height="32" Padding="11,0"
+                               FontSize="13" Click="OnMenuClick" Content="控制中心">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon x:Name="MenuIcon" Symbol="Settings24" FontSize="16" />
+                        </ui:Button.Icon>
                         <ui:Button.ContextMenu>
                             <ContextMenu x:Name="MainMenu" Placement="Bottom">
+                                <MenuItem x:Name="SettingsItem" Header="设置…" Click="OnSettingsClick" />
+                                <Separator />
                                 <MenuItem x:Name="TopmostItem" Header="窗口置顶" IsCheckable="True"
                                           Click="OnTopmostClick" />
                                 <MenuItem x:Name="FillItem" Header="画面填充" IsCheckable="True" IsChecked="True"
                                           Click="OnFillClick" />
                                 <MenuItem x:Name="BadgeItem" Header="状态层" IsCheckable="True" IsChecked="True"
                                           Click="OnBadgeClick" />
-                                <Separator />
                                 <MenuItem x:Name="ShotFolderItem" Header="打开截图目录"
                                           Click="OnOpenShotsClick" />
                                 <MenuItem x:Name="EnvCheckItem" Header="环境自检" Click="OnEnvCheckClick" />
@@ -64,16 +81,16 @@
 
         <!-- 画面区：RDP 控件是这里真正的子控件，跟着窗口一起动、一起缩 -->
         <Border Grid.Row="1" Margin="16,2,16,8" CornerRadius="8" ClipToBounds="True"
-                Background="{StaticResource AdSurfaceBackground}"
+                Background="{DynamicResource AdSurfaceBackground}"
                 BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
             <Grid>
                 <ContentControl x:Name="SurfaceSlot" />
 
-                <Grid x:Name="OverlayMask" Background="#E8101010">
+                <Grid x:Name="OverlayMask" Background="{DynamicResource AdOverlayMask}">
                     <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="10"
-                            Background="{StaticResource AdCardBackground}"
+                            Background="{DynamicResource AdCardBackground}"
                             BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
-                            Padding="30,24" MaxWidth="460">
+                            Padding="30,24" MaxWidth="470">
                         <StackPanel>
                             <TextBlock x:Name="OverlayTitle" Style="{StaticResource SubtitleText}"
                                        Text="正在启动…" TextAlignment="Center" />
@@ -88,15 +105,16 @@
                 </Grid>
 
                 <!-- 状态层：左下角一条半透明胶囊 -->
-                <Border x:Name="WatchBadge" Background="#CC1C1C1C" CornerRadius="12" Padding="11,6"
+                <Border x:Name="WatchBadge" Background="{DynamicResource AdBadgeBackground}" CornerRadius="12"
+                        Padding="11,6"
                         BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
                         HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14"
                         Visibility="Collapsed">
                     <StackPanel Orientation="Horizontal">
-                        <Ellipse Width="7" Height="7" Fill="{StaticResource AdOkGreen}"
+                        <Ellipse Width="7" Height="7" Fill="{DynamicResource AdOkGreen}"
                                  VerticalAlignment="Center" Margin="0,0,7,0" />
                         <TextBlock x:Name="BadgeText" Style="{StaticResource TinyText}"
-                                   Foreground="{StaticResource AdTextPrimary}" Text="观看中" />
+                                   Foreground="{DynamicResource AdTextPrimary}" Text="观看中" />
                     </StackPanel>
                 </Border>
             </Grid>
@@ -113,7 +131,7 @@
             </Grid>
         </Border>
 
-        <!-- ContentDialog 的宿主：五个弹框都从这里出来 -->
+        <!-- ContentDialog 的宿主：所有弹框都从这里出来 -->
         <ui:ContentDialogHost Grid.Row="0" Grid.RowSpan="3" x:Name="DialogHost" />
     </Grid>
 </ui:FluentWindow>

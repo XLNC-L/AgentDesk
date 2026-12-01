@@ -1,0 +1,20 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 浅色色板：画面区永远是黑的（那是真实的桌面），其余跟着变亮 -->
+    <SolidColorBrush x:Key="AdAppBackground" Color="#FFF3F3F3" />
+    <SolidColorBrush x:Key="AdCardBackground" Color="#FAFFFFFF" />
+    <SolidColorBrush x:Key="AdSurfaceBackground" Color="#FF0A0A0A" />
+    <SolidColorBrush x:Key="AdChromeBorder" Color="#14000000" />
+    <SolidColorBrush x:Key="AdTextPrimary" Color="#FF1B1B1B" />
+    <SolidColorBrush x:Key="AdTextSecondary" Color="#FF5B5B5B" />
+    <SolidColorBrush x:Key="AdTextTertiary" Color="#FF767676" />
+    <SolidColorBrush x:Key="AdAccent" Color="#FF0067C0" />
+    <SolidColorBrush x:Key="AdAccentDim" Color="#220067C0" />
+    <SolidColorBrush x:Key="AdOkGreen" Color="#FF107C10" />
+    <SolidColorBrush x:Key="AdWarnAmber" Color="#FF9D5D00" />
+    <SolidColorBrush x:Key="AdBadRed" Color="#FFC42B1C" />
+    <SolidColorBrush x:Key="AdOverlayMask" Color="#E6F2F2F2" />
+    <SolidColorBrush x:Key="AdBadgeBackground" Color="#E6FFFFFF" />
+
+</ResourceDictionary>

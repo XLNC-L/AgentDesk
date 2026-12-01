@@ -1,32 +1,21 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- 自带色板（前缀 Ad，避免和 WPF-UI 的主题资源抢名字） -->
-    <SolidColorBrush x:Key="AdCardBackground" Color="#CC2A2A2A" />
-    <SolidColorBrush x:Key="AdSurfaceBackground" Color="#FF0A0A0A" />
-    <SolidColorBrush x:Key="AdAccent" Color="#FF60CDFF" />
-    <SolidColorBrush x:Key="AdAccentDim" Color="#402B88C3" />
-    <SolidColorBrush x:Key="AdTextPrimary" Color="#FFF3F3F3" />
-    <SolidColorBrush x:Key="AdTextSecondary" Color="#FFC4C4C4" />
-    <SolidColorBrush x:Key="AdTextTertiary" Color="#FF9A9A9A" />
-    <SolidColorBrush x:Key="AdOkGreen" Color="#FF4CAF50" />
-    <SolidColorBrush x:Key="AdWarnAmber" Color="#FFE0A02A" />
-    <SolidColorBrush x:Key="AdBadRed" Color="#FFCD4642" />
-
+    <!-- 只放文本样式；颜色全部走 Palette.*.xaml 的动态资源，切换主题时会跟着换 -->
     <Style x:Key="BodyText" TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{StaticResource AdTextPrimary}" />
+        <Setter Property="Foreground" Value="{DynamicResource AdTextPrimary}" />
         <Setter Property="FontSize" Value="13" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
 
     <Style x:Key="CaptionText" TargetType="TextBlock" BasedOn="{StaticResource BodyText}">
         <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="Foreground" Value="{StaticResource AdTextSecondary}" />
+        <Setter Property="Foreground" Value="{DynamicResource AdTextSecondary}" />
     </Style>
 
     <Style x:Key="TinyText" TargetType="TextBlock" BasedOn="{StaticResource BodyText}">
-        <Setter Property="FontSize" Value="11.5" />
-        <Setter Property="Foreground" Value="{StaticResource AdTextTertiary}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource AdTextTertiary}" />
     </Style>
 
     <Style x:Key="SubtitleText" TargetType="TextBlock" BasedOn="{StaticResource BodyText}">

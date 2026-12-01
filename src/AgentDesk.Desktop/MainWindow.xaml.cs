@@ -1,14 +1,18 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Interop;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using AgentDesk.Core.Contract;
 using Brush = System.Windows.Media.Brush;
-using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
+using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
+using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
+using UiButton = Wpf.Ui.Controls.Button;
+using UiContentDialog = Wpf.Ui.Controls.ContentDialog;
+using UiContentDialogButton = Wpf.Ui.Controls.ContentDialogButton;
+using UiContentDialogResult = Wpf.Ui.Controls.ContentDialogResult;
 
 namespace AgentDesk.Desktop;
 
@@ -33,6 +37,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     public MainWindow()
     {
         InitializeComponent();
+        _badgeOn = App.Settings.BadgeOn;
+        BadgeItem.IsChecked = _badgeOn;
         Loaded += OnLoaded;
         Closed += (_, _) =>
         {
@@ -46,6 +52,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         _surface = new RdpSurface();
         SurfaceSlot.Content = _surface.Host;
+
+        ApplyButtonIcons();
+        ApplyWatchUi();
 
         _timer.Tick += async (_, _) => await PollAsync();
         _timer.Start();
@@ -181,6 +190,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        // 布局还没铺开就连接的话，RDP 控件会先按一个很小的尺寸画，等下次布局才补齐。
+        if (!IsLoaded || SurfaceSlot.ActualWidth < 240 || SurfaceSlot.ActualHeight < 160)
+        {
+            return;
+        }
+
         // 断开状态隔几秒才重试一次，避免抖动式重连。
         if (_lastConnectAttempt != DateTime.MinValue && (DateTime.Now - _lastConnectAttempt).TotalSeconds < 6)
         {
@@ -258,11 +273,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         _surface?.SetInputEnabled(!_watchMode);
         WatchButton.Content = _watchMode ? "退出观看" : "观看模式";
-        WatchButton.Icon = new Wpf.Ui.Controls.SymbolIcon(
-            _watchMode ? Wpf.Ui.Controls.SymbolRegular.EyeOff24 : Wpf.Ui.Controls.SymbolRegular.Eye24);
+        WatchIcon.Symbol = _watchMode ? SymbolRegular.EyeOff24 : SymbolRegular.Eye24;
         WatchButton.Appearance = _watchMode
             ? Wpf.Ui.Controls.ControlAppearance.Primary
             : Wpf.Ui.Controls.ControlAppearance.Transparent;
+    }
+
+    private void ApplyButtonIcons()
+    {
+        var show = App.Settings.ShowIcons;
+        WatchButton.Icon = show ? WatchIcon : null;
+        PauseButton.Icon = show ? PauseIcon : null;
+        ShotButton.Icon = show ? ShotIcon : null;
+        MenuButton.Icon = show ? MenuIcon : null;
     }
 
     private void UpdateBadge()
@@ -281,8 +304,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         PauseButton.Content = _paused ? "继续预览" : "暂停预览";
-        PauseButton.Icon = new Wpf.Ui.Controls.SymbolIcon(
-            _paused ? Wpf.Ui.Controls.SymbolRegular.Play24 : Wpf.Ui.Controls.SymbolRegular.Pause24);
+        PauseIcon.Symbol = _paused ? SymbolRegular.Play24 : SymbolRegular.Pause24;
         PauseButton.Appearance = _paused
             ? Wpf.Ui.Controls.ControlAppearance.Primary
             : Wpf.Ui.Controls.ControlAppearance.Transparent;
@@ -338,6 +360,139 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         MenuButton.ContextMenu.IsOpen = true;
     }
 
+    // ---------------------------------------------------------------- 设置
+
+    private async void OnSettingsClick(object sender, RoutedEventArgs e)
+    {
+        var backup = App.Settings.Clone();
+
+        var themeGroup = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
+        var themeTitle = new TextBlock
+        {
+            Text = "外观模式",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 6),
+        };
+        themeTitle.SetResourceReference(ForegroundProperty, "AdTextPrimary");
+        themeGroup.Children.Add(themeTitle);
+
+        var radioSystem = MakeThemeRadio("跟随系统", "system", themeGroup);
+        var radioDark = MakeThemeRadio("深色", "dark", themeGroup);
+        var radioLight = MakeThemeRadio("浅色", "light", themeGroup);
+        radioSystem.GroupName = radioDark.GroupName = radioLight.GroupName = "appearanceTheme";
+        radioSystem.IsChecked = App.Settings.Theme == "system";
+        radioDark.IsChecked = App.Settings.Theme == "dark";
+        radioLight.IsChecked = App.Settings.Theme == "light";
+
+        themeGroup.Children.Add(radioSystem);
+        themeGroup.Children.Add(radioDark);
+        themeGroup.Children.Add(radioLight);
+
+        var iconCheck = new CheckBox
+        {
+            Content = "在按钮上显示图标",
+            IsChecked = App.Settings.ShowIcons,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+        iconCheck.Checked += (_, _) =>
+        {
+            App.Settings.ShowIcons = true;
+            ApplyButtonIcons();
+        };
+        iconCheck.Unchecked += (_, _) =>
+        {
+            App.Settings.ShowIcons = false;
+            ApplyButtonIcons();
+        };
+
+        var badgeCheck = new CheckBox
+        {
+            Content = "在画面左下角显示状态层",
+            IsChecked = App.Settings.BadgeOn,
+        };
+        badgeCheck.Checked += (_, _) =>
+        {
+            App.Settings.BadgeOn = true;
+            _badgeOn = true;
+            BadgeItem.IsChecked = true;
+            UpdateBadge();
+        };
+        badgeCheck.Unchecked += (_, _) =>
+        {
+            App.Settings.BadgeOn = false;
+            _badgeOn = false;
+            BadgeItem.IsChecked = false;
+            UpdateBadge();
+        };
+
+        var panel = new StackPanel { MinWidth = 340 };
+        panel.Children.Add(themeGroup);
+        panel.Children.Add(iconCheck);
+        panel.Children.Add(badgeCheck);
+
+        var dialog = new UiContentDialog(DialogHost)
+        {
+            Title = "设置",
+            Content = panel,
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = UiContentDialogButton.Primary,
+            DialogMaxWidth = 460,
+        };
+
+        var result = await ShowDialogAsync(dialog);
+        if (result == UiContentDialogResult.Primary)
+        {
+            App.Settings.Save();
+            ActionText.Text = "设置已保存";
+        }
+        else
+        {
+            App.Settings.CopyFrom(backup);
+            App.ApplyTheme();
+            ApplyButtonIcons();
+            _badgeOn = App.Settings.BadgeOn;
+            BadgeItem.IsChecked = _badgeOn;
+            UpdateBadge();
+            ActionText.Text = "设置已取消";
+        }
+    }
+
+    private RadioButton MakeThemeRadio(string text, string theme, Panel parent)
+    {
+        var radio = new RadioButton { Content = text, Margin = new Thickness(0, 2, 0, 2), GroupName = "appearanceTheme" };
+        radio.Checked += (_, _) =>
+        {
+            App.Settings.Theme = theme;
+            App.ApplyTheme();
+        };
+        return radio;
+    }
+
+    /// <summary>
+    /// 弹框前先把 RDP 控件藏起来：它是真正的 HWND，WPF 的遮罩和弹框盖不住它。
+    /// </summary>
+    private async Task<UiContentDialogResult> ShowDialogAsync(UiContentDialog dialog)
+    {
+        var restore = _surface is not null && !_paused && _surface.Host.Visibility == Visibility.Visible;
+        if (restore)
+        {
+            _surface!.Host.Visibility = Visibility.Collapsed;
+        }
+
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            if (restore && _surface is not null)
+            {
+                _surface.Host.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
     private void OnTopmostClick(object sender, RoutedEventArgs e)
     {
         Topmost = TopmostItem.IsChecked;
@@ -371,6 +526,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void OnBadgeClick(object sender, RoutedEventArgs e)
     {
         _badgeOn = BadgeItem.IsChecked;
+        App.Settings.BadgeOn = _badgeOn;
+        App.Settings.Save();
         UpdateBadge();
     }
 

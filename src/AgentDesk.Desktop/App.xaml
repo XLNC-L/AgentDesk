@@ -9,6 +9,8 @@
                 <!-- Fluent 2（WinUI 3 同源的一套样式和图标） -->
                 <ui:ThemesDictionary Theme="Dark" />
                 <ui:ControlsDictionary />
+                <!-- 自有色板：启动时会按设置替换成 Dark/Light 版 -->
+                <ResourceDictionary Source="Palette.Dark.xaml" />
                 <ResourceDictionary Source="Theme.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>

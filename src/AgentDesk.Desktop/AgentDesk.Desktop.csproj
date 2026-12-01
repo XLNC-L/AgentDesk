@@ -12,6 +12,9 @@
     <AssemblyName>AgentDesk</AssemblyName>
     <RootNamespace>AgentDesk.Desktop</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 仓库根开了 InvariantGlobalization，但 WPF-UI 的模板要对 Language 求值，
+         需要完整的 CultureInfo（否则弹框一出来就报 Cannot find non-neutral culture） -->
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <ItemGroup>

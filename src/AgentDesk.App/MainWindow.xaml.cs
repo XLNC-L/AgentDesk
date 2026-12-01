@@ -207,7 +207,7 @@ public sealed partial class MainWindow : Window
                     },
                 };
 
-                if (await warn.ShowAsync() != ContentDialogResult.Primary)
+                if (await ShowDialogAsync(warn) != ContentDialogResult.Primary)
                 {
                     ActionText.Text = "已取消退出，请重新打开 AgentDesk 处理残留会话。";
                 }
@@ -240,7 +240,7 @@ public sealed partial class MainWindow : Window
                 },
             };
 
-            var result = await dialog.ShowAsync();
+            var result = await ShowDialogAsync(dialog);
             if (result == ContentDialogResult.None)
             {
                 ActionText.Text = "已取消退出，子会话保持运行。";
@@ -265,7 +265,7 @@ public sealed partial class MainWindow : Window
                     },
                 };
 
-                if (await again.ShowAsync() != ContentDialogResult.Primary)
+                if (await ShowDialogAsync(again) != ContentDialogResult.Primary)
                 {
                     return;
                 }
@@ -509,7 +509,7 @@ public sealed partial class MainWindow : Window
                           + "点状态卡上的「启动后台服务（管理员）」，在 UAC 里点「是」之后再自检。",
                 CloseButtonText = "知道了",
             };
-            await tip.ShowAsync();
+            await ShowDialogAsync(tip);
             return;
         }
 
@@ -545,7 +545,7 @@ public sealed partial class MainWindow : Window
                 }),
             };
 
-            await dialog.ShowAsync();
+            await ShowDialogAsync(dialog);
             if (fixId is null)
             {
                 return;
@@ -692,6 +692,35 @@ public sealed partial class MainWindow : Window
         _surfaceVisible = false;
         _follow.Stop();
         _surface.SetVisible(false);
+    }
+
+    /// <summary>
+    /// 弹框期间先把画面藏起来。
+    /// <para>
+    /// 原生画面是**独立顶层窗口**，而 ContentDialog 画在控制台自己的窗口里——层级上弹框在下面，
+    /// 长弹框的下半截正好被画面盖住，看着就是"框里没内容"。弹框本来就是模态的，
+    /// 期间把画面藏掉最干净，关掉再放回来（位置、圆角、状态层都会重新对齐）。
+    /// </para>
+    /// </summary>
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    {
+        var restore = _surfaceVisible;
+        if (restore)
+        {
+            HideSurface();
+        }
+
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            if (restore && !_exitConfirmed)
+            {
+                ShowSurface();
+            }
+        }
     }
 
     /// <summary>

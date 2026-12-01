@@ -80,10 +80,16 @@
         </ui:TitleBar>
 
         <!-- 画面区：RDP 控件是这里真正的子控件，跟着窗口一起动、一起缩 -->
-        <Border Grid.Row="1" Margin="16,2,16,8" CornerRadius="8" ClipToBounds="True"
-                Background="{DynamicResource AdSurfaceBackground}"
-                BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
-            <Grid>
+        <Grid Grid.Row="1" Margin="16,2,16,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" CornerRadius="8" ClipToBounds="True"
+                    Background="{DynamicResource AdSurfaceBackground}"
+                    BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
+                <Grid>
                 <Grid x:Name="SurfaceSlot" />
 
                 <Grid x:Name="OverlayMask" Background="{DynamicResource AdOverlayMask}">
@@ -118,7 +124,85 @@
                     </StackPanel>
                 </Border>
             </Grid>
-        </Border>
+            </Border>
+
+            <!-- 设置：右侧抽屉，不盖画面（HWND 上盖不住 WPF 浮层，干脆并排） -->
+            <Border x:Name="SettingsPane" Grid.Column="1" Width="360" Visibility="Collapsed"
+                    Margin="12,0,0,0" CornerRadius="8"
+                    Background="{DynamicResource AdCardBackground}"
+                    BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
+                <Grid Margin="18,16,18,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Text="设置" Style="{StaticResource SubtitleText}" />
+
+                    <ScrollViewer Grid.Row="1" Margin="0,14,0,12" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="外观模式" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}" />
+                            <RadioButton x:Name="ThemeSystemRadio" Tag="system" GroupName="appearanceTheme"
+                                         Content="跟随系统" Margin="0,2" Checked="OnThemeRadioChecked" />
+                            <RadioButton x:Name="ThemeDarkRadio" Tag="dark" GroupName="appearanceTheme"
+                                         Content="深色" Margin="0,2" Checked="OnThemeRadioChecked" />
+                            <RadioButton x:Name="ThemeLightRadio" Tag="light" GroupName="appearanceTheme"
+                                         Content="浅色" Margin="0,2" Checked="OnThemeRadioChecked" />
+
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
+                            <TextBlock Text="界面" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}" />
+                            <CheckBox x:Name="IconCheck" Content="在按钮上显示图标" Margin="0,2"
+                                      Checked="OnIconCheckChanged" Unchecked="OnIconCheckChanged" />
+                            <TextBlock Style="{StaticResource TinyText}" Margin="26,2,0,0" TextWrapping="Wrap"
+                                       Text="关掉后按钮只留文字，图标开关即时生效。" />
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+                        <ui:Button Content="取消" Margin="0,0,8,0" Click="OnSettingsCancel" />
+                        <ui:Button Appearance="Primary" Content="保存" Click="OnSettingsSave" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 环境自检：同样走右侧抽屉，逐项跑真检查 -->
+            <Border x:Name="EnvPane" Grid.Column="1" Width="420" Visibility="Collapsed"
+                    Margin="12,0,0,0" CornerRadius="8"
+                    Background="{DynamicResource AdCardBackground}"
+                    BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
+                <Grid Margin="18,16,18,16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="环境自检" Style="{StaticResource SubtitleText}"
+                                   VerticalAlignment="Center" />
+                        <ui:ProgressRing x:Name="EnvBusy" Width="15" Height="15" Margin="10,0,0,0"
+                                         IsIndeterminate="True" Visibility="Collapsed" />
+                    </StackPanel>
+
+                    <TextBlock x:Name="EnvHeadline" Grid.Row="1" Style="{StaticResource CaptionText}"
+                               Margin="0,10,0,10" TextWrapping="Wrap" Text="准备检查…" />
+
+                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Visible" Padding="0,0,10,4">
+                        <StackPanel x:Name="EnvList" />
+                    </ScrollViewer>
+
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                        <ui:Button x:Name="EnvRerunButton" Content="重新自检" Margin="0,0,8,0"
+                                   Click="OnEnvRerunClick" />
+                        <ui:Button Appearance="Primary" Content="关闭" Click="OnEnvCloseClick" />
+                    </StackPanel>                </Grid>
+            </Border>
+        </Grid>
 
         <!-- 状态栏 -->
         <Border Grid.Row="2" Padding="18,7" BorderThickness="0,1,0,0"

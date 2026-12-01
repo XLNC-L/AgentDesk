@@ -382,111 +382,71 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     // ---------------------------------------------------------------- 设置
 
-    private async void OnSettingsClick(object sender, RoutedEventArgs e)
+    private UiSettings? _settingsBackup;
+
+    /// <summary>
+    /// 设置做成右侧抽屉：RDP 画面是真正的 HWND，WPF 浮层盖不住它，
+    /// 以前把画面藏掉再弹对话框，看起来就像"打开设置画面就黑了"。
+    /// </summary>
+    private void OnSettingsClick(object sender, RoutedEventArgs e)
     {
-        var backup = App.Settings.Clone();
+        _settingsBackup = App.Settings.Clone();
 
-        var themeGroup = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
-        var themeTitle = new TextBlock
-        {
-            Text = "外观模式",
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 0, 0, 6),
-        };
-        themeTitle.SetResourceReference(ForegroundProperty, "AdTextPrimary");
-        themeGroup.Children.Add(themeTitle);
+        ThemeSystemRadio.IsChecked = App.Settings.Theme == "system";
+        ThemeDarkRadio.IsChecked = App.Settings.Theme == "dark";
+        ThemeLightRadio.IsChecked = App.Settings.Theme == "light";
+        IconCheck.IsChecked = App.Settings.ShowIcons;
 
-        var radioSystem = MakeThemeRadio("跟随系统", "system", themeGroup);
-        var radioDark = MakeThemeRadio("深色", "dark", themeGroup);
-        var radioLight = MakeThemeRadio("浅色", "light", themeGroup);
-        radioSystem.GroupName = radioDark.GroupName = radioLight.GroupName = "appearanceTheme";
-        radioSystem.IsChecked = App.Settings.Theme == "system";
-        radioDark.IsChecked = App.Settings.Theme == "dark";
-        radioLight.IsChecked = App.Settings.Theme == "light";
+        SettingsPane.Visibility = Visibility.Visible;
+        EnvPane.Visibility = Visibility.Collapsed;
+        ActionText.Text = "设置：改完点保存生效";
+    }
 
-        themeGroup.Children.Add(radioSystem);
-        themeGroup.Children.Add(radioDark);
-        themeGroup.Children.Add(radioLight);
-
-        var iconCheck = new CheckBox
+    private void OnThemeRadioChecked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
         {
-            Content = "在按钮上显示图标",
-            IsChecked = App.Settings.ShowIcons,
-            Margin = new Thickness(0, 0, 0, 8),
-        };
-        iconCheck.Checked += (_, _) =>
-        {
-            App.Settings.ShowIcons = true;
-            ApplyButtonIcons();
-        };
-        iconCheck.Unchecked += (_, _) =>
-        {
-            App.Settings.ShowIcons = false;
-            ApplyButtonIcons();
-        };
-
-        var badgeCheck = new CheckBox
-        {
-            Content = "在画面左下角显示状态层",
-            IsChecked = App.Settings.BadgeOn,
-        };
-        badgeCheck.Checked += (_, _) =>
-        {
-            App.Settings.BadgeOn = true;
-            _badgeOn = true;
-            BadgeItem.IsChecked = true;
-            UpdateBadge();
-        };
-        badgeCheck.Unchecked += (_, _) =>
-        {
-            App.Settings.BadgeOn = false;
-            _badgeOn = false;
-            BadgeItem.IsChecked = false;
-            UpdateBadge();
-        };
-
-        var panel = new StackPanel { MinWidth = 340 };
-        panel.Children.Add(themeGroup);
-        panel.Children.Add(iconCheck);
-        panel.Children.Add(badgeCheck);
-
-        var dialog = new UiContentDialog(DialogHost)
-        {
-            Title = "设置",
-            Content = panel,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = UiContentDialogButton.Primary,
-            DialogMaxWidth = 460,
-        };
-
-        var result = await ShowDialogAsync(dialog);
-        if (result == UiContentDialogResult.Primary)
-        {
-            App.Settings.Save();
-            ActionText.Text = "设置已保存";
+            return;
         }
-        else
+
+        App.Settings.Theme = (sender as RadioButton)?.Tag as string ?? "system";
+        App.ApplyTheme();
+    }
+
+    private void OnIconCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
         {
-            App.Settings.CopyFrom(backup);
+            return;
+        }
+
+        App.Settings.ShowIcons = IconCheck.IsChecked == true;
+        ApplyButtonIcons();
+    }
+
+    private void OnSettingsSave(object sender, RoutedEventArgs e)
+    {
+        App.Settings.Save();
+        SettingsPane.Visibility = Visibility.Collapsed;
+        _settingsBackup = null;
+        ActionText.Text = "设置已保存";
+    }
+
+    private void OnSettingsCancel(object sender, RoutedEventArgs e)
+    {
+        if (_settingsBackup is not null)
+        {
+            App.Settings.CopyFrom(_settingsBackup);
             App.ApplyTheme();
             ApplyButtonIcons();
             _badgeOn = App.Settings.BadgeOn;
             BadgeItem.IsChecked = _badgeOn;
             UpdateBadge();
-            ActionText.Text = "设置已取消";
+            _settingsBackup = null;
         }
-    }
 
-    private RadioButton MakeThemeRadio(string text, string theme, Panel parent)
-    {
-        var radio = new RadioButton { Content = text, Margin = new Thickness(0, 2, 0, 2), GroupName = "appearanceTheme" };
-        radio.Checked += (_, _) =>
-        {
-            App.Settings.Theme = theme;
-            App.ApplyTheme();
-        };
-        return radio;
+        SettingsPane.Visibility = Visibility.Collapsed;
+        ActionText.Text = "设置已取消";
     }
 
     /// <summary>
@@ -533,11 +493,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDesk", "shots");
         Directory.CreateDirectory(directory);
         Process.Start(new ProcessStartInfo("explorer.exe", directory) { UseShellExecute = true });
-    }
-
-    private void OnEnvCheckClick(object sender, RoutedEventArgs e)
-    {
-        ActionText.Text = "环境自检面板正在搬迁到新外壳里，下一步接上";
     }
 
     private void OnStartHostClick(object sender, RoutedEventArgs e) => StartHost();
@@ -648,3 +603,4 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 }
+

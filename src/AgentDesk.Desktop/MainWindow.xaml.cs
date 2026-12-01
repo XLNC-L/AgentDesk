@@ -32,6 +32,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private bool _paused;
     private bool _badgeOn = true;
     private string _lastState = "";
+    private int _lastSessionId;
     private DateTime _lastConnectAttempt = DateTime.MinValue;
     private int _settleToken;
     private int _deskToken;
@@ -374,7 +375,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
                 if (!_paused)
                 {
-                    ShowOverlay("后台服务没在跑", "AgentDesk 的子会话由后台服务托管，先把后台服务拉起来。", "启动后台服务");
+                    ShowOverlay("桌面分身尚未启动",
+                        "点下面的「启动并连接」，AgentDesk 会创建独立桌面并建立 RDP 连接。",
+                        "启动并连接", dot: GrayDot);
                 }
 
                 _connectRequested = false;
@@ -404,6 +407,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void ApplyStatus(StatusDto status)
     {
         _lastState = status.State;
+        _lastSessionId = status.ChildSessionId;
         var connectedSession = status.ChildSessionId > 0 ? $"会话 {status.ChildSessionId}" : "无子会话";
         SubtitleText.Text = $"{connectedSession} · {StateText(status.State)}";
         StatusText.Text = $"后台服务在线 · {StateText(status.State)}";
@@ -414,17 +418,35 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ApplyWatchUi();
         }
 
-        var live = status.State is "Running" or "Launching" or "Ready" or "WaitingForSession";
+        // Connecting 也要算"该我去连"：Host 在这个状态就是在等控制台的
+        // ConnectToChildSession 把子会话真建出来，等是等不来的。
+        var live = status.State is "Running" or "Launching" or "Ready" or "WaitingForSession" or "Connecting";
 
         if (status.State == "Failed")
         {
             SetDot(RedDot);
             if (!_paused)
             {
-                ShowOverlay("子会话没起来", status.LastError ?? "后台服务报告了失败，但没有给出原因。", "启动后台服务");
+                ShowOverlay("子会话没起来", status.LastError ?? "后台服务报告了失败，但没有给出原因。", "再试一次", dot: RedDot);
             }
 
             _connectRequested = false;
+            return;
+        }
+
+        // 用户自己点了注销：这不是"正在准备"，别再摆那句让人干等的文案。
+        if (status.State == "LoggedOff")
+        {
+            SetDot(AmberDot);
+            _connectRequested = false;
+            _deskApplied = false;
+            if (!_paused)
+            {
+                ShowOverlay("子会话已注销",
+                    "分身已经关掉了，系统里也不会自己再建一个。点下面的「重新开一个分身」，后台服务会重启并重建会话（约 15 秒）。",
+                    "重新开一个分身", restartHost: true, dot: GrayDot);
+            }
+
             return;
         }
 
@@ -433,7 +455,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             SetDot(AmberDot);
             if (!_paused)
             {
-                ShowOverlay("正在准备子会话…", "后台服务在拉起子会话，稍等一下画面就出来了。", null);
+                ShowOverlay("正在准备子会话…", "后台服务正在建会话，建好后会自动连上画面，不用管它。", null, dot: AmberDot);
             }
 
             return;
@@ -471,7 +493,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         else
         {
             _deskApplied = false;
-            ShowOverlay("正在连接画面…", "后台服务已经把子会话拉起来了，画面正在接入。", null);
+            ShowOverlay("正在连接画面…", "会话已经起来了，RDP 正在把画面接进窗口。", null, dot: AmberDot);
         }
 
         UpdateBadge();
@@ -539,17 +561,35 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    private void ShowOverlay(string title, string body, string? actionText)
+    private void ShowOverlay(string title, string body, string? actionText, bool restartHost = false,
+        Brush? dot = null)
     {
         OverlayTitle.Text = title;
         OverlayBody.Text = body;
+        OverlayDot.Fill = dot ?? AmberDot;
+        _overlayRestartHost = restartHost;
         OverlayAction.Content = actionText ?? "";
         OverlayAction.Visibility = actionText is null ? Visibility.Collapsed : Visibility.Visible;
         OverlayMask.Visibility = Visibility.Visible;
+        UpdateOverlayDetail();
 
         // 遮罩是 WPF 元素，盖不住真正的 HWND。没画面的时候必须把它藏起来，
         // 否则裸的 ActiveX 白底会顶在最上面，提示卡片根本看不见。
         SetSurfaceHostVisible(false);
+    }
+
+    /// <summary>把"现在到底什么状态"写进卡片里的诊断框，免得只剩一句干等。</summary>
+    private void UpdateOverlayDetail()
+    {
+        var rdp = _surface?.IsConnected == true;
+        var host = IpcClient.IsHostRunning();
+        var state = string.IsNullOrEmpty(_lastState) ? "未启动" : StateText(_lastState);
+
+        OverlayRdp.Text = rdp ? "RDP 已连接" : "RDP 未连接";
+        OverlaySession.Text = _lastSessionId > 0 ? $"桌面分身会话 {_lastSessionId}" : "桌面分身会话未创建";
+        OverlayDetail.Text = $"状态: {state} | RDP: {(rdp ? "已连接" : "未连接")} | " +
+                             $"会话: {(_lastSessionId > 0 ? _lastSessionId.ToString() : "无")} | " +
+                             $"后台服务: {(host ? "在线" : "未运行")}";
     }
 
     private void HideOverlay()
@@ -670,7 +710,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             : Wpf.Ui.Controls.ControlAppearance.Transparent;
         if (_paused)
         {
-            ShowOverlay("预览已暂停", "子会话还在后台跑，点「继续预览」把画面接回来。", null);
+            ShowOverlay("预览已暂停", "子会话还在后台跑，点「继续预览」把画面接回来。", null, dot: GrayDot);
         }
         else
         {
@@ -1151,7 +1191,20 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _connectRequested = false;
             _surface?.Disconnect();
             var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Logoff));
-            ActionText.Text = response?.Ok == true ? "已注销子会话" : "注销失败：" + (response?.Message ?? "后台服务无响应");
+            if (response?.Ok == true)
+            {
+                ActionText.Text = "已注销子会话";
+                SetDot(AmberDot);
+
+                // 不等下一次轮询：注销是用户亲手点的，卡片必须当场换掉。
+                ShowOverlay("子会话已注销",
+                    "分身已经关掉了，系统里也不会自己再建一个。点下面的「重新开一个分身」，后台服务会重启并重建会话（约 15 秒）。",
+                    "重新开一个分身", restartHost: true, dot: GrayDot);
+            }
+            else
+            {
+                ActionText.Text = "注销失败：" + (response?.Message ?? "后台服务无响应");
+            }
         }
         catch (Exception ex)
         {
@@ -1159,13 +1212,36 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    private void OnOverlayActionClick(object sender, RoutedEventArgs e)
+    private async void OnOverlayActionClick(object sender, RoutedEventArgs e)
     {
         if (_paused)
         {
             OnPauseClick(sender, e);
             return;
         }
+
+        // 会话已经注销、但 Host 还活着：Host 的 start 目前不重建会话，
+        // 所以这里把它关掉再拉起来——对外表现就是"重新开一个分身"。
+        if (_overlayRestartHost && IpcClient.IsHostRunning())
+        {
+            _overlayRestartHost = false;
+            ActionText.Text = "正在重启后台服务…";
+            try
+            {
+                await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Shutdown));
+            }
+            catch (Exception ex)
+            {
+                App.Log("注销后重启 Host 失败：" + ex.Message);
+            }
+
+            for (var i = 0; i < 60 && IpcClient.IsHostRunning(); i++)
+            {
+                await Task.Delay(100);
+            }
+        }
+
+        _overlayRestartHost = false;
 
         if (!IpcClient.IsHostRunning())
         {
@@ -1177,6 +1253,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _lastConnectAttempt = DateTime.MinValue;
         _ = PollAsync();
     }
+
+    /// <summary>当前卡片上的按钮是不是「重新开一个分身」。</summary>
+    private bool _overlayRestartHost;
 
     private void OnExitClick(object sender, RoutedEventArgs e) => Close();
 
@@ -1197,6 +1276,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 }
+
+
 
 
 

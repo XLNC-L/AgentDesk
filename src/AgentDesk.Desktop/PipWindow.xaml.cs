@@ -19,14 +19,12 @@ namespace AgentDesk.Desktop;
 public partial class PipWindow : Window
 {
     private const int FrameIntervalMs = 550;
-    private static readonly int[] Widths = [360, 480, 640];
 
     private readonly DispatcherTimer _timer;
     private readonly string _framePath;
     private readonly IpcClient _client = new() { ClientName = IpcClient.ConsoleClient };
     private bool _busy;
     private bool _loadedOnce;
-    private int _sizeIndex = 1;
     private readonly Window? _main;
 
     public PipWindow(Window? main)
@@ -41,14 +39,13 @@ public partial class PipWindow : Window
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(FrameIntervalMs) };
         _timer.Tick += async (_, _) => await RefreshAsync();
 
-        ApplySize();
         PlaceBottomRight();
         Loaded += (_, _) => _timer.Start();
         Closed += (_, _) => _timer.Stop();
     }
 
-    /// <summary>点 × 只是收起来，下次再点「画中画」立刻回来。</summary>
-    public event Action? Dismissed;
+    /// <summary>小窗是「专注模式」的唯一出口：点 ×、点恢复、双击画面，都走这里回主界面。</summary>
+    public event Action? RestoreRequested;
 
     /// <summary>收起时把抓帧也停掉，别在后台空转。</summary>
     public void RefreshPause()
@@ -223,9 +220,7 @@ public partial class PipWindow : Window
 
     private void ApplySize()
     {
-        var width = Widths[Math.Clamp(_sizeIndex, 0, Widths.Length - 1)];
-        Width = width;
-        Height = width * 9 / 16 + 30;
+        // 尺寸固定 480×300（XAML 里写死），不做档位切换。
     }
 
     private void PlaceBottomRight()
@@ -250,13 +245,8 @@ public partial class PipWindow : Window
     {
         if (e.ClickCount == 2)
         {
-            // 双击画面：把主窗口叫回来，省得去任务栏翻。
-            _main?.Show();
-            if (_main is not null)
-            {
-                _main.WindowState = WindowState.Normal;
-                _main.Activate();
-            }
+            // 双击画面：直接回主界面。
+            RestoreRequested?.Invoke();
             return;
         }
 
@@ -266,10 +256,48 @@ public partial class PipWindow : Window
         }
     }
 
-    private void OnCloseClick(object sender, RoutedEventArgs e)
+    private void OnRestoreClick(object sender, RoutedEventArgs e)
     {
-        Hide();
-        _timer.Stop();
-        Dismissed?.Invoke();
+        RestoreRequested?.Invoke();
+    }
+
+    /// <summary>鼠标进来压一层暗色并露出「恢复」，离开就散掉。遮罩本身不吃鼠标，拖动照旧。</summary>
+    private void OnShellMouseEnter(object sender, MouseEventArgs e) => ShowHover(true);
+
+    private void OnShellMouseLeave(object sender, MouseEventArgs e) => ShowHover(false);
+
+    private void ShowHover(bool on)
+    {
+        if (on)
+        {
+            HoverVeil.Visibility = Visibility.Visible;
+            RestoreButton.Visibility = Visibility.Visible;
+        }
+
+        var fade = new System.Windows.Media.Animation.DoubleAnimation(
+            on ? 1d : 0d, TimeSpan.FromMilliseconds(on ? 110 : 160))
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase
+            {
+                EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut,
+            },
+        };
+
+        if (!on)
+        {
+            // 淡出跑完再真正藏起来，否则会「啪」一下消失；
+            // 中途鼠标又进来时 Opacity 已被新动画接管，这里就不该再藏。
+            fade.Completed += (_, _) =>
+            {
+                if (RestoreButton.Opacity <= 0.01)
+                {
+                    HoverVeil.Visibility = Visibility.Collapsed;
+                    RestoreButton.Visibility = Visibility.Collapsed;
+                }
+            };
+        }
+
+        HoverVeil.BeginAnimation(UIElement.OpacityProperty, fade);
+        RestoreButton.BeginAnimation(UIElement.OpacityProperty, fade);
     }
 }

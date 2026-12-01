@@ -5,11 +5,12 @@
         Title="AgentDesk 画中画"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
-        Width="480" Height="300" MinWidth="320" MinHeight="200"
+        Width="480" Height="300"
         WindowStartupLocation="Manual" SnapsToDevicePixels="True">
 
     <Border x:Name="Shell" CornerRadius="10" Background="#F00A0A0A"
-            BorderBrush="#24FFFFFF" BorderThickness="1">
+            BorderBrush="#24FFFFFF" BorderThickness="1"
+            MouseEnter="OnShellMouseEnter" MouseLeave="OnShellMouseLeave">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
@@ -42,13 +43,31 @@
 
                     <ui:Button Grid.Column="2" AutomationProperties.Name="关闭画中画"
                                Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent"
-                               Height="22" Width="22" Padding="0" Click="OnCloseClick">
+                               Height="22" Width="22" Padding="0" Click="OnRestoreClick"
+                               ToolTip="回到主界面">
                         <ui:Button.Icon>
                             <ui:SymbolIcon Symbol="Dismiss24" FontSize="12" />
                         </ui:Button.Icon>
                     </ui:Button>
                 </Grid>
             </Border>
+
+            <!-- 鼠标进来压一层暗色：只做视觉，不接鼠标，否则拖动会失效 -->
+            <Border x:Name="HoverVeil" Grid.RowSpan="2" Background="#7A000000" CornerRadius="10"
+                    IsHitTestVisible="False" Opacity="0" Visibility="Collapsed" />
+
+            <!-- 右上角：回主界面 -->
+            <ui:Button x:Name="RestoreButton" Grid.RowSpan="2" Visibility="Collapsed"
+                       HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,8,10,0"
+                       Style="{StaticResource AdAnimButtonAccent}" Appearance="Secondary"
+                       Padding="10,0" Height="28" Click="OnRestoreClick"
+                       AutomationProperties.Name="恢复主界面"
+                       ToolTip="回到主界面（Esc）">
+                <StackPanel Orientation="Horizontal">
+                    <ui:SymbolIcon Symbol="FullScreenMaximize24" FontSize="13" />
+                    <TextBlock Text="恢复" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+            </ui:Button>
         </Grid>
     </Border>
 </Window>

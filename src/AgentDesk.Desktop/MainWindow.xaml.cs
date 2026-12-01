@@ -442,6 +442,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 SubtitleText.Text = "没有 Agent 在操作";
                 StatusText.Text = "后台服务未运行";
 
+                // 刚点过「启动并连接」：Host 起来要两三秒，这段时间别把卡片刷回去，
+                // 否则转圈一闪就被「尚未启动」顶掉，看着像点了没反应。
+                if (_startingUp && DateTime.UtcNow - _startedAt < TimeSpan.FromSeconds(12))
+                {
+                    _connectRequested = false;
+                    return;
+                }
+
+                _startingUp = false;
+
                 // 不自动拉起：初始状态就停在"尚未启动"这张卡上，等用户点「启动并连接」。
                 // 和 BetterGI 的分身面板一致——建会话是有代价的动作，不该背着人做。
                 if (!_paused)
@@ -480,6 +490,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _lastState = status.State;
         _lastSessionId = status.ChildSessionId;
         _lastStatus = status;
+        _startingUp = false;
         _pip?.UpdateStatus(status);
         var connectedSession = status.ChildSessionId > 0 ? $"会话 {status.ChildSessionId}" : "无子会话";
 
@@ -671,7 +682,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Brush? dot = null, bool busy = false)
     {
         // 弹窗正在等用户回答时先不摆卡片：两层半透明叠一起看不清，关掉后下一轮 poll 会补上。
-        if (_modalTcs is not null)
+        if (_modalChoiceTcs is not null)
         {
             return;
         }
@@ -682,6 +693,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _overlayRestartHost = restartHost;
         OverlayAction.Content = actionText ?? "";
         OverlayAction.Visibility = actionText is null ? Visibility.Collapsed : Visibility.Visible;
+        // 等待态里按钮按不动——正在起的时候连点会拉出第二个 Host。
+        OverlayAction.IsEnabled = !busy;
 
         // 等待态（建会话、接画面）在同一块位置转圈，别让人盯着一句"正在…"发呆
         OverlayIcon.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
@@ -826,7 +839,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // 弹窗开着的时候画面控件必须一直藏着：它是独立 HWND，永远画在 WPF 之上，
         // 放回来就把遮罩和卡片一起盖掉了。等弹窗关掉再恢复。
-        if (visible && _modalTcs is not null)
+        if (visible && _modalChoiceTcs is not null)
         {
             return;
         }
@@ -945,22 +958,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    /// <summary>画中画：置顶小窗看子会话，主窗口最小化也留着。再点一次收起。</summary>
+    /// <summary>
+    /// 专注模式：点「画中画」就把主窗口收起来，只留那个置顶小窗。
+    /// 小窗里点 ×、点「恢复」、双击画面都回主界面；主界面回到前台时小窗关掉。
+    /// </summary>
     private void OnPipClick(object sender, RoutedEventArgs e)
     {
         if (_pip is { IsVisible: true })
         {
-            _pip.Hide();
-            _pip.RefreshPause();
-            SetPipState(false);
-            ActionText.Text = "画中画已收起";
+            // 主窗口还看得见的时候点按钮，等于退出专注模式。
+            ExitFocusMode();
             return;
         }
 
         if (_pip is null)
         {
             _pip = new PipWindow(this);
-            _pip.Dismissed += () => SetPipState(false);
+            _pip.RestoreRequested += ExitFocusMode;
             // 窗口被别人真关掉（关闭主窗口、系统关窗、以后可能的快捷键）时，
             // 字段要跟着置空，否则下次点按钮会在一个已关闭的窗口上 Show()，直接抛异常。
             _pip.Closed += (_, _) =>
@@ -973,7 +987,41 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _pip.ShowAgain();
         _pip.UpdateStatus(_lastStatus);
         SetPipState(true);
-        ActionText.Text = "画中画已打开：置顶、可拖到任何角落，双击画面回到主窗口";
+        ActionText.Text = "已进入专注模式：鼠标移上去点「恢复」回来";
+
+        // 主窗口收掉，屏幕只剩小窗。任务栏图标一起消失，别再让人以为程序挂了。
+        Hide();
+    }
+
+    /// <summary>从小窗回到主界面：先亮主窗口，再收掉小窗（顺序反了会闪一下桌面）。</summary>
+    private void ExitFocusMode()
+    {
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Activate();
+        Topmost = true;
+        Topmost = false;
+
+        if (_pip is not null)
+        {
+            _pip.Hide();
+            _pip.RefreshPause();
+        }
+
+        SetPipState(false);
+        ActionText.Text = "已回到主界面";
+
+        // RDP 控件被藏过一轮，回来时几何和重绘都得重新对齐一次。
+        UpdateSurfaceLayout();
+        QueueSettle();
     }
 
     private void SetPipState(bool on)
@@ -1390,14 +1438,27 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// 全程序唯一的弹窗入口：和权限层同一套样子（遮罩 + 圆底图标 + 标题 + 正文 + 右对齐按钮）。
     /// 返回 true 表示点了主按钮。调用方必须 await——弹窗是模态的，别让后面的逻辑抢跑。
     /// </summary>
-    private Task<bool> ShowModalAsync(string title, string body, string primaryText,
+    private async Task<bool> ShowModalAsync(string title, string body, string primaryText,
         string? secondaryText = null, SymbolRegular icon = SymbolRegular.Warning24)
     {
-        // 万一同一个动作被点了两次，先让上一个按"取消"收场，别叠罗汉。
-        _modalTcs?.TrySetResult(false);
+        // 按钮从左到右：次要的靠左，主按钮（蓝色）永远在最右。
+        var buttons = secondaryText is null
+            ? new[] { (Text: primaryText, Key: "ok", Primary: true) }
+            : new[] { (Text: secondaryText, Key: "back", Primary: false), (Text: primaryText, Key: "ok", Primary: true) };
 
-        var tcs = new TaskCompletionSource<bool>();
-        _modalTcs = tcs;
+        var choice = await ShowModalChoiceAsync(title, body, icon, buttons);
+        return choice == "ok";
+    }
+
+    /// <summary>多按钮版：返回被点中按钮的 Key，点右上角 × 或按 Esc 返回 null。</summary>
+    private Task<string?> ShowModalChoiceAsync(string title, string body, SymbolRegular icon,
+        params (string Text, string Key, bool Primary)[] buttons)
+    {
+        // 万一同一个动作被点了两次，先让上一个按"取消"收场，别叠罗汉。
+        _modalChoiceTcs?.TrySetResult(null);
+
+        var tcs = new TaskCompletionSource<string?>();
+        _modalChoiceTcs = tcs;
 
         ModalIcon.Symbol = icon;
         ModalTitle.Text = title;
@@ -1408,30 +1469,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var plainStyle = TryFindResource("AdAnimButton") as Style;
         var accentStyle = TryFindResource("AdAnimButtonAccent") as Style ?? plainStyle;
 
-        if (secondaryText is not null)
+        for (var i = 0; i < buttons.Length; i++)
         {
-            var secondary = new UiButton
+            var (text, key, primary) = buttons[i];
+            var button = new UiButton
             {
-                Style = accentStyle,
-                Content = secondaryText,
+                Style = primary ? plainStyle : accentStyle,
+                Content = text,
+                Appearance = primary
+                    ? Wpf.Ui.Controls.ControlAppearance.Primary
+                    : Wpf.Ui.Controls.ControlAppearance.Secondary,
                 MinWidth = 104,
+                Margin = new Thickness(i == 0 ? 0 : 10, 0, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Right,
             };
-            secondary.Click += (_, _) => CloseModal(false);
-            ModalButtons.Children.Add(secondary);
+            button.Click += (_, _) => CloseModalChoice(key);
+            ModalButtons.Children.Add(button);
         }
-
-        var primary = new UiButton
-        {
-            Style = plainStyle,
-            Content = primaryText,
-            Appearance = Wpf.Ui.Controls.ControlAppearance.Primary,
-            MinWidth = 120,
-            Margin = new Thickness(secondaryText is null ? 0 : 10, 0, 0, 0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-        };
-        primary.Click += (_, _) => CloseModal(true);
-        ModalButtons.Children.Add(primary);
 
         // RDP 是真正的 HWND，WPF 的遮罩盖不住它，只能先藏起来。
         SetSurfaceHostVisible(false);
@@ -1440,11 +1494,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         return tcs.Task;
     }
 
-    private void CloseModal(bool result)
+    private void CloseModalChoice(string? result)
     {
         ModalSheet.Visibility = Visibility.Collapsed;
-        var tcs = _modalTcs;
-        _modalTcs = null;
+        var tcs = _modalChoiceTcs;
+        _modalChoiceTcs = null;
 
         // 画面还连着就把 RDP 控件放回来，不然关个弹窗画面就没了。
         if (_surface?.IsConnected == true && !_paused && OverlayMask.Visibility != Visibility.Visible)
@@ -1589,6 +1643,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        // 点下去先给动静：卡片转圈、按钮变「正在启动…」并锁住，
+        // 不然 Host 起来要两三秒、建会话要十来秒，这段时间界面一点反应没有，看着就是卡死。
+        _startingUp = true;
+        _startedAt = DateTime.UtcNow;
+        ActionText.Text = "正在启动桌面分身…";
+        ShowOverlay("正在启动桌面分身…",
+            "后台服务正在起来、接着建会话，建好会自动连上画面，这里会自己往下走。",
+            "正在启动…", dot: AmberDot, busy: true);
+
+        // 先让这一帧画出去，再去做「扫描 Host 路径 + Process.Start」这种几百毫秒的活，
+        // 否则 UI 线程一直占着，转圈要等处理器返回才出现，看着还是像没点动。
+        await Task.Delay(60);
+
         // 会话已经注销、但 Host 还活着：Host 的 start 目前不重建会话，
         // 所以这里把它关掉再拉起来——对外表现就是"重新开一个分身"。
         if (_overlayRestartHost && IpcClient.IsHostRunning())
@@ -1626,6 +1693,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>当前卡片上的按钮是不是「重新开一个分身」。</summary>
     private bool _overlayRestartHost;
 
+    /// <summary>刚点过「启动并连接」，还在等 Host 起来。</summary>
+    private bool _startingUp;
+
+    private DateTime _startedAt = DateTime.MinValue;
+
     private void OnExitClick(object sender, RoutedEventArgs e) => Close();
 
     // ---------------------------------------------------------------- 杂项
@@ -1633,11 +1705,86 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private bool _busyWithClick;
 
     /// <summary>当前在等的那个模态弹窗（同一时间只允许一个）。</summary>
-    private TaskCompletionSource<bool>? _modalTcs;
+    private TaskCompletionSource<string?>? _modalChoiceTcs;
+
+    /// <summary>用户已经确认过要关，下一轮 Closing 直接放行。</summary>
+    private bool _forceClose;
+
+    /// <summary>关闭确认框正开着，避免连点叠窗。</summary>
+    private bool _askingClose;
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        _timer.Stop();
+        if (_forceClose)
+        {
+            _timer.Stop();
+            return;
+        }
+
+        // 正在问的时候又点了一次 ×：别再叠一个弹窗。
+        if (_askingClose)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        // 没有分身、也没有正在跑的活：直接关，不为一句废话让人多点两下。
+        if (!ShouldWarnOnClose())
+        {
+            _timer.Stop();
+            return;
+        }
+
+        e.Cancel = true;
+        _askingClose = true;
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                var choice = await ShowModalChoiceAsync(
+                    "关闭 AgentDesk？",
+                    "后台服务和子会话都还在，关掉控制台只是断开画面。想让它接着干活就选「保留」——窗口收进任务栏，"
+                    + "agent 正在做的操作一步都不会被打断。",
+                    SymbolRegular.Warning24,
+                    ("取消", "cancel", false),
+                    ("关闭控制台", "close", false),
+                    ("保留，继续跑", "keep", true));
+
+                switch (choice)
+                {
+                    case "keep":
+                        WindowState = WindowState.Minimized;
+                        ActionText.Text = "已收进任务栏，agent 继续跑";
+                        break;
+                    case "close":
+                        _forceClose = true;
+                        Close();
+                        break;
+                }
+            }
+            finally
+            {
+                _askingClose = false;
+            }
+        });
+    }
+
+    /// <summary>关掉会不会打断正在干的活：还在建会话、或者会话已经在跑。</summary>
+    private bool ShouldWarnOnClose()
+    {
+        var status = _lastStatus;
+        if (status is null || status.ChildSessionId <= 0)
+        {
+            return false;
+        }
+
+        return status.State is "Running" or "Launching" or "Preparing" or "Connecting"
+            or "Ready" or "WaitingForSession";
     }
 
     private void SetDot(Brush brush)

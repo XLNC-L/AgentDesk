@@ -24,6 +24,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
 $targetDirectory = Join-Path $env:LOCALAPPDATA 'AgentDesk\bin'
 $exeName = 'agentdesk-cli.exe'
 
@@ -99,3 +100,21 @@ else {
 $installedExe = Join-Path $targetDirectory $exeName
 $probe = & $installedExe help 2>&1 | Select-Object -First 1
 Write-Host "自检：$probe"
+
+# MCP 服务：一个 stdio 程序，MCP 客户端按路径直接拉起，不用进 PATH，但放在一起好找。
+$mcpName = 'agentdesk-mcp.exe'
+$mcpProject = Join-Path $root 'src\AgentDesk.Mcp\AgentDesk.Mcp.csproj'
+if (Test-Path $mcpProject) {
+    $mcpStaging = Join-Path $env:TEMP ('agentdesk-mcp-publish-' + [Guid]::NewGuid().ToString('N'))
+    Write-Host "正在发布 MCP 服务到 $mcpStaging …"
+    & dotnet publish $mcpProject -c Release -r win-x64 --self-contained false `
+        -p:PublishSingleFile=true -o $mcpStaging -v q
+    if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $mcpStaging $mcpName))) {
+        Copy-Item (Join-Path $mcpStaging $mcpName) (Join-Path $targetDirectory $mcpName) -Force
+        Write-Host "已安装：$(Join-Path $targetDirectory $mcpName)"
+        Write-Host "MCP 客户端配置：{ ""mcpServers"": { ""agentdesk"": { ""command"": ""$(Join-Path $targetDirectory $mcpName)"" } } }"
+    }
+    else {
+        Write-Host "MCP 服务发布失败，跳过（命令行的安装不受影响）。"
+    }
+}

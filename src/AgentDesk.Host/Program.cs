@@ -1,6 +1,7 @@
 using AgentDesk.Core;
 using AgentDesk.Core.Contract;
 using AgentDesk.Host.Agent;
+using AgentDesk.Host.Gateway;
 using AgentDesk.Host.Ipc;
 using AgentDesk.Session;
 using AgentDesk.Session.Interop;
@@ -52,6 +53,12 @@ internal static class Program
             () => Application.Exit(),
             Path.Combine(local, "shots"));
         server.Start();
+
+        // 给非 C# 调用方的 HTTP 口（curl / Python / 网页 fetch）。
+        var gateway = new HttpGateway(
+            (command, arguments, caller) => server.DispatchExternal(command, arguments, caller),
+            Logger.Write);
+        gateway.Start();
 
         window.Shown += async (_, _) =>
         {
@@ -134,6 +141,7 @@ internal static class Program
         window.FormClosing += (_, _) =>
         {
             guard.Stop();
+            gateway.Stop();
             server.Stop();
             agentChannel.Stop();
             try

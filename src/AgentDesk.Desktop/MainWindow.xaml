@@ -275,6 +275,29 @@
                                                Text="整块区域都用画面盖住，比例对不上就裁掉多出来的边（固定比例关掉时是拉伸，不裁边但会变形）。需要先勾「固定比例」。" />
                                 </CheckBox.ToolTip>
                             </CheckBox>
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
+                            <TextBlock Text="AI 接入" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}" />
+                            <TextBlock TextWrapping="Wrap" MaxWidth="320" Margin="0,0,0,8" FontSize="12"
+                                       Foreground="{DynamicResource AdTextSecondary}"
+                                       Text="把提示词贴给要操作这台电脑的 AI。里面写了三种调用方式（命令行、MCP、HTTP）、坐标怎么换算、以及动手的规矩。" />
+                            <WrapPanel>
+                                <ui:Button x:Name="PromptCopyButton" Style="{StaticResource AdAnimButtonAccent}" Content="复制提示词"
+                                           Margin="0,0,8,6" Click="OnCopyPromptClick">
+                                    <ui:Button.ToolTip>
+                                        <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                                   Text="一段可直接粘贴的说明：接入方式、坐标规则、常用命令。" />
+                                    </ui:Button.ToolTip>
+                                </ui:Button>
+                                <ui:Button x:Name="McpCopyButton" Style="{StaticResource AdAnimButton}" Content="复制 MCP 配置"
+                                           Margin="0,0,0,6" Click="OnCopyMcpClick">
+                                    <ui:Button.ToolTip>
+                                        <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                                   Text="MCP 客户端（Claude Code / Cursor 等）的 mcpServers 配置片段。" />
+                                    </ui:Button.ToolTip>
+                                </ui:Button>
+                            </WrapPanel>
                         </StackPanel>
                     </ScrollViewer>
 

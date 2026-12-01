@@ -98,8 +98,8 @@ internal static class AgentOps
             var text = Math.Abs(Scale - 1) < 0.001
                 ? head + "\n坐标就是桌面像素，图上量多少就传多少。"
                 : head + $"（缩放 {Scale:0.##}）"
-                         + $"\n坐标用桌面像素：图上的点 ×{DesktopWidth / (double)Width:0.##} 之后才是 --x / --y；"
-                         + "要原尺寸图就加 --max-width 0。";
+                         + $"\n坐标用桌面像素：图上的点 ×{DesktopWidth / (double)Width:0.##} 之后才是桌面坐标（命令行 --x/--y，MCP 与 HTTP 就是 x/y）；"
+                         + "要原尺寸图就加 --max-width 0（MCP：maxWidth=0，HTTP：{\"maxWidth\":0}）。";
 
             // 全黑的图不是"没什么可看"，是抓错了或者根本没画面可抓。
             // 阈值压到 4：深色壁纸的正常画面也在 20 以上，纯黑才是真的抓不到。

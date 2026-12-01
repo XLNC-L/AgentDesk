@@ -26,7 +26,7 @@ internal static class Program
     /// <summary>只看不动的命令：不需要报名字，因为不会在画面旁留下"谁在操作"。</summary>
     private static readonly HashSet<string> ReadOnly = new(StringComparer.OrdinalIgnoreCase)
     {
-        "status", "windows", "uia", "wait", "env", "whoami", "help", "audit",
+        "status", "windows", "uia", "wait", "env", "whoami", "help", "audit", "prompt",
     };
 
     private static int Main(string[] args)
@@ -56,6 +56,13 @@ internal static class Program
         if (line.Command == "whoami")
         {
             PrintWhoami(line);
+            return ExitOk;
+        }
+
+        if (line.Command == "prompt")
+        {
+            // 整段接入说明：让 AI 自己跑一次就能拿到"怎么用我"。
+            Console.Out.WriteLine(PromptText.Build(HttpEndpointStore.Load()));
             return ExitOk;
         }
 
@@ -981,6 +988,7 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   takeover --release                  立刻交回给 agent
   audit  [--tail 20]                  看最近谁做了什么（审计日志）
   block  [--off]                      开/关输入屏蔽（挡本机键鼠进子会话）
+  prompt                              打印给 AI 的整段接入说明（贴给别人用）
   env                                 环境自检
 
 危险动作

@@ -1009,8 +1009,48 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ActionText.Text = "设置：改完点保存生效";
     }
 
-    private void OnThemeRadioChecked(object sender, RoutedEventArgs e)
+    /// <summary>一键复制：把接入说明塞进剪贴板，按钮上闪一下确认（状态行一直在刷，靠它留不住）。</summary>
+    private async void OnCopyPromptClick(object sender, RoutedEventArgs e)
     {
+        try
+        {
+            var http = AgentDesk.Core.Contract.HttpEndpointStore.Load();
+            System.Windows.Clipboard.SetText(AgentDesk.Core.Contract.PromptText.Build(http));
+            ActionText.Text = "提示词已复制"
+                              + (http is null ? "（后台服务没跑，只写了命令行和 MCP 两种方式）" : "（含 HTTP 地址和令牌）");
+            await FlashCopyAsync(PromptCopyButton, "已复制 ✓");
+        }
+        catch (Exception ex)
+        {
+            ActionText.Text = "复制失败：" + ex.Message;
+        }
+    }
+
+    private async void OnCopyMcpClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var path = AgentDesk.Core.Contract.PromptText.McpPath.Replace("\\", "\\\\");
+            var json = "{\n  \"mcpServers\": {\n    \"agentdesk\": {\n      \"command\": \"" + path + "\"\n    }\n  }\n}";
+            System.Windows.Clipboard.SetText(json);
+            ActionText.Text = "MCP 配置已复制：贴进 MCP 客户端的配置文件";
+            await FlashCopyAsync(McpCopyButton, "已复制 ✓");
+        }
+        catch (Exception ex)
+        {
+            ActionText.Text = "复制失败：" + ex.Message;
+        }
+    }
+
+    private static async Task FlashCopyAsync(System.Windows.Controls.ContentControl button, string text)
+    {
+        var original = button.Content;
+        button.Content = text;
+        await Task.Delay(1500);
+        button.Content = original;
+    }
+
+    private void OnThemeRadioChecked(object sender, RoutedEventArgs e)    {
         if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
         {
             return;

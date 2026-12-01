@@ -33,7 +33,9 @@
 - 协作层：`takeover`（`--for 秒` / `--reason`）把控制权交给人工，到点自动交回，`--release` 立刻交回；接管期间 agent 的点击/拖拽/输入/写剪贴板被拒，回执带"还剩几秒自动交回（原因）"和交回命令；`status` 新增 `owner` / `ownerUntilUnixMs` / `ownerReason` / `queuedCommands`
 - 审计日志：动作类命令落 `%LOCALAPPDATA%\AgentDesk\logs\audit.jsonl`（调用方、命令、参数、成功与否、消息、耗时；参数与消息各截 300 字并压成一行），4 MB 自动轮转到 `.1`；`agentdesk-cli audit [--tail N]` 按人话打印
 - 危险动作准入（`DangerPolicy`）：`logoff`、`shutdown`、往 Windows/System/Program Files/启动目录投文件、`shell` 跑 `.ps1 .bat .cmd .vbs .js .hta .msi .reg`，默认拒绝并说明原因；确认要执行加 `--allow-dangerous`
-- 输入类命令排队（`SemaphoreSlim`）：点击/拖拽/输入/按键/写剪贴板/投文件/启动程序串行执行，避免两串动作交错点出怪结果；等超过 15 秒回"前面还有 N 个操作在排队"，排队数进 `status`
+- 对外三种形态：HTTP 环回口（`/api/<命令>`，随机令牌，`GET /` 返回自描述清单，短名自动映射到内部命令、`waitMs`/`sleep` 等参数自动归一）、MCP stdio 服务（`src/AgentDesk.Mcp`，19 个 `agentdesk_*` 工具，`initialize` 的 `instructions` 里写了坐标规则）、控制台「设置 → AI 接入」的提示词一键复制（粘贴即用，含 HTTP 地址与令牌）
+- `agentdesk-cli prompt`：打印同一段接入说明；`tools/install-cli.ps1` 顺手把 `agentdesk-mcp.exe` 也装到 bin 目录
+- 状态提示文案同时给出三种调用面的写法（`--allow-dangerous` / `allowDangerous:true`、`takeover --release` / `agentdesk_takeover release=true`），不再只教命令行- 输入类命令排队（`SemaphoreSlim`）：点击/拖拽/输入/按键/写剪贴板/投文件/启动程序串行执行，避免两串动作交错点出怪结果；等超过 15 秒回"前面还有 N 个操作在排队"，排队数进 `status`
 - 异常消息里不再糊异常类名：参数错、状态错这类直接把说明文字给调用方（`ArgumentException: …` 前缀已去掉）
 - `uia` 输出头部带上 `桌面 2560x1440（表里的 x,y 就是桌面像素，可直接给 click / drag）`，省得再被截图的缩放比例误导
 - `capture` 返回里带尺寸：`图 1280x720，桌面 2560x1440（缩放 0.5）`，并明说"图上坐标 ×2 才是 `--x/--y`"；`--json` 额外给 `width` / `height` / `desktopWidth` / `desktopHeight` / `scale`，MCP / HTTP 调用方不必自己猜缩放关系

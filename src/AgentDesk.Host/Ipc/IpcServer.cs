@@ -329,8 +329,11 @@ internal sealed class IpcServer
             Encoding.UTF8.GetBytes(_token));
     }
 
-    private string Dispatch(string command, JsonElement arguments, string? caller = null)
-    {
+    /// <summary>给 HTTP 口用的入口：命令集、鉴权后的动作、审计全都和 IPC 走同一条路。</summary>
+    public string DispatchExternal(string command, JsonElement arguments, string? caller) =>
+        Dispatch(command, arguments, caller);
+
+    private string Dispatch(string command, JsonElement arguments, string? caller = null)    {
         // 高频输入命令不逐条落日志：一次落盘就是一次同步文件写，几十次/秒会直接拖慢手感。
         if (!DangerPolicy.IsNoise(command))
         {
@@ -385,9 +388,9 @@ internal sealed class IpcServer
             var message = humanOwned
                 ? $"人工正在操作，输入被拒绝。还剩 {Math.Max(1, (humanUntil - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerSecond)} 秒自动交回"
                   + (_ownerReason is null ? string.Empty : $"（原因：{_ownerReason}）")
-                  + "。要立刻拿回控制权：agentdesk-cli takeover --release。"
+                  + "。要立刻拿回控制权：agentdesk-cli takeover --release（MCP 工具：agentdesk_takeover release=true）。"
                 : "观看模式已开启：输入命令被拒绝（这是只看不动的状态，防止误操作）。"
-                  + "人工接管期间本来就是这样的；要交回给 agent 操作，先 agentdesk-cli watch --off。";
+                  + "人工接管期间本来就是这样的；要交回给 agent 操作，先关掉观看模式：agentdesk-cli watch --off（MCP：agentdesk_watch enabled=false）。";
             return JsonSerializer.Serialize(new ResponseDto(false, message), JsonOptions);
         }
 
@@ -400,7 +403,7 @@ internal sealed class IpcServer
         {
             _log("拒绝危险动作：" + command);
             return JsonSerializer.Serialize(new ResponseDto(false,
-                risk + " 这是危险动作，确认要执行就加 --allow-dangerous（会记进审计日志）。"), JsonOptions);
+                risk + " 这是危险动作，确认要执行就加 --allow-dangerous（MCP / HTTP：allowDangerous=true）。两种方式都会记进审计日志。"), JsonOptions);
         }
 
         return ExecuteSerialized(command, arguments);
@@ -540,7 +543,7 @@ internal sealed class IpcServer
                 _log($"人工接管 {seconds} 秒" + (reason is null ? string.Empty : "：" + reason));
                 return JsonSerializer.Serialize(new ResponseDto(true,
                     $"人工接管 {seconds} 秒" + (reason is null ? string.Empty : $"（{reason}）")
-                    + "。这期间 agent 的点击/输入会被拒，到点自动交回；提前交回用 agentdesk-cli takeover --release。"),
+                    + "。这期间 agent 的点击/输入会被拒，到点自动交回；提前交回用 agentdesk-cli takeover --release（MCP：agentdesk_takeover release=true）。"),
                     JsonOptions);
             }
 

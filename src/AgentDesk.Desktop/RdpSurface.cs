@@ -73,6 +73,33 @@ internal sealed class RdpSurface : IDisposable
         _control.Enabled = enabled;
     }
 
+    /// <summary>
+    /// 父级尺寸/边距变了之后，强制把 ActiveX 子窗口按宿主客户区重排一次。
+    /// AxHost 不认识 WPF 的布局，不推一把的话画面会停在旧位置（表现为"贴左上、右边黑"）。
+    /// </summary>
+    public void ResyncBounds()
+    {
+        try
+        {
+            var host = Host;
+            if (host.ActualWidth < 1 || host.ActualHeight < 1)
+            {
+                return;
+            }
+
+            _control.SuspendLayout();
+            _control.Dock = WinForms.DockStyle.None;
+            _control.Bounds = new System.Drawing.Rectangle(
+                0, 0, (int)Math.Max(1, host.ActualWidth), (int)Math.Max(1, host.ActualHeight));
+            _control.Dock = WinForms.DockStyle.Fill;
+            _control.ResumeLayout(true);
+        }
+        catch (Exception ex)
+        {
+            App.Log("ResyncBounds 失败：" + ex.Message);
+        }
+    }
+
     public bool Connect(int width, int height, out string? error)
     {
         error = null;

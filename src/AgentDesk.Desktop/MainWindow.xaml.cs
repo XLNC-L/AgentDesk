@@ -51,7 +51,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _surface = new RdpSurface();
-        SurfaceSlot.Content = _surface.Host;
+        SurfaceSlot.Children.Add(_surface.Host);
+        SurfaceSlot.SizeChanged += (_, _) => RelayoutSurface();
 
         ApplyButtonIcons();
         ApplyWatchUi();
@@ -60,6 +61,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _timer.Start();
         _ = PollAsync();
         App.Log("主窗口已打开，开始轮询后台服务");
+    }
+
+    /// <summary>
+    /// 画面永远铺满内容区（SmartSizing 拉伸），没有 letterbox 黑边。
+    /// 尺寸变化后要再把 ActiveX 子窗口推一次，否则窗口缩小时画面会留在旧位置。
+    /// </summary>
+    private void RelayoutSurface()
+    {
+        if (_surface is null)
+        {
+            return;
+        }
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _surface?.ResyncBounds();
+        }), DispatcherPriority.Loaded);
     }
 
     // ---------------------------------------------------------------- 状态轮询
@@ -165,6 +183,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             ShowOverlay("正在连接画面…", "后台服务已经把子会话拉起来了，画面正在接入。", null);
         }
+
+        UpdateBadge();
     }
 
     private static string StateText(string state) => state switch
@@ -497,30 +517,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         Topmost = TopmostItem.IsChecked;
         TopmostItem.IsChecked = Topmost;
-    }
-
-    private void OnFillClick(object sender, RoutedEventArgs e)
-    {
-        // 嵌入之后「填充」就是让控件撑满内容区；关掉则保持 16:9 居中留边。
-        if (_surface is null)
-        {
-            return;
-        }
-
-        if (FillItem.IsChecked)
-        {
-            SurfaceSlot.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch;
-            SurfaceSlot.VerticalContentAlignment = VerticalAlignment.Stretch;
-            _surface.Host.Width = double.NaN;
-            _surface.Host.Height = double.NaN;
-        }
-        else
-        {
-            SurfaceSlot.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Center;
-            SurfaceSlot.VerticalContentAlignment = VerticalAlignment.Center;
-            _surface.Host.Width = 1152;
-            _surface.Host.Height = 648;
-        }
     }
 
     private void OnBadgeClick(object sender, RoutedEventArgs e)

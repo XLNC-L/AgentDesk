@@ -55,13 +55,13 @@
                             <ui:SymbolIcon x:Name="MenuIcon" Symbol="Settings24" FontSize="16" />
                         </ui:Button.Icon>
                         <ui:Button.ContextMenu>
-                            <ContextMenu x:Name="MainMenu" Placement="Bottom">
+                            <ContextMenu x:Name="MainMenu" Placement="Bottom"
+                                         Foreground="{DynamicResource AdTextPrimary}"
+                                         Background="{DynamicResource AdCardBackground}">
                                 <MenuItem x:Name="SettingsItem" Header="设置…" Click="OnSettingsClick" />
                                 <Separator />
                                 <MenuItem x:Name="TopmostItem" Header="窗口置顶" IsCheckable="True"
                                           Click="OnTopmostClick" />
-                                <MenuItem x:Name="FillItem" Header="画面填充" IsCheckable="True" IsChecked="True"
-                                          Click="OnFillClick" />
                                 <MenuItem x:Name="BadgeItem" Header="状态层" IsCheckable="True" IsChecked="True"
                                           Click="OnBadgeClick" />
                                 <MenuItem x:Name="ShotFolderItem" Header="打开截图目录"
@@ -84,7 +84,7 @@
                 Background="{DynamicResource AdSurfaceBackground}"
                 BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1">
             <Grid>
-                <ContentControl x:Name="SurfaceSlot" />
+                <Grid x:Name="SurfaceSlot" />
 
                 <Grid x:Name="OverlayMask" Background="{DynamicResource AdOverlayMask}">
                     <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="10"

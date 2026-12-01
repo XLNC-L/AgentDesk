@@ -65,6 +65,17 @@ public static class Commands
     /// <summary>把本机文件放进子会话可访问的位置。参数：<c>{"from":"...","to":"..."}</c></summary>
     public const string PushFile = "pushFile";
 
+    /// <summary>
+    /// 把控制权交给人工（或交回）。参数：<c>{"released":false,"seconds":120,"reason":"..."}</c>
+    /// <para>
+    /// 交接期间 agent 的输入命令一律被拒，到点自动交回；和长期开关 <see cref="WatchMode"/> 是两件事。
+    /// </para>
+    /// </summary>
+    public const string Takeover = "takeover";
+
+    /// <summary>读动作审计日志。参数：<c>{"tail":20}</c></summary>
+    public const string Audit = "audit";
+
     /// <summary>滚轮。参数：<c>{"x":0,"y":0,"delta":120}</c>（正数向上、负数向下）</summary>
     public const string AgentWheel = "agentWheel";
 
@@ -109,7 +120,11 @@ public sealed record StatusDto(
     string? LastAction = null,
     long LastActionAtUnixMs = 0,
     string? ClientName = null,
-    long ClientAtUnixMs = 0);
+    long ClientAtUnixMs = 0,
+    string? Owner = null,
+    long OwnerUntilUnixMs = 0,
+    string? OwnerReason = null,
+    int QueuedCommands = 0);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

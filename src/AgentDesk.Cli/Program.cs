@@ -26,7 +26,7 @@ internal static class Program
     /// <summary>只看不动的命令：不需要报名字，因为不会在画面旁留下"谁在操作"。</summary>
     private static readonly HashSet<string> ReadOnly = new(StringComparer.OrdinalIgnoreCase)
     {
-        "status", "windows", "uia", "wait", "env", "whoami", "help",
+        "status", "windows", "uia", "wait", "env", "whoami", "help", "audit",
     };
 
     private static int Main(string[] args)
@@ -226,6 +226,7 @@ internal static class Program
                 {
                     from = Path.GetFullPath(from),
                     to = line.Get("to"),
+                    allowDangerous = line.Has("allow-dangerous"),
                 }, null);
             }
 
@@ -297,6 +298,7 @@ internal static class Program
                         wait = line.Has("wait")
                             ? (line.Get("wait") is { Length: > 0 } raw && int.TryParse(raw, out var ms) ? ms : 3000)
                             : 0,
+                        allowDangerous = line.Has("allow-dangerous"),
                     }, null);
             }
 
@@ -304,16 +306,30 @@ internal static class Program
                 return (Commands.Start, null, null);
 
             case "logoff":
-                return (Commands.Logoff, null, null);
+                return (Commands.Logoff, new { allowDangerous = line.Has("allow-dangerous") }, null);
 
             case "shutdown":
-                return (Commands.Shutdown, null, null);
+                return (Commands.Shutdown, new { allowDangerous = line.Has("allow-dangerous") }, null);
 
             case "watch":
             {
                 var on = !line.Has("off");
                 return (Commands.WatchMode, new { enabled = on }, null);
             }
+
+            case "takeover":
+            {
+                var released = line.Has("release") || line.Has("off");
+                return (Commands.Takeover, new
+                {
+                    released,
+                    seconds = line.Has("for") ? line.GetInt("for", 120) : 120,
+                    reason = line.Get("reason"),
+                }, null);
+            }
+
+            case "audit":
+                return (Commands.Audit, new { tail = line.Has("tail") ? line.GetInt("tail", 20) : 20 }, null);
 
             case "block":
             {
@@ -733,6 +749,11 @@ internal static class Program
             return ExitOk;
         }
 
+        if (command == Commands.Audit)
+        {
+            return PrintAudit(root);
+        }
+
         var ok = !root.TryGetProperty("ok", out var okValue) || okValue.ValueKind != JsonValueKind.False;
         var message = root.TryGetProperty("message", out var messageValue) ? messageValue.GetString() : null;
 
@@ -746,12 +767,109 @@ internal static class Program
         return ExitFailed;
     }
 
+    private static int PrintAudit(JsonElement root)
+    {
+        var message = Text(root, "message");
+        if (!root.TryGetProperty("data", out var data))
+        {
+            Console.Out.WriteLine(string.IsNullOrWhiteSpace(message) ? "没有审计记录" : message);
+            return ExitOk;
+        }
+
+        var path = Text(data, "path");
+        Console.Out.WriteLine($"审计日志  {path}");
+
+        if (!data.TryGetProperty("lines", out var lines) || lines.ValueKind != JsonValueKind.Array)
+        {
+            return ExitOk;
+        }
+
+        var count = 0;
+        foreach (var entry in lines.EnumerateArray())
+        {
+            count++;
+            if (!TryReadAuditLine(entry.GetString(), out var at, out var caller, out var command,
+                    out var ok, out var text, out var elapsed))
+            {
+                Console.Out.WriteLine("  " + entry.GetString());
+                continue;
+            }
+
+            var time = DateTimeOffset.TryParse(at, out var parsed) ? parsed.ToLocalTime().ToString("HH:mm:ss") : at;
+            var mark = ok ? "✓" : "✗";
+            Console.Out.WriteLine($"  {time}  {mark}  {caller}  {CommandText.Describe(command)}  {elapsed}ms"
+                                  + (string.IsNullOrWhiteSpace(text) ? string.Empty : "  " + text));
+        }
+
+        if (count == 0)
+        {
+            Console.Out.WriteLine("  （还没有记录）");
+        }
+
+        return ExitOk;
+    }
+
+    private static bool TryReadAuditLine(string? json, out string at, out string caller, out string command,
+        out bool ok, out string? text, out long elapsed)
+    {
+        at = string.Empty;
+        caller = string.Empty;
+        command = string.Empty;
+        ok = true;
+        text = null;
+        elapsed = 0;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            at = Text(root, "at") ?? string.Empty;
+            caller = Text(root, "caller") ?? "匿名调用方";
+            command = Text(root, "command") ?? string.Empty;
+            ok = Bool(root, "ok");
+            text = Text(root, "message");
+            elapsed = root.TryGetProperty("elapsedMs", out var ms) && ms.ValueKind == JsonValueKind.Number
+                ? ms.GetInt64()
+                : 0;
+            return command.Length > 0;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private static void PrintStatus(JsonElement root)
     {
         Console.Out.WriteLine($"状态      {StateText(Text(root, "state"))}");
         Console.Out.WriteLine($"会话      {Text(root, "childSessionId")}");
         Console.Out.WriteLine($"输入屏蔽  {(Bool(root, "inputBlocked") ? "开" : "关")}");
         Console.Out.WriteLine($"观看模式  {(Bool(root, "watchMode") ? "开" : "关")}");
+
+        var owner = Text(root, "owner");
+        if (owner == "human")
+        {
+            var until = root.TryGetProperty("ownerUntilUnixMs", out var untilValue)
+                        && untilValue.ValueKind == JsonValueKind.Number
+                ? untilValue.GetInt64()
+                : 0;
+            var left = until > 0
+                ? Math.Max(0, (until - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000)
+                : 0;
+            var reason = Text(root, "ownerReason");
+            Console.Out.WriteLine($"控制权    人在操作，还剩 {left} 秒自动交回"
+                                  + (string.IsNullOrWhiteSpace(reason) ? string.Empty : $"（{reason}）"));
+        }
+
+        if (root.TryGetProperty("queuedCommands", out var queued) && queued.ValueKind == JsonValueKind.Number
+            && queued.GetInt32() > 0)
+        {
+            Console.Out.WriteLine($"排队      {queued.GetInt32()} 个操作正在等前面的做完");
+        }
 
         var client = Text(root, "clientName");
         if (!string.IsNullOrWhiteSpace(client))
@@ -859,8 +977,15 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   logoff                              注销当前会话
   shutdown                            让后台服务退出（会先注销）
   watch  [--off]                      开/关观看模式（只读，键鼠进不去）
+  takeover [--for 120] [--reason "…"] 把控制权交给人工 N 秒，到点自动交回
+  takeover --release                  立刻交回给 agent
+  audit  [--tail 20]                  看最近谁做了什么（审计日志）
   block  [--off]                      开/关输入屏蔽（挡本机键鼠进子会话）
   env                                 环境自检
+
+危险动作
+  logoff / shutdown / push 到系统目录 / 跑 .ps1 .bat .cmd .vbs .js .hta .msi .reg
+  默认拒绝。确认要执行就加 --allow-dangerous（会写进审计日志）。
 
 坐标
   --x / --y 是子会话桌面上的像素坐标，左上角为 0,0。

@@ -7,6 +7,7 @@ using System.Text.Json;
 using AgentDesk.Core;
 using AgentDesk.Core.Contract;
 using AgentDesk.Host.Agent;
+using AgentDesk.Host.Safety;
 using AgentDesk.Session;
 using AgentDesk.Session.Interop;
 
@@ -38,6 +39,19 @@ internal sealed class IpcServer
     private Task? _loop;
     private volatile bool _watchMode;
 
+    private readonly AuditLog _audit;
+
+    /// <summary>控制权租约到期时刻（UTC ticks）。大于当前时刻就表示"人在操作"。</summary>
+    private long _ownerUntilTicks;
+
+    private string? _ownerReason;
+
+    /// <summary>输入类命令的排队锁：多个 agent 同时点击时按顺序来，别把两串动作搅在一起。</summary>
+    private readonly SemaphoreSlim _inputGate = new(1, 1);
+
+    /// <summary>正在等这把锁的命令数，status 会报出去。</summary>
+    private int _queued;
+
     /// <summary>纯粹的查询类命令：不算"agent 干了什么"，不参与最近动态。</summary>
     private static readonly HashSet<string> QueryCommands = new(StringComparer.Ordinal)
     {
@@ -48,6 +62,7 @@ internal sealed class IpcServer
         Commands.EnvironmentCheck,
         Commands.WatchMode,
         Commands.SetInputBlock,
+        Commands.Audit,
     };
 
     /// <summary>会产生可见结果的动作：状态层优先显示这一条，而不是"又在移动鼠标"。</summary>
@@ -104,6 +119,11 @@ internal sealed class IpcServer
         _log = log;
         _shutdown = shutdown;
         _shotDirectory = shotDirectory;
+        _audit = new AuditLog(
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AgentDesk", "logs", "audit.jsonl"),
+            log);
     }
 
     public void Start()
@@ -214,7 +234,7 @@ internal sealed class IpcServer
                                 : null;
                             quiet = command is Commands.AgentMove or Commands.AgentWheel;
                             RecordClient(ReadOnlyCommands.Contains(command) ? null : caller);
-                            response = Dispatch(command, arguments);
+                            response = Dispatch(command, arguments, caller);
                         }
                     }
                     catch (Exception ex)
@@ -309,30 +329,130 @@ internal sealed class IpcServer
             Encoding.UTF8.GetBytes(_token));
     }
 
-    private string Dispatch(string command, JsonElement arguments)
+    private string Dispatch(string command, JsonElement arguments, string? caller = null)
     {
         // 高频输入命令不逐条落日志：一次落盘就是一次同步文件写，几十次/秒会直接拖慢手感。
-        if (command is not (Commands.AgentMove or Commands.AgentWheel))
+        if (!DangerPolicy.IsNoise(command))
         {
             _log("IPC 命令：" + command);
         }
 
         RecordActivity(command);
 
-        // 观看模式下 Host 自己兜底拦截，客户端就算绕过界面也发不进去。
-        if (_watchMode && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentDrag
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var response = Invoke(command, arguments, caller);
+        started.Stop();
+
+        // 审计只记会改状态的：查询和高频移动不写，否则日志一天就上百兆。
+        if (!DangerPolicy.IsNoise(command) && !DangerPolicy.IsQuery(command))
+        {
+            var ok = true;
+            string? message = null;
+            try
+            {
+                using var parsed = JsonDocument.Parse(response);
+                ok = !parsed.RootElement.TryGetProperty("ok", out var okValue)
+                     || okValue.ValueKind != JsonValueKind.False;
+                message = parsed.RootElement.TryGetProperty("message", out var messageValue)
+                    ? messageValue.GetString()
+                    : null;
+            }
+            catch (JsonException)
+            {
+                // 解析不了就按成功记，审计不该因为格式问题丢行。
+            }
+
+            _audit.Write(caller, command, arguments.ValueKind == JsonValueKind.Undefined ? null : arguments.GetRawText(),
+                ok, message, started.ElapsedMilliseconds);
+        }
+
+        return response;
+    }
+
+    private string Invoke(string command, JsonElement arguments, string? caller)
+    {
+        // 观看模式和人工接管都是"人在操作"，agent 一律不许动手。
+        var humanUntil = Volatile.Read(ref _ownerUntilTicks);
+        var humanOwned = humanUntil > DateTime.UtcNow.Ticks;
+        if ((_watchMode || humanOwned) && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentDrag
                 or Commands.AgentType or Commands.AgentKey or Commands.AgentClipboardSet)
         {
             if (command is not Commands.AgentMove)
             {
                 _log("观看模式拒绝输入命令：" + command);
             }
-            return JsonSerializer.Serialize(
-                new ResponseDto(false, "观看模式已开启：输入命令被拒绝（这是只看不动的状态，防止误操作）。"
-                                      + "人工接管期间本来就是这样的；要交回给 agent 操作，先 agentdesk-cli watch --off。"),
-                JsonOptions);
+
+            var message = humanOwned
+                ? $"人工正在操作，输入被拒绝。还剩 {Math.Max(1, (humanUntil - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerSecond)} 秒自动交回"
+                  + (_ownerReason is null ? string.Empty : $"（原因：{_ownerReason}）")
+                  + "。要立刻拿回控制权：agentdesk-cli takeover --release。"
+                : "观看模式已开启：输入命令被拒绝（这是只看不动的状态，防止误操作）。"
+                  + "人工接管期间本来就是这样的；要交回给 agent 操作，先 agentdesk-cli watch --off。";
+            return JsonSerializer.Serialize(new ResponseDto(false, message), JsonOptions);
         }
 
+        // 危险动作：掀会话、写系统目录、跑脚本。要显式确认。
+        var allowDangerous = arguments.ValueKind == JsonValueKind.Object
+                             && arguments.TryGetProperty("allowDangerous", out var allow)
+                             && allow.ValueKind == JsonValueKind.True;
+        var risk = DangerPolicy.Refuse(command, arguments, allowDangerous);
+        if (risk is not null)
+        {
+            _log("拒绝危险动作：" + command);
+            return JsonSerializer.Serialize(new ResponseDto(false,
+                risk + " 这是危险动作，确认要执行就加 --allow-dangerous（会记进审计日志）。"), JsonOptions);
+        }
+
+        return ExecuteSerialized(command, arguments);
+    }
+
+    /// <summary>要按顺序执行的命令：一次点击是一对 down/up，两串动作交错就会点出怪东西。</summary>
+    private static readonly HashSet<string> SerializedCommands = new(StringComparer.Ordinal)
+    {
+        Commands.AgentClick,
+        Commands.AgentDrag,
+        Commands.AgentType,
+        Commands.AgentKey,
+        Commands.AgentClipboardSet,
+        Commands.PushFile,
+        Commands.AgentShell,
+    };
+
+    private string ExecuteSerialized(string command, JsonElement arguments)
+    {
+        if (!SerializedCommands.Contains(command))
+        {
+            return Execute(command, arguments);
+        }
+
+        Interlocked.Increment(ref _queued);
+        try
+        {
+            if (!_inputGate.Wait(TimeSpan.FromSeconds(15)))
+            {
+                var ahead = Math.Max(1, Volatile.Read(ref _queued) - 1);
+                return JsonSerializer.Serialize(new ResponseDto(false,
+                    $"前面还有 {ahead} 个操作在排队，等了 15 秒还没轮到（通常是有个点击/输入卡住了）。"
+                    + "等一下重试；要是反复超时，用 agentdesk-cli status 看是不是有别的 agent 占着。"), JsonOptions);
+            }
+
+            try
+            {
+                return Execute(command, arguments);
+            }
+            finally
+            {
+                _inputGate.Release();
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _queued);
+        }
+    }
+
+    private string Execute(string command, JsonElement arguments)
+    {
         switch (command)
         {
             case Commands.Status:
@@ -352,6 +472,8 @@ internal sealed class IpcServer
                     clientAt = _lastClientAt;
                 }
 
+                var ownerUntil = Volatile.Read(ref _ownerUntilTicks);
+                var humanOwned = ownerUntil > DateTime.UtcNow.Ticks;
                 var status = new StatusDto(
                     _controller.State.ToString(),
                     (int)_controller.ChildSessionId,
@@ -364,7 +486,13 @@ internal sealed class IpcServer
                     lastAction,
                     lastActionAt,
                     clientName,
-                    clientAt);
+                    clientAt,
+                    Owner: humanOwned ? "human" : "agent",
+                    OwnerUntilUnixMs: humanOwned
+                        ? new DateTimeOffset(ownerUntil, TimeSpan.Zero).ToUnixTimeMilliseconds()
+                        : 0,
+                    OwnerReason: humanOwned ? _ownerReason : null,
+                    QueuedCommands: Volatile.Read(ref _queued));
                 return JsonSerializer.Serialize(status, JsonOptions);
 
             case Commands.WatchMode:
@@ -388,6 +516,50 @@ internal sealed class IpcServer
                 return JsonSerializer.Serialize(
                     new ResponseDto(applied, applied ? null : "输入状态未改变（会话未就绪或提权不足）"),
                     JsonOptions);
+
+            case Commands.Takeover:
+            {
+                var released = arguments.ValueKind == JsonValueKind.Object
+                               && arguments.TryGetProperty("released", out var releasedValue)
+                               && releasedValue.ValueKind == JsonValueKind.True;
+                if (released)
+                {
+                    Volatile.Write(ref _ownerUntilTicks, 0);
+                    _ownerReason = null;
+                    _log("控制权已交回 agent");
+                    return JsonSerializer.Serialize(new ResponseDto(true, "已交回给 agent，输入命令恢复。"), JsonOptions);
+                }
+
+                var seconds = arguments.ValueKind == JsonValueKind.Object
+                              && arguments.TryGetProperty("seconds", out var secondsValue)
+                    ? Math.Clamp(secondsValue.GetInt32(), 5, 3600)
+                    : 120;
+                var reason = OptionalString(arguments, "reason");
+                Volatile.Write(ref _ownerUntilTicks, DateTime.UtcNow.AddSeconds(seconds).Ticks);
+                _ownerReason = reason;
+                _log($"人工接管 {seconds} 秒" + (reason is null ? string.Empty : "：" + reason));
+                return JsonSerializer.Serialize(new ResponseDto(true,
+                    $"人工接管 {seconds} 秒" + (reason is null ? string.Empty : $"（{reason}）")
+                    + "。这期间 agent 的点击/输入会被拒，到点自动交回；提前交回用 agentdesk-cli takeover --release。"),
+                    JsonOptions);
+            }
+
+            case Commands.Audit:
+            {
+                var tail = arguments.ValueKind == JsonValueKind.Object
+                           && arguments.TryGetProperty("tail", out var tailValue)
+                    ? tailValue.GetInt32()
+                    : 20;
+                var lines = _audit.Tail(tail);
+                return JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    message = lines.Count == 0
+                        ? $"审计日志还没有记录（{_audit.FilePath}）"
+                        : $"最近 {lines.Count} 条（{_audit.FilePath}）",
+                    data = new { path = _audit.FilePath, lines },
+                }, JsonOptions);
+            }
 
             case Commands.Snapshot:
                 // Host 的 RDP 窗口已被移到屏幕外，只用来维持会话；真实画面一律取子会话里的 Agent 抓屏。

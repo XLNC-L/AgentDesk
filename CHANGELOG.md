@@ -30,6 +30,10 @@
 - Host 新增 `agentDrag` / `agentClipboardGet` / `agentClipboardSet` / `pushFile` 转发；拖拽与写剪贴板纳入观看模式拦截，拖拽/写剪贴板/投文件计入"最近动作"
 - `CommandText` 补 `agentDrag`（正在拖拽）、`agentClipboardGet` / `Set`（正在读写剪贴板）、`pushFile`（正在投放文件）、`agentUia`（正在读控件树）
 - 状态偏离正常时，返回里直接说清并给下一步，不再只回一句「失败」：坐标越界拒绝执行并给出桌面范围；点击/拖拽/滚动回执带上落点窗口名（点到桌面时明说"可能点空了"）；抓图全黑时提示可能没登录/锁屏/安全桌面（`brightness` 也进了 `data`）；`shell` 不带 `--wait` 也检测秒退，退出码非 0 直接判失败；`uia --window` 没匹配到时标注"已退回整个桌面"；观看模式拒绝时给出 `watch --off`；会话未就绪/已注销提示 `status` + `start`；`start` 在会话已在运行时回成功而不是报错
+- 协作层：`takeover`（`--for 秒` / `--reason`）把控制权交给人工，到点自动交回，`--release` 立刻交回；接管期间 agent 的点击/拖拽/输入/写剪贴板被拒，回执带"还剩几秒自动交回（原因）"和交回命令；`status` 新增 `owner` / `ownerUntilUnixMs` / `ownerReason` / `queuedCommands`
+- 审计日志：动作类命令落 `%LOCALAPPDATA%\AgentDesk\logs\audit.jsonl`（调用方、命令、参数、成功与否、消息、耗时；参数与消息各截 300 字并压成一行），4 MB 自动轮转到 `.1`；`agentdesk-cli audit [--tail N]` 按人话打印
+- 危险动作准入（`DangerPolicy`）：`logoff`、`shutdown`、往 Windows/System/Program Files/启动目录投文件、`shell` 跑 `.ps1 .bat .cmd .vbs .js .hta .msi .reg`，默认拒绝并说明原因；确认要执行加 `--allow-dangerous`
+- 输入类命令排队（`SemaphoreSlim`）：点击/拖拽/输入/按键/写剪贴板/投文件/启动程序串行执行，避免两串动作交错点出怪结果；等超过 15 秒回"前面还有 N 个操作在排队"，排队数进 `status`
 - 异常消息里不再糊异常类名：参数错、状态错这类直接把说明文字给调用方（`ArgumentException: …` 前缀已去掉）
 - `uia` 输出头部带上 `桌面 2560x1440（表里的 x,y 就是桌面像素，可直接给 click / drag）`，省得再被截图的缩放比例误导
 - `capture` 返回里带尺寸：`图 1280x720，桌面 2560x1440（缩放 0.5）`，并明说"图上坐标 ×2 才是 `--x/--y`"；`--json` 额外给 `width` / `height` / `desktopWidth` / `desktopHeight` / `scale`，MCP / HTTP 调用方不必自己猜缩放关系

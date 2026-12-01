@@ -49,6 +49,8 @@ agentdesk-cli status
 | `logoff` | — | 注销当前会话 |
 | `shutdown` | — | 后台服务退出（先注销） |
 | `watch` | `--off` | 观看模式：只读，键鼠进不去 |
+| `takeover` | `--for 120` `--reason "…"` / `--release` | 把控制权交给人工 N 秒（到点自动交回），或立刻交回 |
+| `audit` | `--tail 20` | 最近谁做了什么，按人话打印 |
 | `block` | `--off` | 输入屏蔽：挡本机键鼠进子会话 |
 | `env` | — | 环境自检 |
 
@@ -153,6 +155,62 @@ agentdesk-cli shell --path cmd.exe --args "/c dir" --wait 3000   # 退出码 + s
 | 观看模式下动手 | `输入命令被拒绝（这是只看不动的状态）…要交回给 agent 操作，先 agentdesk-cli watch --off` |
 | 会话没起来 / 已注销 | `子会话还没就绪，Agent 没连进来。先 agentdesk-cli start…` / `Agent 连接已断开（子会话可能已注销）…` |
 | 会话已经在跑还去 start | 不报错：`会话已经在跑（子会话 17），直接用就行，不用重建。` |
+
+## 人在操作，就把手拿开
+
+`agentdesk-cli takeover --for 120 --reason "我来调一下窗口"`
+
+接了这条，接下来 120 秒里 agent 的点击、拖拽、输入、按键、写剪贴板全部被拒，回执会告诉你还剩几秒：
+
+```
+人工正在操作，输入被拒绝。还剩 59 秒自动交回（原因：我来调一下窗口）。要立刻拿回控制权：agentdesk-cli takeover --release。
+```
+
+到点自动交回，不用管；想提前拿回来就 `takeover --release`。
+
+`status` 里能看到现在归谁：
+
+```
+控制权    人在操作，还剩 59 秒自动交回（我来调一下窗口）
+```
+
+## 谁做了什么，能查
+
+动作类命令都会落一行审计，位置 `%LOCALAPPDATA%\AgentDesk\logs\audit.jsonl`（4 MB 轮转到 `.1`）。移动鼠标、滚动、纯查询不记，否则一天就上百兆。
+
+```powershell
+agentdesk-cli audit --tail 20
+```
+
+```
+审计日志  C:\Users\XLNC\AppData\Local\AgentDesk\logs\audit.jsonl
+  23:25:45  ✓  Doubao Code  正在启动程序  2250ms  已启动 cmd.exe（pid=52796）退出码 0
+  23:25:48  ✓  Doubao Code  正在点击  3213ms  已点击 (400,300) → 「无标题 - Notepad」
+```
+
+## 危险动作要确认
+
+下面这些默认被拒，返回里说明原因：
+
+- `logoff`、`shutdown` —— 掀会话 / 停服务
+- `push` 的目标落在 `Windows`、`System32`、`Program Files`、启动目录
+- `shell` 跑 `.ps1` `.bat` `.cmd` `.vbs` `.js` `.hta` `.msi` `.reg`
+
+确实要做就加 `--allow-dangerous`，它会连同调用方一起写进审计：
+
+```powershell
+agentdesk-cli shutdown --allow-dangerous
+```
+
+## 排队
+
+点击、拖拽、输入、按键、写剪贴板、投文件、起程序是一条一条来的 —— 一次点击是一对按下/抬起，两串动作交错会点出怪东西。多个 agent 同时动手时后面的会等，`status` 里显示：
+
+```
+排队      1 个操作正在等前面的做完
+```
+
+等超过 15 秒会直接回失败，告诉你前面还有几个卡着。
 
 ## 谁在操作
 

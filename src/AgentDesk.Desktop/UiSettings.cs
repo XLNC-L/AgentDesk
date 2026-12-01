@@ -20,8 +20,6 @@ public sealed class UiSettings
 
     public bool BadgeOn { get; set; } = true;
 
-    public bool BadgeBottomLeft { get; set; }
-
     /// <summary>画面固定 16:9：窗口怎么缩放都不变形，比例不对时用背景留边。</summary>
     public bool LockAspect { get; set; } = true;
 
@@ -99,7 +97,6 @@ public sealed class UiSettings
         ShowIcons = ShowIcons,
         IconOnly = IconOnly,
         BadgeOn = BadgeOn,
-        BadgeBottomLeft = BadgeBottomLeft,
         LockAspect = LockAspect,
         FillScreen = FillScreen,
         DesktopSize = DesktopSize,
@@ -112,10 +109,10 @@ public sealed class UiSettings
         ShowIcons = other.ShowIcons;
         IconOnly = other.IconOnly;
         BadgeOn = other.BadgeOn;
-        BadgeBottomLeft = other.BadgeBottomLeft;
         LockAspect = other.LockAspect;
         FillScreen = other.FillScreen;
         DesktopSize = other.DesktopSize;
         AdaptiveScale = other.AdaptiveScale;
     }
 }
+

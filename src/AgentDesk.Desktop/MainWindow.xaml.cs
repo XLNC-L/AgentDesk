@@ -37,7 +37,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private int _deskToken;
     private bool _deskApplied;
     private bool _autoHostTried;
-    private int _lastRdpState = -1;
     public MainWindow()
     {
         InitializeComponent();
@@ -441,13 +440,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         SetDot(_surface?.IsConnected == true ? GreenDot : AmberDot);
-
-        var rdpState = _surface?.State ?? -1;
-        if (rdpState != _lastRdpState)
-        {
-            _lastRdpState = rdpState;
-            App.Log($"画面状态 {rdpState}（host={status.State}）");
-        }
 
         if (_paused)
         {
@@ -1205,4 +1197,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 }
+
+
 

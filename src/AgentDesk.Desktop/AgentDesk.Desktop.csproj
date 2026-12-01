@@ -8,6 +8,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Platforms>x64</Platforms>
+    <!-- 走 sln 构建时别再把产物丢进 bin\x64，和直接 build csproj 保持同一个输出目录 -->
+    <AppendPlatformToOutputPath>false</AppendPlatformToOutputPath>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>AgentDesk</AssemblyName>
     <RootNamespace>AgentDesk.Desktop</RootNamespace>
@@ -32,3 +34,4 @@
   </ItemGroup>
 
 </Project>
+

@@ -4,7 +4,7 @@
 
 Windows 只有一个交互桌面（一个输入队列），所以"让路"在应用层是做不到的。AgentDesk 走的是系统层隔离：给 agent 一个**真正的 Windows 子会话**（child session），它有自己的屏幕、指针和焦点队列，agent 在里面用真实的 `SendInput` 操作，主桌面完全不受影响。
 
-> 状态：P0–P3 已完成并逐项验收；画面为 RDP 原生渲染（不再抓帧传输），支持画中画与人工接管。先读 [已知限制](docs/limitations.md)，那里写着这条路绕不开的三件事。
+> 状态：P0–P5 已完成并逐项验收；画面为 RDP 原生渲染（不再抓帧传输），控制台是 WPF + Fluent 2，画面真嵌在窗口布局里，支持人工接管。先读 [已知限制](docs/limitations.md)，那里写着这条路绕不开的三件事。
 
 ## 为什么需要它
 
@@ -21,12 +21,9 @@ Windows 只有一个交互桌面（一个输入队列），所以"让路"在应�
 
 ```
 ┌──────────────────────── 主会话 (console) ────────────────────────┐
-│  AgentDesk.App   WinUI 3 控制台（普通权限）                        │
-│        │                     │ 环回 TCP + 令牌 JSON                │
-│  AgentDesk.Surface           │                                     │
-│  无边框顶层窗口 + RDP 控件    │                                     │
-│  （画面由 RDP 解码绘制）      │                                     │
-│        │                     │                                     │
+│  AgentDesk.exe   WPF 控制台（requireAdministrator，Fluent 2）      │
+│    └ WindowsFormsHost + MsRdpClient10：子会话画面真嵌进窗口布局     │
+│        │  环回 TCP + 令牌 JSON（IPC）                             │
 │  AgentDesk.Host  提权常驻：开子会话 / 拉起 / 屏蔽输入 / 注销        │
 └───────────────────────────────────────────────────────────────────┘
                               │ 环回 RDP（ConnectToChildSession）
@@ -38,10 +35,10 @@ Windows 只有一个交互桌面（一个输入队列），所以"让路"在应�
 
 分层原则：
 
-- **提权从门口开始**：`AgentDesk.App` 的清单里写的是 `requireAdministrator`——双击就由系统弹"是否允许"，不点「是」进程根本起不来（运行时还有一道兜底提示）。`AgentDesk.Host` 由它直接拉起，继承管理员令牌，所以全程只弹这一次 UAC，不会中途再要一次。
+- **提权从门口开始**：`AgentDesk.exe` 的清单里写的是 `requireAdministrator`——双击就由系统弹"是否允许"，不点「是」进程根本起不来（运行时还有一道兜底提示）。`AgentDesk.Host` 由它直接拉起，继承管理员令牌，所以全程只弹这一次 UAC，不会中途再要一次。
 - **agent 在会话内**：注入和采集都由会话内的 daemon 执行，主端不模拟输入。
 - **人看画面走 RDP 原生渲染，agent 取画面走抓屏**：人眼要的是流畅和真彩色，RDP 自己解码最合适；agent 要的是稳定的像素输入，用会话内 `BitBlt` 抓图。
-- **画面必须放在顶层窗口里**：WinUI 3 的合成层会把子 HWND 盖黑（见 `docs/adr/0003`），所以画面是独立进程贴上去的一块窗口，不是嵌进布局的元素。
+- **控制台必须是 WPF**：WinUI 3 的合成层会把子 HWND 盖黑（见 `docs/adr/0003`），而 WPF 的 `WindowsFormsHost` 能让 ActiveX 控件跟着布局一起动、一起裁——画面是真的嵌在窗口里，不是另开一扇窗贴上去。
 
 ## 目录
 
@@ -51,8 +48,7 @@ src/
   AgentDesk.Session/ 子会话 API、计划任务拉起器、RDP 宿主、会话控制器
   AgentDesk.Host/    提权常驻进程（IPC 服务端）
   AgentDesk.Agent/   子会话内 daemon
-  AgentDesk.Surface/ 画面进程：无边框顶层窗口 + RDP 控件 + 鼠标转发
-  AgentDesk.App/     WinUI 3 控制台
+  AgentDesk.Desktop/ WPF 控制台：内嵌 RDP 画面、设置抽屉、环境自检
 docs/                架构、限制、ADR
 ```
 
@@ -62,22 +58,18 @@ docs/                架构、限制、ADR
 
 - Windows 10 1809 及以上 / Windows 11，**专业版或更高**（家庭版无法承载子会话）
 - .NET SDK 8.0+
-- 构建 WinUI 3 需要能访问 nuget.org（`Microsoft.WindowsAppSDK`）
 
 ```powershell
 dotnet build AgentDesk.sln -c Release
 ```
 
-控制台是 `requireAdministrator`：双击（或从命令行启动）都会请求一次管理员权限，这是必须的——建子会话、把原生画面贴到桌面，普通权限一律被系统拒绝。点「否」就不会启动。提权之后 `AgentDesk.Host` 由控制台直接继承管理员令牌拉起，不再弹第二次 UAC。
+控制台是 `requireAdministrator`：双击（或从命令行启动）都会请求一次管理员权限，这是必须的——建子会话、把原生画面嵌进窗口，普通权限一律被系统拒绝。点「否」就不会启动。提权之后 `AgentDesk.Host` 由控制台直接继承管理员令牌拉起，不再弹第二次 UAC。
 
 ## 使用
 
 ```powershell
-# 提权启动 Host，创建并保持一个子会话
-AgentDesk.Host.exe
-
-# 普通权限启动控制台
-AgentDesk.App.exe
+# 双击桌面快捷方式即可；它会在需要时自动拉起后台服务，也可以手动：
+AgentDesk.exe
 ```
 
 Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.Agent.exe`。
@@ -96,7 +88,7 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 状态 -> Running
 ```
 
-`AgentDesk.App`（普通权限 WinUI 3）能读写状态、截图、屏蔽输入、注销，全部经由环回 TCP 通道完成。踩过的四个坑已写进代码注释：
+控制台（当时还是 WinUI 3 版）能读写状态、截图、屏蔽输入、注销，全部经由环回 TCP 通道完成。踩过的四个坑已写进代码注释：
 
 - `Connected` 属性是 VT_I4 不是 VT_BOOL，直接当 `bool` 判会永远 false（表现为"会话建出来了但一直等待超时"）。
 - `SmartSizing` 属于 `AdvancedSettings*`，设在 RDP 控件本身会报 `DISP_E_UNKNOWNNAME`。
@@ -119,9 +111,9 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 
 这些输入事件发生在子会话的窗口站，主桌面的鼠标键盘不受影响——这也是纯 UIA / 窗口消息路线拿不到的能力。
 
-### P2 实测记录：控制台
+### P2 实测记录：控制台（历史记录，P5 已重写为 WPF 控制台）
 
-控制台是"看着分身干活"的那一层。窗口骨架照 BetterGI 桌面分身来：自绘标题栏 + 黑底画面 + 居中状态卡，全部用 Fluent 主题资源（`TextFillColor*`、`AccentFillColor*`、Mica）。
+控制台是"看着分身干活"的那一层。窗口骨架照 BetterGI 桌面分身来：自绘标题栏 + 黑底画面 + 居中状态卡，全部用 Fluent 主题资源（`TextFillColor*`、`AccentFillColor*`、Mica）。下面这版是 WinUI 3 实现，P5 换成 WPF 后功能都在，只是换了壳。
 
 | 功能 | 怎么实现 | 实测证据 |
 | --- | --- | --- |
@@ -150,7 +142,9 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 | 出问题时要自己翻文档找原因 | 控制中心加「环境自检」，8 项检查一屏列完，`blocking` / `warning` / `notice` 三档颜色 | `environment` 返回 `Windows 10 Pro（Professional）build 26300`、`fDenyTSConnections=0`、`TermService 正在运行`、子会话 31 被识别为"Host 自己正在用的" |
 | 关掉子会话能力后能不能自助修 | 该项标 `fixable`，点「修复」调 `environmentFix` 重新开启，再自动重拉报告 | 提权关掉开关 → 面板出现告警「子会话能力 未开启：建不出子会话」+ 修复链接（`p3-2-env-warning.png`）；点修复后该行变绿、`status.childSessionsEnabled=true`（`p3-2-env-fixed.png`） |
 
-### P4 实测记录：原生画面与画中画（第 3 轮）
+### P4 实测记录：原生画面与画中画（历史记录，P5 收口为内嵌画面）
+
+> 这一段里的 `AgentDesk.Surface.exe`（独立无边框顶层窗口贴画面）在 P5 已退役：控制台改 WPF 后 `WindowsFormsHost` 能把 RDP 控件直接放进布局，不再需要另开一扇窗，也不再需要跨进程搬位置。
 
 | 场景 | 怎么处理 | 实测证据 |
 | --- | --- | --- |
@@ -182,7 +176,8 @@ Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.
 - [x] **P2** WinUI 3 控制台：实时预览、点击控制、观看模式、窗口开关、快捷键下发
 - [x] **P3** 稳定性：环境自检自愈、孤儿会话清理、Failed 后自动重走启动流程
 - [x] **P4** 原生画面：RDP 控件独立窗口渲染、鼠标自接再注入、画中画、拖边框尺寸下限、输入链路降延迟
-- [ ] **P5** 扩展：WGC 增量帧（agent 侧）、键盘接管（拖拽/中键）、多实例（受"每用户一子会话"限制）、录制回放
+- [x] **P5** 控制台收口：WPF + `WindowsFormsHost` 把画面真嵌进布局；设置改右侧浮层抽屉（被盖住那条用 `SetWindowRgn` 裁掉）；画面自适应缩放（会话分辨率钉住，缩放交给 RDP 客户端）；铺满裁切；会话分辨率档位；只显示图标；状态层徽标落到状态栏
+- [ ] **P6** 扩展：给外部 agent 的命令行入口（`capture` / `click` / `type` / `key` / `shell`）、WGC 增量帧、多实例（受"每用户一子会话"限制）、录制回放
 
 ## 许可与致谢
 

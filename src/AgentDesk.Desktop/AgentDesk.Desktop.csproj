@@ -14,6 +14,7 @@
     <AssemblyName>AgentDesk</AssemblyName>
     <RootNamespace>AgentDesk.Desktop</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\AgentDesk.ico</ApplicationIcon>
     <!-- 仓库根开了 InvariantGlobalization，但 WPF-UI 的模板要对 Language 求值，
          需要完整的 CultureInfo（否则弹框一出来就报 Cannot find non-neutral culture） -->
     <InvariantGlobalization>false</InvariantGlobalization>
@@ -31,6 +32,13 @@
 
   <ItemGroup>
     <PackageReference Include="WPF-UI" Version="4.3.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 同一个 ico 既当 exe 图标，也当窗口图标（标题栏 / 任务栏 / Alt+Tab 一致） -->
+    <Resource Include="Assets\AgentDesk.ico" />
+    <Resource Include="Assets\AgentDesk-48.png" />
+    <Resource Include="Assets\AgentDesk-256.png" />
   </ItemGroup>
 
 </Project>

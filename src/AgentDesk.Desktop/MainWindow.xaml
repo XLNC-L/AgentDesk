@@ -3,6 +3,7 @@
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  Title="AgentDesk" Width="1300" Height="830" MinWidth="820" MinHeight="520"
+                 Icon="Assets/AgentDesk.ico"
                  WindowStartupLocation="CenterScreen"
                  ExtendsContentIntoTitleBar="True"
                  WindowBackdropType="Mica"
@@ -25,7 +26,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Title="AgentDesk" ShowMinimize="True" ShowMaximize="True" ShowClose="True">
+        <ui:TitleBar Grid.Row="0" Title="" Icon="Assets/AgentDesk-48.png" ShowMinimize="True" ShowMaximize="True" ShowClose="True">
             <ui:TitleBar.TrailingContent>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
                     <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{DynamicResource AdTextTertiary}"
@@ -80,6 +81,15 @@
                 </StackPanel>
             </ui:TitleBar.TrailingContent>
         </ui:TitleBar>
+
+        <!-- 标题栏自己也画一遍图标：WPF-UI 的 TitleBar.Icon 在自绘标题栏下不落位，这里叠一层只读元素 -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left"
+                    Margin="14,0,0,0" IsHitTestVisible="False">
+            <Image Source="Assets/AgentDesk-48.png" Width="16" Height="16"
+                   RenderOptions.BitmapScalingMode="HighQuality" />
+            <TextBlock Text="AgentDesk" Margin="8,0,0,0" VerticalAlignment="Center"
+                       FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AdTextPrimary}" />
+        </StackPanel>
 
         <!-- 画面区：RDP 控件是这里真正的子控件，跟着窗口一起动、一起缩 -->
         <Grid Grid.Row="1" Margin="16,2,16,8">

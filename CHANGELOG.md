@@ -8,6 +8,11 @@
 
 - `agentdesk-cli`：给外部 agent 用的命令行入口（`src/AgentDesk.Cli`，产物 `agentdesk-cli.exe`）。子命令 `status` / `capture` / `click` / `move` / `wheel` / `type` / `key` / `windows` / `shell` / `start` / `logoff` / `shutdown` / `watch` / `block` / `env`，参数名与 IPC 命令一一对应
 - CLI 的 `--client "名字"`（或环境变量 `AGENTDESK_CLIENT`）：外部 agent 自报家门，控制台顶部显示"谁在操作"
+- 调用方自动识别（`ClientDetector`）：显式参数 → `AGENTDESK_CLIENT` → 环境变量指纹（`CLAUDECODE` / `CLAUDE_CODE_*` / `CODEX_*` / `CURSOR_*` / `CLINE_*` / `WINDSURF_*` / `TRAE_*` / `CODEBUDDY_*` / `AIDER_*` / `GEMINI_CLI` / `OPENCODE` / `KIRO_*`）→ 父进程链进程名（`claude` / `codex` / `Cursor` / `Windsurf` / `Trae` / `Qoder` / `Antigravity` / `CodeBuddy` / `Kiro` / `Aider` / `gemini` / `opencode` / `copilot`，`node`、`python`、`pwsh`、`Code.exe` 这类壳子跳过往上找）
+- `tools/install-cli.ps1`：`dotnet publish` 出单文件（约 210 KB），装到 `%LOCALAPPDATA%\AgentDesk\bin` 并写用户 PATH；`-Uninstall` 可完整摘掉
+- `docs/CLI.md`：完整命令表、坐标语义、识别优先级、退出码与常见拒绝情况
+- `docs/agent-skills/claude-code/SKILL.md`：给 Claude Code 的技能描述，复制到 `~/.claude/skills/agentdesk/` 就能用
+- `CommandText`：命令名到人话的映射挪进 Core，控制台顶部与 CLI 的 `status` 共用一份文案
 - `--json` 透出 Host 原始响应；退出码 0 成功 / 1 失败 / 2 用法错误 / 3 后台服务没运行
 - `capture` 默认缩到 1280 宽（2560 原图一张五兆多，agent 看一眼用不上），`--max-width 0` 取原图
 - `IpcClient.SendRaw`：命令行直接把 Host 的响应透出去，不做类型转换

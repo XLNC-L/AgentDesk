@@ -105,6 +105,8 @@ $env:AGENTDESK_CLIENT = "Claude Code"
 
 `--json` 把 Host 的原始响应透出来，适合脚本解析；退出码 0 成功、1 失败、2 用法错误、3 后台服务没运行。
 
+装到 PATH：`.\tools\install-cli.ps1`（打成单文件扔进 `%LOCALAPPDATA%\AgentDesk\bin`，只改当前用户的 PATH）。完整参数见 [docs/CLI.md](docs/CLI.md)，给外部 agent 直接用的技能描述在 [docs/agent-skills/claude-code/SKILL.md](docs/agent-skills/claude-code/SKILL.md)，复制到 `~/.claude/skills/agentdesk/` 即可。
+
 ### P0 实测记录（本机 Windows 10 Pro 26300）
 
 一次完整启动的日志顺序：

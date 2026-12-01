@@ -13,8 +13,6 @@ namespace AgentDesk.Cli;
 /// </summary>
 internal static class Program
 {
-    private const string DefaultClient = "agentdesk-cli";
-
     private const int ExitOk = 0;
     private const int ExitFailed = 1;
     private const int ExitUsage = 2;
@@ -44,9 +42,7 @@ internal static class Program
             return ExitOk;
         }
 
-        var client = line.Get("client")
-                     ?? Environment.GetEnvironmentVariable("AGENTDESK_CLIENT")
-                     ?? DefaultClient;
+        var client = ClientDetector.Detect(line.Get("client"));
 
         var (command, payload, error) = Build(line);
         if (command is null)
@@ -259,7 +255,7 @@ internal static class Program
         var action = Text(root, "lastAction");
         if (!string.IsNullOrWhiteSpace(action))
         {
-            Console.Out.WriteLine($"最近动作  {action}");
+            Console.Out.WriteLine($"最近动作  {CommandText.Describe(action)}");
         }
 
         var error = Text(root, "lastError");

@@ -581,25 +581,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _ => state,
     };
 
-    /// <summary>把 IPC 命令翻成人话：这行字是给人看的，不是给日志看的。</summary>
-    private static string DescribeCommand(string command) => command switch
-    {
-        "agentClick" => "正在点击",
-        "agentType" => "正在输入文字",
-        "agentKey" => "正在按键",
-        "agentMove" => "正在移动鼠标",
-        "agentWheel" => "正在滚动",
-        "agentCapture" => "正在截屏",
-        "agentWindows" => "正在查窗口",
-        "agentShell" => "正在启动程序",
-        "snapshot" => "正在抓帧",
-        "start" => "正在启动会话",
-        "logoff" => "正在注销会话",
-        "watchMode" => "正在切换观看模式",
-        "setInputBlock" => "正在切换输入屏蔽",
-        "environment" or "environmentCheck" or "environmentFix" => "正在环境自检",
-        _ => "正在执行 " + command,
-    };
+    /// <summary>把 IPC 命令翻成人话：这行字是给人看的，不是给日志看的。文案在 Core 里，命令行工具共用。</summary>
+    private static string DescribeCommand(string command) => CommandText.Describe(command);
 
     /// <summary>
     /// 顶部那行"谁在干活"。有外部 agent 接入（它带了自己的 client 名）就报它的名字，

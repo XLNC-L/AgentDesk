@@ -1,0 +1,28 @@
+namespace AgentDesk.Core.Contract;
+
+/// <summary>
+/// 把命令名翻成人话。控制台顶部状态行和命令行工具的 status 都用这一份，
+/// 免得两边各写一套、时间一长就说得不一样。
+/// </summary>
+public static class CommandText
+{
+    public static string Describe(string? command) => command switch
+    {
+        "agentClick" => "正在点击",
+        "agentType" => "正在输入文字",
+        "agentKey" => "正在按键",
+        "agentMove" => "正在移动鼠标",
+        "agentWheel" => "正在滚动",
+        "agentCapture" => "正在截屏",
+        "agentWindows" => "正在查窗口",
+        "agentShell" => "正在启动程序",
+        "snapshot" => "正在抓帧",
+        "start" => "正在启动会话",
+        "logoff" => "正在注销会话",
+        "watchMode" => "正在切换观看模式",
+        "setInputBlock" => "正在切换输入屏蔽",
+        "environment" or "environmentCheck" or "environmentFix" => "正在环境自检",
+        null or "" => "空闲",
+        _ => "正在执行 " + command,
+    };
+}

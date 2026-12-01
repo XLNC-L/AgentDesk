@@ -86,7 +86,8 @@
                     Margin="14,0,0,0" IsHitTestVisible="False">
             <Image Source="Assets/AgentDesk-48.png" Width="30" Height="30"
                    RenderOptions.BitmapScalingMode="HighQuality" />
-            <TextBlock Text="AgentDesk" Margin="10,0,0,0" VerticalAlignment="Center"
+            <!-- 负 margin 抵消字形基线：TextBlock 按文本框居中，字身比图标视觉中心低约 4 px -->
+            <TextBlock Text="AgentDesk" Margin="10,-8,0,0" VerticalAlignment="Center"
                        FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource AdTextPrimary}" />
         </StackPanel>
 

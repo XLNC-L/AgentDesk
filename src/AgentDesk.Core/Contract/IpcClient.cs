@@ -36,6 +36,15 @@ public sealed class IpcClient
         }
     }
 
+    /// <summary>
+    /// 调用方名字。控制台自己用默认值；外部 agent（Claude Code、Codex 之类）接入时自报家门，
+    /// Host 会把它记进状态，控制台顶部就能显示"现在是谁在操作分身"。
+    /// </summary>
+    public string ClientName { get; init; } = IpcClient.ConsoleClient;
+
+    /// <summary>控制台的默认客户端名，Host 用它区分"自己在轮询"和"外部 agent 在动手"。</summary>
+    public const string ConsoleClient = "AgentDesk 控制台";
+
     /// <summary>发送命令并读取单行响应。</summary>
     public TResponse Send<TResponse>(string command, object? arguments = null) where TResponse : class
     {
@@ -51,6 +60,7 @@ public sealed class IpcClient
             token = endpoint.Token,
             command,
             arguments,
+            client = ClientName,
         }, JsonOptions);
 
         var payload = Encoding.UTF8.GetBytes(request + "\n");

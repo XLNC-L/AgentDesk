@@ -68,6 +68,10 @@ internal sealed class IpcServer
     private string? _lastAction;
     private long _lastActionAt;
 
+    /// <summary>最近一个"不是控制台"的调用方（外部 agent 工具名）与时间。控制台轮询不算。</summary>
+    private string? _lastClient;
+    private long _lastClientAt;
+
     public IpcServer(
         SessionController controller,
         AgentChannel agent,
@@ -185,7 +189,11 @@ internal sealed class IpcServer
                         {
                             var command = document.RootElement.GetProperty("command").GetString() ?? string.Empty;
                             var arguments = document.RootElement.TryGetProperty("arguments", out var args) ? args : default;
+                            var caller = document.RootElement.TryGetProperty("client", out var cl) && cl.ValueKind == JsonValueKind.String
+                                ? cl.GetString()
+                                : null;
                             quiet = command is Commands.AgentMove or Commands.AgentWheel;
+                            RecordClient(caller);
                             response = Dispatch(command, arguments);
                         }
                     }
@@ -223,6 +231,25 @@ internal sealed class IpcServer
         catch (Exception ex)
         {
             _log("IPC 会话异常：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 记下"这一条是谁发的"。控制台自己每秒都在轮询，不能让它把外部 agent 的名字冲掉，
+    /// 所以只有非控制台的调用方才落进来。
+    /// </summary>
+    private void RecordClient(string? caller)
+    {
+        if (string.IsNullOrWhiteSpace(caller) ||
+            string.Equals(caller, IpcClient.ConsoleClient, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lock (_activityGate)
+        {
+            _lastClient = caller;
+            _lastClientAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         }
     }
 
@@ -291,12 +318,16 @@ internal sealed class IpcServer
                 long lastCommandAt;
                 string? lastAction;
                 long lastActionAt;
+                string? clientName;
+                long clientAt;
                 lock (_activityGate)
                 {
                     lastCommand = _lastCommand;
                     lastCommandAt = _lastCommandAt;
                     lastAction = _lastAction;
                     lastActionAt = _lastActionAt;
+                    clientName = _lastClient;
+                    clientAt = _lastClientAt;
                 }
 
                 var status = new StatusDto(
@@ -309,7 +340,9 @@ internal sealed class IpcServer
                     lastCommand,
                     lastCommandAt,
                     lastAction,
-                    lastActionAt);
+                    lastActionAt,
+                    clientName,
+                    clientAt);
                 return JsonSerializer.Serialize(status, JsonOptions);
 
             case Commands.WatchMode:

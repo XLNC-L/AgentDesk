@@ -32,21 +32,8 @@ public partial class App : System.Windows.Application
             }
         };
 
-        // 权限闸门：没有管理员就不建主窗口，先把原因讲清楚。
-        if (!ElevationWindow.IsElevated())
-        {
-            Log("未提权启动，显示权限说明");
-            var gate = new ElevationWindow();
-            var elevated = gate.ShowDialog() == true;
-            if (!elevated)
-            {
-                Shutdown();
-            }
-
-            // 提权的话新进程已经拉起来了，这一份到此为止。
-            return;
-        }
-
+        // 权限不再另开一扇窗挡在前面：主窗口照常出来，缺权限的提示在窗口里讲。
+        // 这样有权限的人看到的就是正常界面，一次都不用多点。
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
@@ -100,8 +87,18 @@ public partial class App : System.Windows.Application
     {
         // 界面线程炸了先落盘，不静默退出：控制台崩掉会让人以为会话也断了。
         Log("界面异常：" + e.Exception);
-        System.Windows.MessageBox.Show(e.Exception.Message, "AgentDesk 出错了",
-            System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+
+        // 弹窗走主窗口那一套，和注销确认长得一样；窗口还没建出来才退回系统消息框。
+        if (MainWindow is MainWindow window)
+        {
+            window.ShowError("AgentDesk 出错了", e.Exception.Message);
+        }
+        else
+        {
+            System.Windows.MessageBox.Show(e.Exception.Message, "AgentDesk 出错了",
+                System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+        }
+
         e.Handled = true;
     }
 

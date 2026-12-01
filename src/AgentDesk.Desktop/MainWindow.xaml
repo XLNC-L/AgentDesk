@@ -108,57 +108,55 @@
                     <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="12"
                             Background="{DynamicResource AdCardBackground}"
                             BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
-                            Padding="26,24" Width="470">
+                            Padding="34,26,34,24" Width="478">
                         <StackPanel>
-                            <!-- 图标：圆底 + 一台显示器的符号 -->
-                            <Grid Width="64" Height="64" HorizontalAlignment="Center">
-                                <Ellipse Fill="{DynamicResource AdAccentDim}" />
-                                <ui:SymbolIcon x:Name="OverlayIcon" Symbol="Desktop24" FontSize="28"
-                                               Foreground="{DynamicResource AdAccent}"
-                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Grid>
+                            <!-- 图标：程序自己的应用图标（墨黑圆角底 + 青绿双环），不再用系统符号 -->
+                            <Image x:Name="OverlayIcon" Width="72" Height="72" HorizontalAlignment="Center"
+                                   Source="Assets/AgentDesk-256.png"
+                                   RenderOptions.BitmapScalingMode="HighQuality" />
 
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0">
-                                <Ellipse x:Name="OverlayDot" Width="8" Height="8" Fill="{DynamicResource AdWarnAmber}"
-                                         VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
+                                <Ellipse x:Name="OverlayDot" Width="9" Height="9" Fill="{DynamicResource AdBadRed}"
+                                         VerticalAlignment="Center" Margin="0,0,9,0" />
                                 <TextBlock x:Name="OverlayTitle" Text="桌面分身尚未启动"
-                                           FontSize="17" FontWeight="SemiBold"
+                                           FontSize="19" FontWeight="SemiBold"
                                            Foreground="{DynamicResource AdTextPrimary}" />
                             </StackPanel>
 
-                            <TextBlock x:Name="OverlayBody" Margin="0,9,0,0" TextWrapping="Wrap" TextAlignment="Center"
-                                       LineHeight="20" Foreground="{DynamicResource AdTextSecondary}"
-                                       Text="点下面的「启动并连接」，AgentDesk 会创建独立桌面并建立 RDP 连接。" />
+                            <TextBlock x:Name="OverlayBody" Margin="0,10,0,0" TextWrapping="Wrap" TextAlignment="Center"
+                                       LineHeight="21" FontSize="13.5" Foreground="{DynamicResource AdTextSecondary}"
+                                       Text="点击「启动并连接」，AgentDesk 将创建独立桌面并建立 RDP 连接。" />
 
                             <!-- 诊断框：把现在到底是什么状态摆出来，不用猜 -->
-                            <Border Margin="0,16,0,0" CornerRadius="8" Padding="14,10"
+                            <Border Margin="0,18,0,0" CornerRadius="8" Padding="16,12"
                                     Background="{DynamicResource AdAppBackground}"
                                     BorderBrush="{DynamicResource AdChromeBorder}" BorderThickness="1">
                                 <StackPanel>
-                                    <TextBlock x:Name="OverlayRdp" Text="RDP 未连接" FontSize="13" FontWeight="SemiBold"
+                                    <TextBlock x:Name="OverlayRdp" Text="RDP 未连接" FontSize="14" FontWeight="SemiBold"
                                                Foreground="{DynamicResource AdTextPrimary}" />
-                                    <TextBlock x:Name="OverlaySession" Text="桌面分身会话未创建" FontSize="13"
-                                               Margin="0,3,0,0" Foreground="{DynamicResource AdTextSecondary}" />
-                                    <TextBlock x:Name="OverlayDetail" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"
+                                    <TextBlock x:Name="OverlaySession" Text="桌面分身会话未创建" FontSize="13.5"
+                                               Margin="0,4,0,0" Foreground="{DynamicResource AdTextSecondary}" />
+                                    <TextBlock x:Name="OverlayDetail" FontSize="11.5" Margin="0,7,0,0" TextWrapping="Wrap"
                                                Foreground="{DynamicResource AdTextTertiary}"
-                                               Text="状态: 空闲 | RDP: 未连接 | 会话: 无 | 后台服务: 未运行" />
+                                               Text="状态: 尚未启动 | RDP: 未连接 | 会话: 无 | 后台服务: 未运行" />
                                 </StackPanel>
                             </Border>
 
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,16,0,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
                                 <ui:Button x:Name="OverlayAction" Appearance="Primary" Content="启动并连接"
-                                           MinWidth="132" Visibility="Collapsed" Click="OnOverlayActionClick">
+                                           MinWidth="142" Height="34" Visibility="Collapsed" Click="OnOverlayActionClick">
                                     <ui:Button.Icon>
                                         <ui:SymbolIcon Symbol="Play24" FontSize="15" />
                                     </ui:Button.Icon>
                                 </ui:Button>
-                                <ui:Button x:Name="OverlayHelp" Content="环境自检" MinWidth="104" Margin="10,0,0,0"
-                                           Click="OnEnvCheckClick" />
+                                <ui:Button x:Name="OverlayHelp" Content="环境自检" Appearance="Transparent"
+                                           Height="34" Padding="12,0" Margin="8,0,0,0" Click="OnEnvCheckClick" />
                             </StackPanel>
 
-                            <TextBlock Margin="0,14,0,0" FontSize="11" TextWrapping="Wrap" TextAlignment="Center"
-                                       LineHeight="17" Foreground="{DynamicResource AdTextTertiary}"
-                                       Text="连接成功后，这块区域会换成子会话的真实画面，键鼠可以直接在画面里操作。" />
+                            <TextBlock Margin="0,14,0,0" FontSize="11.5" TextWrapping="Wrap" TextAlignment="Center"
+                                       LineHeight="18" Foreground="{DynamicResource AdTextTertiary}">
+                                连接成功后，这块区域会换成子会话的真实画面。<LineBreak />键鼠可以直接在画面里操作，不用切窗口。
+                            </TextBlock>
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -338,6 +336,66 @@
 
         <!-- ContentDialog 的宿主：所有弹框都从这里出来 -->
         <ui:ContentDialogHost Grid.Row="0" Grid.RowSpan="3" x:Name="DialogHost" />
+
+        <!-- 权限提示层：在主窗口里弹，不另开窗口。只有没管理员令牌时才出现 -->
+        <Grid x:Name="ElevationSheet" Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed"
+              Background="{DynamicResource AdOverlayMask}">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="460" CornerRadius="12"
+                    Background="{DynamicResource AdCardBackground}"
+                    BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
+                    Padding="30,26,30,22">
+                <StackPanel>
+                    <Grid Width="56" Height="56" HorizontalAlignment="Center">
+                        <Ellipse Fill="{DynamicResource AdAccentDim}" />
+                        <ui:SymbolIcon Symbol="ShieldLock24" FontSize="26"
+                                       Foreground="{DynamicResource AdAccent}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock Text="需要管理员权限" FontSize="18" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" Margin="0,14,0,0"
+                               Foreground="{DynamicResource AdTextPrimary}" />
+                    <TextBlock TextWrapping="Wrap" FontSize="13" LineHeight="21" Margin="0,10,0,0"
+                               Foreground="{DynamicResource AdTextSecondary}"
+                               Text="AgentDesk 用 Windows 子会话承载分身，创建它需要管理员令牌。没有权限也能浏览界面，但分身起不来、画面接不进来。" />
+                    <TextBlock x:Name="ElevationError" Visibility="Collapsed" TextWrapping="Wrap"
+                               FontSize="12" Margin="0,8,0,0" Foreground="{DynamicResource AdBadRed}" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+                        <ui:Button Content="先看看界面" MinWidth="104" Click="OnElevationLaterClick" />
+                        <ui:Button Content="以管理员身份启动" Appearance="Primary" MinWidth="146"
+                                   Margin="10,0,0,0" Click="OnElevationNowClick">
+                            <ui:Button.Icon>
+                                <ui:SymbolIcon Symbol="Shield24" FontSize="15" />
+                            </ui:Button.Icon>
+                        </ui:Button>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- 通用弹窗层：注销确认、错误提示等所有对话框都走这里，样式和权限层一致 -->
+        <Grid x:Name="ModalSheet" Grid.Row="0" Grid.RowSpan="3" Visibility="Collapsed"
+              Background="{DynamicResource AdOverlayMask}">
+            <Border HorizontalAlignment="Center" VerticalAlignment="Center" Width="460" CornerRadius="12"
+                    Background="{DynamicResource AdCardBackground}"
+                    BorderBrush="{DynamicResource ControlElevationBorderBrush}" BorderThickness="1"
+                    Padding="30,26,30,22">
+                <StackPanel>
+                    <Grid Width="56" Height="56" HorizontalAlignment="Center">
+                        <Ellipse Fill="{DynamicResource AdAccentDim}" />
+                        <ui:SymbolIcon x:Name="ModalIcon" Symbol="Warning24" FontSize="26"
+                                       Foreground="{DynamicResource AdAccent}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="ModalTitle" FontSize="18" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" Margin="0,14,0,0" TextWrapping="Wrap"
+                               Foreground="{DynamicResource AdTextPrimary}" />
+                    <TextBlock x:Name="ModalBody" TextWrapping="Wrap" FontSize="13" LineHeight="21"
+                               Margin="0,10,0,0" Foreground="{DynamicResource AdTextSecondary}" />
+                    <StackPanel x:Name="ModalButtons" Orientation="Horizontal" HorizontalAlignment="Right"
+                                Margin="0,20,0,0" />
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </ui:FluentWindow>
 

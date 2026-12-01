@@ -10,9 +10,6 @@ using Color = System.Windows.Media.Color;
 using SymbolIcon = Wpf.Ui.Controls.SymbolIcon;
 using SymbolRegular = Wpf.Ui.Controls.SymbolRegular;
 using UiButton = Wpf.Ui.Controls.Button;
-using UiContentDialog = Wpf.Ui.Controls.ContentDialog;
-using UiContentDialogButton = Wpf.Ui.Controls.ContentDialogButton;
-using UiContentDialogResult = Wpf.Ui.Controls.ContentDialogResult;
 
 namespace AgentDesk.Desktop;
 
@@ -37,7 +34,26 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private int _settleToken;
     private int _deskToken;
     private bool _deskApplied;
-    private bool _autoHostTried;
+    /// <summary>
+    /// 当前进程有没有管理员令牌。没有的话子会话建不出来、画面也接不进来，
+    /// 所以这种情况整个界面只留一张"去提权"的卡，别的都别让人误以为能用。
+    /// </summary>
+    private readonly bool _elevated = IsElevatedProcess();
+
+    private static bool IsElevatedProcess()
+    {
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -78,6 +94,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _timer.Start();
         _ = PollAsync();
         App.Log("主窗口已打开，开始轮询后台服务");
+
+        if (!_elevated)
+        {
+            App.Log("未提权：主窗口内提示需要管理员权限");
+            Dispatcher.BeginInvoke(new Action(ShowElevationDialog), DispatcherPriority.ApplicationIdle);
+        }
     }
 
     /// <summary>
@@ -357,27 +379,27 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _polling = true;
         try
         {
+            // 没有管理员令牌时什么都干不了：先别去碰 Host，直接把权限这张卡摆好。
+            if (!_elevated)
+            {
+                ShowElevationOverlay();
+                return;
+            }
+
             var running = await Task.Run(IpcClient.IsHostRunning);
             if (!running)
             {
                 SetDot(GrayDot);
-                SubtitleText.Text = "后台服务未运行";
-                StatusText.Text = "Host 未运行";
+                SubtitleText.Text = "没有 Agent 在操作";
+                StatusText.Text = "后台服务未运行";
 
-                // 双击快捷方式就该有画面，不用先手动去点「启动后台服务」。
-                // 只自动试一次，失败后留给用户点按钮，免得反复拉起。
-                if (!_autoHostTried && !_paused)
-                {
-                    _autoHostTried = true;
-                    App.Log("Host 未运行，自动拉起");
-                    StartHost();
-                }
-
+                // 不自动拉起：初始状态就停在"尚未启动"这张卡上，等用户点「启动并连接」。
+                // 和 BetterGI 的分身面板一致——建会话是有代价的动作，不该背着人做。
                 if (!_paused)
                 {
                     ShowOverlay("桌面分身尚未启动",
-                        "点下面的「启动并连接」，AgentDesk 会创建独立桌面并建立 RDP 连接。",
-                        "启动并连接", dot: GrayDot);
+                        "点击「启动并连接」，AgentDesk 将创建独立桌面并建立 RDP 连接。",
+                        "启动并连接", dot: RedDot);
                 }
 
                 _connectRequested = false;
@@ -409,8 +431,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _lastState = status.State;
         _lastSessionId = status.ChildSessionId;
         var connectedSession = status.ChildSessionId > 0 ? $"会话 {status.ChildSessionId}" : "无子会话";
-        SubtitleText.Text = $"{connectedSession} · {StateText(status.State)}";
-        StatusText.Text = $"后台服务在线 · {StateText(status.State)}";
+
+        // 顶部讲"谁在操作、在干什么"，底部讲连接本身——原来两行都在说"Agent 运行中"，纯重复。
+        SubtitleText.Text = DescribeAgentActivity(status);
+        StatusText.Text = $"后台服务在线 · {connectedSession} · {StateText(status.State)}";
 
         if (_watchMode != status.WatchMode && !_busyWithClick)
         {
@@ -428,6 +452,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (!_paused)
             {
                 ShowOverlay("子会话没起来", status.LastError ?? "后台服务报告了失败，但没有给出原因。", "再试一次", dot: RedDot);
+                ActionText.Text = "会话启动失败";
             }
 
             _connectRequested = false;
@@ -442,9 +467,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _deskApplied = false;
             if (!_paused)
             {
-                ShowOverlay("子会话已注销",
-                    "分身已经关掉了，系统里也不会自己再建一个。点下面的「重新开一个分身」，后台服务会重启并重建会话（约 15 秒）。",
-                    "重新开一个分身", restartHost: true, dot: GrayDot);
+                ActionText.Text = "会话已注销，画面已断开";
+                ShowOverlay("桌面分身已注销",
+                    "点击「重新开一个分身」，AgentDesk 会重启后台服务并重新建立会话（约 15 秒）。",
+                    "重新开一个分身", restartHost: true, dot: RedDot);
+                ApplyLoggedOffDetail();
             }
 
             return;
@@ -456,6 +483,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (!_paused)
             {
                 ShowOverlay("正在准备子会话…", "后台服务正在建会话，建好后会自动连上画面，不用管它。", null, dot: AmberDot);
+                ActionText.Text = "正在准备子会话…";
             }
 
             return;
@@ -494,6 +522,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             _deskApplied = false;
             ShowOverlay("正在连接画面…", "会话已经起来了，RDP 正在把画面接进窗口。", null, dot: AmberDot);
+            ActionText.Text = "正在连接画面…";
         }
 
         UpdateBadge();
@@ -512,6 +541,49 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         "Failed" => "失败",
         _ => state,
     };
+
+    /// <summary>把 IPC 命令翻成人话：这行字是给人看的，不是给日志看的。</summary>
+    private static string DescribeCommand(string command) => command switch
+    {
+        "agentClick" => "正在点击",
+        "agentType" => "正在输入文字",
+        "agentKey" => "正在按键",
+        "agentMove" => "正在移动鼠标",
+        "agentWheel" => "正在滚动",
+        "agentCapture" => "正在截屏",
+        "agentWindows" => "正在查窗口",
+        "agentShell" => "正在启动程序",
+        "snapshot" => "正在抓帧",
+        "start" => "正在启动会话",
+        "logoff" => "正在注销会话",
+        "watchMode" => "正在切换观看模式",
+        "setInputBlock" => "正在切换输入屏蔽",
+        "environment" or "environmentCheck" or "environmentFix" => "正在环境自检",
+        _ => "正在执行 " + command,
+    };
+
+    /// <summary>
+    /// 顶部那行"谁在干活"。有外部 agent 接入（它带了自己的 client 名）就报它的名字，
+    /// 否则就是子会话里那个 AgentDesk.Agent 在执行控制台转发过去的动作。
+    /// </summary>
+    private static string DescribeAgentActivity(StatusDto status)
+    {
+        var who = string.IsNullOrWhiteSpace(status.ClientName) ? "AgentDesk Agent" : status.ClientName!;
+
+        // "看得见结果"的动作优先；没有就退回最近一条命令（比如正在移动鼠标）。
+        var command = status.LastAction ?? status.LastCommand;
+        var at = status.LastAction is not null ? status.LastActionAtUnixMs : status.LastCommandAtUnixMs;
+        if (string.IsNullOrEmpty(command) || at <= 0)
+        {
+            return $"{who} · 空闲";
+        }
+
+        var seconds = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - at) / 1000;
+        var ago = seconds < 1 ? "刚刚"
+            : seconds < 60 ? $"{seconds} 秒前"
+            : $"{seconds / 60} 分钟前";
+        return $"{who} · {DescribeCommand(command)}（{ago}）";
+    }
 
     // ---------------------------------------------------------------- 画面
 
@@ -564,6 +636,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void ShowOverlay(string title, string body, string? actionText, bool restartHost = false,
         Brush? dot = null)
     {
+        // 弹窗正在等用户回答时先不摆卡片：两层半透明叠一起看不清，关掉后下一轮 poll 会补上。
+        if (_modalTcs is not null)
+        {
+            return;
+        }
+
         OverlayTitle.Text = title;
         OverlayBody.Text = body;
         OverlayDot.Fill = dot ?? AmberDot;
@@ -576,6 +654,93 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // 遮罩是 WPF 元素，盖不住真正的 HWND。没画面的时候必须把它藏起来，
         // 否则裸的 ActiveX 白底会顶在最上面，提示卡片根本看不见。
         SetSurfaceHostVisible(false);
+    }
+
+    // ---------------------------------------------------------------- 权限
+
+    /// <summary>没有管理员令牌时，画面区只摆这一张卡：说清原因，给一个去提权的按钮。</summary>
+    private void ShowElevationOverlay(string? error = null)
+    {
+        SetDot(RedDot);
+        SubtitleText.Text = "没有 Agent 在操作";
+        StatusText.Text = "缺少管理员权限";
+        ActionText.Text = "没有管理员权限：分身建不出来";
+
+        // 弹层开着的时候别再摆一遍卡片：两块内容一样，叠在一起只剩乱。
+        if (ElevationSheet.Visibility == Visibility.Visible)
+        {
+            OverlayMask.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (!_paused)
+        {
+            ShowOverlay("需要管理员权限",
+                error ?? "创建子会话要用管理员权限。没有权限也能打开控制台，但分身建不出来、画面也接不进来。",
+                "以管理员身份启动", dot: RedDot);
+        }
+
+        // ShowOverlay 会把诊断行刷成通用状态，这里换成权限视角的三行。
+        OverlayRdp.Text = "当前权限：标准用户";
+        OverlaySession.Text = "无法创建子会话";
+        OverlayDetail.Text = "状态: 未授权 | RDP: 未连接 | 会话: 无 | 后台服务: 未启动";
+    }
+
+    /// <summary>进窗口时弹一次，讲清为什么需要管理员；关掉之后卡片还在，随时能点。</summary>
+    private void ShowElevationDialog()
+    {
+        ElevationError.Visibility = Visibility.Collapsed;
+        ElevationSheet.Visibility = Visibility.Visible;
+        OverlayMask.Visibility = Visibility.Collapsed;
+        App.Log("权限弹层已打开");
+    }
+
+    private void OnElevationLaterClick(object sender, RoutedEventArgs e)
+    {
+        App.Log("点了先看看界面，收起权限弹层");
+        ElevationSheet.Visibility = Visibility.Collapsed;
+        ShowElevationOverlay();
+    }
+
+    private void OnElevationNowClick(object sender, RoutedEventArgs e) => RunElevated();
+
+    /// <summary>以管理员身份重开一个自己，然后把当前这个（没权限的）关掉。</summary>
+    private void RunElevated()
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe))
+        {
+            ElevationError.Text = "找不到自身路径，没法提权重启。从资源管理器里再双击一次吧。";
+            ElevationError.Visibility = Visibility.Visible;
+            return;
+        }
+
+        try
+        {
+            var startInfo = new System.Diagnostics.ProcessStartInfo(exe)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = System.IO.Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
+            };
+            System.Diagnostics.Process.Start(startInfo);
+            App.Log("已请求以管理员身份重启");
+            System.Windows.Application.Current.Shutdown();
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            // UAC 上点了「否」：留在界面里，把结果说清楚，别假装成功。
+            App.Log("用户取消了 UAC，未启动分身");
+            ElevationError.Text = "已取消提权。没有管理员权限就建不出子会话，所以分身不会启动——随时可以再试。";
+            ElevationError.Visibility = Visibility.Visible;
+            ShowElevationOverlay();
+        }
+        catch (Exception ex)
+        {
+            App.Log("提权重启失败：" + ex);
+            ElevationError.Text = "提权失败：" + ex.Message;
+            ElevationError.Visibility = Visibility.Visible;
+        }
     }
 
     /// <summary>把"现在到底什么状态"写进卡片里的诊断框，免得只剩一句干等。</summary>
@@ -601,9 +766,28 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
+    /// <summary>
+    /// 注销后的诊断行要照实说：Host 那边状态还没轮询过来的时候，
+    /// 直接读 status 会写出"RDP 已连接 · 会话 9"这种自相矛盾的话。
+    /// </summary>
+    private void ApplyLoggedOffDetail()
+    {
+        OverlayRdp.Text = "RDP 未连接";
+        OverlaySession.Text = "桌面分身会话已注销";
+        OverlayDetail.Text = $"状态: 已注销 | RDP: 未连接 | 会话: 无 | " +
+                             $"后台服务: {(IpcClient.IsHostRunning() ? "在线" : "未运行")}";
+    }
+
     private void SetSurfaceHostVisible(bool visible)
     {
         if (_surface is null)
+        {
+            return;
+        }
+
+        // 弹窗开着的时候画面控件必须一直藏着：它是独立 HWND，永远画在 WPF 之上，
+        // 放回来就把遮罩和卡片一起盖掉了。等弹窗关掉再恢复。
+        if (visible && _modalTcs is not null)
         {
             return;
         }
@@ -1084,27 +1268,75 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     /// <summary>
-    /// 弹框前先把 RDP 控件藏起来：它是真正的 HWND，WPF 的遮罩和弹框盖不住它。
+    /// 全程序唯一的弹窗入口：和权限层同一套样子（遮罩 + 圆底图标 + 标题 + 正文 + 右对齐按钮）。
+    /// 返回 true 表示点了主按钮。调用方必须 await——弹窗是模态的，别让后面的逻辑抢跑。
     /// </summary>
-    private async Task<UiContentDialogResult> ShowDialogAsync(UiContentDialog dialog)
+    private Task<bool> ShowModalAsync(string title, string body, string primaryText,
+        string? secondaryText = null, SymbolRegular icon = SymbolRegular.Warning24)
     {
-        var restore = _surface is not null && !_paused && _surface.Host.Visibility == Visibility.Visible;
-        if (restore)
+        // 万一同一个动作被点了两次，先让上一个按"取消"收场，别叠罗汉。
+        _modalTcs?.TrySetResult(false);
+
+        var tcs = new TaskCompletionSource<bool>();
+        _modalTcs = tcs;
+
+        ModalIcon.Symbol = icon;
+        ModalTitle.Text = title;
+        ModalBody.Text = body;
+        ModalButtons.Children.Clear();
+
+        if (secondaryText is not null)
         {
-            _surface!.Host.Visibility = Visibility.Collapsed;
+            var secondary = new UiButton
+            {
+                Content = secondaryText,
+                MinWidth = 104,
+                HorizontalAlignment = HorizontalAlignment.Right,
+            };
+            secondary.Click += (_, _) => CloseModal(false);
+            ModalButtons.Children.Add(secondary);
         }
 
-        try
+        var primary = new UiButton
         {
-            return await dialog.ShowAsync();
-        }
-        finally
+            Content = primaryText,
+            Appearance = Wpf.Ui.Controls.ControlAppearance.Primary,
+            MinWidth = 120,
+            Margin = new Thickness(secondaryText is null ? 0 : 10, 0, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        primary.Click += (_, _) => CloseModal(true);
+        ModalButtons.Children.Add(primary);
+
+        // RDP 是真正的 HWND，WPF 的遮罩盖不住它，只能先藏起来。
+        SetSurfaceHostVisible(false);
+        OverlayMask.Visibility = Visibility.Collapsed;
+        ModalSheet.Visibility = Visibility.Visible;
+        return tcs.Task;
+    }
+
+    private void CloseModal(bool result)
+    {
+        ModalSheet.Visibility = Visibility.Collapsed;
+        var tcs = _modalTcs;
+        _modalTcs = null;
+
+        // 画面还连着就把 RDP 控件放回来，不然关个弹窗画面就没了。
+        if (_surface?.IsConnected == true && !_paused && OverlayMask.Visibility != Visibility.Visible)
         {
-            if (restore && _surface is not null)
-            {
-                _surface.Host.Visibility = Visibility.Visible;
-            }
+            SetSurfaceHostVisible(true);
         }
+
+        tcs?.TrySetResult(result);
+    }
+
+    /// <summary>给异常兜底用：主窗口在就弹同一套样子，不在才退回系统消息框。</summary>
+    public void ShowError(string title, string body)
+    {
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            await ShowModalAsync(title, body, "知道了", null, SymbolRegular.ErrorCircle24);
+        });
     }
 
     private void OnTopmostClick(object sender, RoutedEventArgs e)
@@ -1179,9 +1411,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private async void OnLogoffClick(object sender, RoutedEventArgs e)
     {
-        var answer = MessageBox.Show("注销当前子会话？子会话里的程序会被关掉。", "AgentDesk",
-            MessageBoxButton.OKCancel, MessageBoxImage.Warning);
-        if (answer != MessageBoxResult.OK)
+        var confirmed = await ShowModalAsync("注销这个分身？",
+            "子会话里的程序会被一起关掉，之后要重新建一个会话（约 15 秒）。",
+            "注销", "取消", SymbolRegular.SignOut24);
+        if (!confirmed)
         {
             return;
         }
@@ -1193,13 +1426,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Logoff));
             if (response?.Ok == true)
             {
-                ActionText.Text = "已注销子会话";
+                ActionText.Text = "会话已注销，画面已断开";
+                StatusText.Text = "后台服务在线 · 无子会话 · 已注销";
                 SetDot(AmberDot);
 
                 // 不等下一次轮询：注销是用户亲手点的，卡片必须当场换掉。
-                ShowOverlay("子会话已注销",
-                    "分身已经关掉了，系统里也不会自己再建一个。点下面的「重新开一个分身」，后台服务会重启并重建会话（约 15 秒）。",
-                    "重新开一个分身", restartHost: true, dot: GrayDot);
+                ShowOverlay("桌面分身已注销",
+                    "点击「重新开一个分身」，AgentDesk 会重启后台服务并重新建立会话（约 15 秒）。",
+                    "重新开一个分身", restartHost: true, dot: RedDot);
+                ApplyLoggedOffDetail();
             }
             else
             {
@@ -1217,6 +1452,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (_paused)
         {
             OnPauseClick(sender, e);
+            return;
+        }
+
+        // 卡片上的按钮在没权限时就是"去提权"，不是"启动分身"。
+        if (!_elevated)
+        {
+            RunElevated();
             return;
         }
 
@@ -1263,6 +1505,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private bool _busyWithClick;
 
+    /// <summary>当前在等的那个模态弹窗（同一时间只允许一个）。</summary>
+    private TaskCompletionSource<bool>? _modalTcs;
+
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         _timer.Stop();
@@ -1276,6 +1521,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 }
+
+
+
+
+
 
 
 

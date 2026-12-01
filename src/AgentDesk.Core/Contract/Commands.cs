@@ -69,13 +69,19 @@ public static class Commands
     public const string AgentShell = "agentShell";
 }
 
-/// <summary>状态快照。</summary>
+/// <summary>
+/// 状态快照。
 /// <para>
-/// 后四个字段是给画中画状态层用的"最近动态"：<see cref="LastCommand"/> 是最近一条有意义的命令
+/// 后四个字段是给状态层用的"最近动态"：<see cref="LastCommand"/> 是最近一条有意义的命令
 /// （含 <c>agentMove</c> / <c>agentWheel</c> 这类高频动作，它们不落日志但会更新这里），
 /// <see cref="LastAction"/> 是最近一条"看得见结果"的动作（点击、输入、截屏、启动程序…）。
 /// 时间戳统一是 Unix 毫秒，Surface 自己算"几秒前"，不用跟着刷新频率抖。
 /// </para>
+/// <para>
+/// <see cref="ClientName"/> 是最近一个"不是控制台"的调用方（外部 agent 工具名），
+/// 没接外部 agent 时为 null；控制台顶部据此显示"谁在操作"。
+/// </para>
+/// </summary>
 public sealed record StatusDto(
     string State,
     int ChildSessionId,
@@ -86,7 +92,9 @@ public sealed record StatusDto(
     string? LastCommand = null,
     long LastCommandAtUnixMs = 0,
     string? LastAction = null,
-    long LastActionAtUnixMs = 0);
+    long LastActionAtUnixMs = 0,
+    string? ClientName = null,
+    long ClientAtUnixMs = 0);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

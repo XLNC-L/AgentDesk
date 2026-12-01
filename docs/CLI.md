@@ -28,6 +28,7 @@ agentdesk-cli status
 | 命令 | 参数 | 作用 |
 | --- | --- | --- |
 | `status` | — | 会话、Agent、输入屏蔽、观看模式、谁在操作 |
+| `whoami` | — | 这次调用被认成谁、凭什么认出来的 |
 | `capture` | `--out 路径` `--max-width N` | 抓子会话画面，stdout 输出图片路径 |
 | `click` | `--x` `--y` `--button left\|right\|middle` | 点一下 |
 | `move` | `--x` `--y` | 移动指针 |
@@ -63,22 +64,30 @@ agentdesk-cli click --x 800 --y 520
 1. `--client "Claude Code"`
 2. 环境变量 `AGENTDESK_CLIENT`
 3. 环境变量指纹（`CLAUDECODE`、`CLAUDE_CODE_*`、`CODEX_*`、`CURSOR_*`、`CLINE_*`、`WINDSURF_*`、`TRAE_*`、`CODEBUDDY_*`、`AIDER_*`、`GEMINI_CLI`、`OPENCODE`、`KIRO_*`）
-4. 父进程链的进程名（`claude`、`codex`、`Cursor`、`Windsurf`、`Trae`、`Qoder`、`Antigravity`、`CodeBuddy`、`Kiro`、`Aider`、`gemini`、`opencode`、`copilot`；`node`/`python`/`pwsh`/`cmd`/`Code.exe` 这类壳子会跳过继续往上找）
-5. 都没有就叫 `agentdesk-cli`——看到这个名字就说明调用方没自报家门
+4. 父进程链的进程名（`claude`、`codex`、`Cursor`、`Windsurf`、`Trae`、`Qoder`、`Antigravity`、`CodeBuddy`、`Kiro`、`Aider`、`gemini`、`opencode`、`copilot`；`node`/`python`/`pwsh`/`cmd`/`Code.exe` 这类壳子会跳过继续往上找，最多 6 层）
 
-只读命令（`status`、`windows`、`env`）不更新这个名字，所以 agent 中途查状态不会把真名冲掉。
+**四级都没认出来时，动手的命令直接不执行**，退出码 `4`，并告诉你三种署名方式。这条是故意的：控制台顶部要写"谁在操作"，与其显示一个没意义的占位名，不如让调用方把名字说清楚。
+
+觉得规定太死可以 `--anonymous`，它会以"匿名调用方"的身份执行，控制台照样显示得出来。
+
+```powershell
+agentdesk-cli whoami        # 看这次被认成谁、依据是什么
+```
+
+只读命令（`status`、`windows`、`env`、`whoami`）不需要署名，也不会更新这个名字，所以 agent 中途查状态不会把真名冲掉。
 
 ## 输出与退出码
 
 - 默认输出人话，成功时 stdout 就是结果值（例如图片路径、窗口表）
 - `--json` 原样透出 Host 的响应，给脚本解析
-- 退出码：`0` 成功 · `1` 失败 · `2` 用法错误 · `3` 后台服务没运行
+- 退出码：`0` 成功 · `1` 失败 · `2` 用法错误 · `3` 后台服务没运行 · `4` 没报名字
 
 ## 会被拒绝的情况
 
 - 观看模式开着：所有输入类命令返回 `ok:false`，"观看模式只读"
 - 输入屏蔽开着：只挡本机物理键鼠，agent 通道不受影响
 - 子会话已注销：先 `start`，或去控制台点「重新开一个分身」
+- 退出码 `4`：没报名字，见上一节
 
 ## 典型一轮
 

@@ -17,6 +17,13 @@ internal static class Program
     private const int ExitFailed = 1;
     private const int ExitUsage = 2;
     private const int ExitNoHost = 3;
+    private const int ExitNoName = 4;
+
+    /// <summary>只看不动的命令：不需要报名字，因为不会在画面旁留下"谁在操作"。</summary>
+    private static readonly HashSet<string> ReadOnly = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "status", "windows", "env", "whoami", "help",
+    };
 
     private static int Main(string[] args)
     {
@@ -42,7 +49,13 @@ internal static class Program
             return ExitOk;
         }
 
-        var client = ClientDetector.Detect(line.Get("client"));
+        if (line.Command == "whoami")
+        {
+            PrintWhoami(line);
+            return ExitOk;
+        }
+
+        var identity = ClientDetector.Identify(line.Get("client"));
 
         var (command, payload, error) = Build(line);
         if (command is null)
@@ -52,6 +65,19 @@ internal static class Program
             return ExitUsage;
         }
 
+        // 动手的命令必须报名字：控制台顶部那行要写清"谁在操作"，匿名调用等于让人看天书。
+        if (identity.Name is null && !ReadOnly.Contains(line.Command) && !line.Has("anonymous"))
+        {
+            Console.Error.WriteLine("认不出你是谁，这条命令先不执行。");
+            Console.Error.WriteLine("报个名字再试，三选一：");
+            Console.Error.WriteLine("  agentdesk-cli " + line.Command + " … --client \"你的工具名\"");
+            Console.Error.WriteLine("  $env:AGENTDESK_CLIENT = \"你的工具名\"   （设一次，之后都算你的）");
+            Console.Error.WriteLine("  确实不想署名：加 --anonymous");
+            Console.Error.WriteLine("看看现在被认成了什么：agentdesk-cli whoami");
+            return ExitNoName;
+        }
+
+        var client = identity.Name ?? ClientDetector.AnonymousName;
         string raw;
         try
         {
@@ -196,6 +222,20 @@ internal static class Program
         }
     }
 
+    /// <summary>告诉调用方"你现在被认成谁、凭什么"，排查识别问题时用。</summary>
+    private static void PrintWhoami(CommandLine line)
+    {
+        var who = ClientDetector.Identify(line.Get("client"));
+        if (who.Name is null)
+        {
+            Console.Out.WriteLine("调用方  认不出来（没有 --client、没有 AGENTDESK_CLIENT，父进程链里也没有认识的 agent）");
+            Console.Out.WriteLine("动手的命令会被拒绝；报个名字就能过，或者加 --anonymous 明确不署名。");
+            return;
+        }
+
+        Console.Out.WriteLine($"调用方  {who.Name}（{who.Source}）");
+    }
+
     private static int Report(CommandLine line, string command, string raw)
     {
         if (line.Has("json"))
@@ -319,8 +359,13 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
 用法
   agentdesk-cli <命令> [参数] [--client "谁在用"] [--json]
 
+  --client 报名字。不写也行：会看环境变量指纹和父进程名自动认；
+  实在认不出来，动手的命令不会执行（退出码 4），免得控制台顶部显示一串没意义的字。
+  看看现在被认成谁：agentdesk-cli whoami
+
 命令
   status                              看会话与 Agent 状态
+  whoami                              看这次调用被认成谁、凭什么
   capture [--out 路径] [--max-width N] 抓一张子会话画面，输出图片路径（默认缩到 1280 宽）
   click  --x N --y N [--button left|right|middle]
   move   --x N --y N
@@ -341,7 +386,12 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   先用 capture 抓一张图，量好位置再点。
 
 退出码
-  0 成功 / 1 失败 / 2 用法错误 / 3 后台服务没运行
+  0 成功 / 1 失败 / 2 用法错误 / 3 后台服务没运行 / 4 没报名字
+
+署名
+  --client "Claude Code"              只对这一次有效
+  $env:AGENTDESK_CLIENT="Claude Code" 设一次，之后所有调用都算这个
+  --anonymous                         明确不署名（显示成"匿名调用方"）
 """);
     }
 }

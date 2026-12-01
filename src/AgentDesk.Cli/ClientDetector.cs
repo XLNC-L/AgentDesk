@@ -16,6 +16,12 @@ internal static class ClientDetector
 {
     private const string Fallback = "agentdesk-cli";
 
+    /// <summary>调用方明确选择不署名时用的名字。</summary>
+    public const string AnonymousName = "匿名调用方";
+
+    /// <summary>调用方身份：名字可能为 null（认不出来），<see cref="Source"/> 说明依据，便于排查。</summary>
+    public sealed record Identity(string? Name, string Source);
+
     /// <summary>环境变量指纹：键名 → 工具名。这些变量是各家 CLI 自己往子进程里传的。</summary>
     private static readonly (string Prefix, string Name)[] EnvironmentMarks =
     {
@@ -63,20 +69,36 @@ internal static class ClientDetector
         "code", "code-insiders", "devenv",
     };
 
-    public static string Detect(string? explicitName)
+    /// <summary>
+    /// 认出调用方，并说明是怎么认出来的。
+    /// <para>
+    /// <see cref="Identity.Name"/> 为 null 表示"认不出来"——命令行要拿这个当拒绝的理由，
+    /// 而不是随手编一个名字糊过去。
+    /// </para>
+    /// </summary>
+    public static Identity Identify(string? explicitName)
     {
         if (!string.IsNullOrWhiteSpace(explicitName))
         {
-            return explicitName.Trim();
+            return new Identity(explicitName.Trim(), "命令行 --client");
         }
 
         var declared = Environment.GetEnvironmentVariable("AGENTDESK_CLIENT");
         if (!string.IsNullOrWhiteSpace(declared))
         {
-            return declared.Trim();
+            return new Identity(declared.Trim(), "环境变量 AGENTDESK_CLIENT");
         }
 
-        return FromEnvironment() ?? FromProcessTree() ?? Fallback;
+        var fingerprinted = FromEnvironment();
+        if (fingerprinted is not null)
+        {
+            return new Identity(fingerprinted, "环境变量指纹");
+        }
+
+        var (process, depth) = FromProcessTree();
+        return process is not null
+            ? new Identity(process, $"父进程链第 {depth} 层")
+            : new Identity(null, "认不出来");
     }
 
     private static string? FromEnvironment()
@@ -96,34 +118,34 @@ internal static class ClientDetector
         return null;
     }
 
-    private static string? FromProcessTree()
+    private static (string? Name, int Depth) FromProcessTree()
     {
         try
         {
             var pid = Environment.ProcessId;
-            for (var depth = 0; depth < 6; depth++)
+            for (var depth = 1; depth <= 6; depth++)
             {
                 var parent = ParentOf(pid);
                 if (parent <= 4)
                 {
-                    return null;
+                    return (null, depth);
                 }
 
                 var name = NameOf(parent);
                 if (name is null)
                 {
-                    return null;
+                    return (null, depth);
                 }
 
                 if (ProcessNames.TryGetValue(name, out var tool))
                 {
-                    return tool;
+                    return (tool, depth);
                 }
 
                 if (!PassThrough.Contains(name))
                 {
                     // 撞上一个既不认识也不是壳子的进程，就别再往上猜了（多半猜到 explorer 上）。
-                    return null;
+                    return (null, depth);
                 }
 
                 pid = parent;
@@ -134,7 +156,7 @@ internal static class ClientDetector
             // 拿不到父进程只是少了个名字，不该让命令失败。
         }
 
-        return null;
+        return (null, 0);
     }
 
     private static string? NameOf(int pid)

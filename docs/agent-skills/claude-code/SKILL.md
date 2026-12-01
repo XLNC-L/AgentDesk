@@ -25,7 +25,7 @@ agentdesk-cli status
 $env:AGENTDESK_CLIENT = "Claude Code"
 ```
 
-不设也能自动猜（环境变量指纹 + 父进程名），但显式设置最稳。
+不设也能自动猜（`CLAUDECODE` 之类的环境变量、父进程名），但**猜不出来时动手的命令会被拒绝、退出码 4**，所以显式设置最稳。不确定被认成什么就先跑 `agentdesk-cli whoami`。
 
 ## 干活的基本套路
 
@@ -57,6 +57,7 @@ agentdesk-cli shell --path "C:\Program Files\X\X.exe" --args "--flag"
 | `ok:false` + "观看模式只读" | 用户开了观看模式 | 让用户关掉，或 `agentdesk-cli watch --off`（需要用户同意） |
 | 点了没反应 | 坐标落在空处，或窗口被别的窗口挡住 | 重新 `capture` 看图，先 `windows` 确认目标窗口在最前 |
 | 退出码 3 | 后台服务没运行 | 让用户启动，不要自己重启 Host |
+| 退出码 4 | 没报出名字 | 设 `$env:AGENTDESK_CLIENT`，或这条命令加 `--client "Claude Code"` |
 | 输入没进去 | 焦点不在目标控件上 | 先 `click` 到输入框，再 `type` |
 
 ## 边界

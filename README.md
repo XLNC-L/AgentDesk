@@ -101,6 +101,8 @@ agentdesk-cli click --x 800 --y 520 --client "Claude Code"
 $env:AGENTDESK_CLIENT = "Claude Code"
 ```
 
+认不出来时**动手的命令不执行**（退出码 4），并提示怎么署名——不做"随手编个名字"这种事。`--anonymous` 可以明确不署名，控制台显示"匿名调用方"。`agentdesk-cli whoami` 看这次被认成谁、凭什么。
+
 只读命令（`status` / `windows` / `env`）不更新"谁在操作"，免得中途查一次状态就把真名冲掉；`capture` 因为会出现在画面旁的动作提示里，仍算一次动作。
 
 `--json` 把 Host 的原始响应透出来，适合脚本解析；退出码 0 成功、1 失败、2 用法错误、3 后台服务没运行。

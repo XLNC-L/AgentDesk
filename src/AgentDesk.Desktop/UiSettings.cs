@@ -43,8 +43,7 @@ public sealed class UiSettings
     public bool AdaptiveScale { get; set; } = true;
 
     /// <summary>
-    /// 关窗口时怎么办：ask 每次问一句、tray 收进任务栏让 agent 继续跑、exit 直接退出不问。
-    /// 只有还开着分身（有会话在跑）时才生效，空着直接关。
+    /// 关窗口时怎么办：ask 每次问一句、tray 收进右下角托盘让 agent 继续跑、exit 直接退出不问。
     /// </summary>
     public string CloseAction { get; set; } = "ask";
 

@@ -32,6 +32,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private int _lastSessionId;
     private StatusDto? _lastStatus;
     private PipWindow? _pip;
+    private TrayIcon? _tray;
+    private bool _trayBalloonShown;
     private DateTime _lastConnectAttempt = DateTime.MinValue;
     private int _settleToken;
     private int _deskToken;
@@ -61,6 +63,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         InitializeComponent();
         _badgeOn = App.Settings.BadgeOn;
         BadgeItem.IsChecked = _badgeOn;
+
+        // 托盘常驻：窗口收起来之后，右下角那个图标是唯一的入口。
+        _tray = new TrayIcon(this);
+        _tray.OpenRequested += RestoreFromTray;
+        _tray.FocusRequested += EnterFocusMode;
+        _tray.ExitRequested += QuitFromTray;
+        _tray.SetStatus("空闲", "待命");
+
         Loaded += OnLoaded;
         Closed += (_, _) =>
         {
@@ -72,6 +82,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 _pip.Close();
                 _pip = null;
             }
+
+            _tray?.Dispose();
+            _tray = null;
 
             _surface?.Dispose();
             _surface = null;
@@ -441,6 +454,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 SetDot(GrayDot);
                 SubtitleText.Text = "没有 Agent 在操作";
                 StatusText.Text = "后台服务未运行";
+                _tray?.SetStatus("空闲", "后台服务未运行");
 
                 // 刚点过「启动并连接」：Host 起来要两三秒，这段时间别把卡片刷回去，
                 // 否则转圈一闪就被「尚未启动」顶掉，看着像点了没反应。
@@ -497,6 +511,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // 顶部讲"谁在操作、在干什么"，底部讲连接本身——原来两行都在说"Agent 运行中"，纯重复。
         SubtitleText.Text = DescribeAgentActivity(status);
         StatusText.Text = $"后台服务在线 · {connectedSession} · {StateText(status.State)}";
+        _tray?.SetStatus(SubtitleText.Text, $"{connectedSession} · {StateText(status.State)}");
 
         if (_watchMode != status.WatchMode && !_busyWithClick)
         {
@@ -971,6 +986,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        EnterFocusMode();
+    }
+
+    /// <summary>进专注模式：只留小窗，主窗口（和任务栏图标）一起收掉。托盘的「专注模式」走同一条路。</summary>
+    private void EnterFocusMode()
+    {
         if (_pip is null)
         {
             _pip = new PipWindow(this);
@@ -991,6 +1012,43 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // 主窗口收掉，屏幕只剩小窗。任务栏图标一起消失，别再让人以为程序挂了。
         Hide();
+    }
+
+    /// <summary>托盘单击 / 菜单「打开主界面」：从托盘（或专注模式）回到主界面。</summary>
+    private void RestoreFromTray() => ExitFocusMode();
+
+    /// <summary>托盘菜单「退出」：这是明确要退，不再问。</summary>
+    private void QuitFromTray()
+    {
+        _forceClose = true;
+        _timer.Stop();
+        if (_pip is not null)
+        {
+            _pip.Close();
+            _pip = null;
+        }
+
+        Close();
+    }
+
+    /// <summary>把控制台收进托盘：任务栏、屏幕都腾出来，后台照跑，操作不打断。</summary>
+    private void HideToTray(string note)
+    {
+        if (_pip is { IsVisible: true })
+        {
+            _pip.Hide();
+            _pip.RefreshPause();
+            SetPipState(false);
+        }
+
+        Hide();
+        ActionText.Text = note;
+
+        if (!_trayBalloonShown)
+        {
+            _trayBalloonShown = true;
+            _tray?.Balloon("AgentDesk 还在跑", "单击右下角托盘图标回来（图标可能收在 ∧ 里）；右键可以退出。");
+        }
     }
 
     /// <summary>从小窗回到主界面：先亮主窗口，再收掉小窗（顺序反了会闪一下桌面）。</summary>
@@ -1746,10 +1804,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // 设置里定了固定行为就照办，不再问。
         switch (App.Settings.CloseAction)
         {
-            case "tray" when warn:
+            case "tray":
                 e.Cancel = true;
-                WindowState = WindowState.Minimized;
-                ActionText.Text = "已收进任务栏，agent 继续跑";
+                HideToTray("已收进托盘，agent 继续跑");
                 return;
             case "exit":
                 _timer.Stop();
@@ -1776,7 +1833,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 var choice = await ShowModalChoiceAsync(
                     "关闭 AgentDesk？",
-                    "后台服务和子会话都还在，关掉控制台只是断开画面。想让它接着干活就选「保留」——窗口收进任务栏，"
+                    "后台服务和子会话都还在，关掉控制台只是断开画面。想让它接着干活就选「保留」——窗口收进右下角托盘，"
                     + "agent 正在做的操作一步都不会被打断。",
                     SymbolRegular.Warning24,
                     ("取消", "cancel", false),
@@ -1786,8 +1843,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 switch (choice)
                 {
                     case "keep":
-                        WindowState = WindowState.Minimized;
-                        ActionText.Text = "已收进任务栏，agent 继续跑";
+                        HideToTray("已收进托盘，agent 继续跑");
                         break;
                     case "close":
                         _forceClose = true;

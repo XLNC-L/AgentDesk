@@ -1102,6 +1102,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         FillCheck.IsChecked = App.Settings.FillScreen;
         FillCheck.IsEnabled = App.Settings.LockAspect;
         SelectResolutionItem(App.Settings.DesktopSize);
+        CloseAskRadio.IsChecked = App.Settings.CloseAction == "ask";
+        CloseTrayRadio.IsChecked = App.Settings.CloseAction == "tray";
+        CloseExitRadio.IsChecked = App.Settings.CloseAction == "exit";
         SyncSurfaceOptionStates();
 
         SettingsPane.Visibility = Visibility.Visible;
@@ -1150,14 +1153,24 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         button.Content = original;
     }
 
-    private void OnThemeRadioChecked(object sender, RoutedEventArgs e)    {
-        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+    private void OnThemeRadioChecked(object sender, RoutedEventArgs e)    {        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
         {
             return;
         }
 
         App.Settings.Theme = (sender as RadioButton)?.Tag as string ?? "system";
         App.ApplyTheme();
+    }
+
+    /// <summary>关窗口时的行为：只在设置抽屉打开时改，关抽屉靠「保存 / 取消」决定留不留。</summary>
+    private void OnCloseActionChecked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.CloseAction = (sender as RadioButton)?.Tag as string ?? "ask";
     }
 
     private void OnIconCheckChanged(object sender, RoutedEventArgs e)
@@ -1728,8 +1741,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        var warn = ShouldWarnOnClose();
+
+        // 设置里定了固定行为就照办，不再问。
+        switch (App.Settings.CloseAction)
+        {
+            case "tray" when warn:
+                e.Cancel = true;
+                WindowState = WindowState.Minimized;
+                ActionText.Text = "已收进任务栏，agent 继续跑";
+                return;
+            case "exit":
+                _timer.Stop();
+                return;
+        }
+
         // 没有分身、也没有正在跑的活：直接关，不为一句废话让人多点两下。
-        if (!ShouldWarnOnClose())
+        if (!warn)
         {
             _timer.Stop();
             return;

@@ -238,6 +238,32 @@
 
                             <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
 
+                            <TextBlock Text="关闭程序" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}" />
+                            <RadioButton x:Name="CloseAskRadio" Tag="ask" GroupName="closeAction"
+                                         Content="每次问我" Margin="0,2" Checked="OnCloseActionChecked">
+                                <RadioButton.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="关窗口时弹一句：保留（收进任务栏，agent 继续跑）、关闭控制台，或者取消。" />
+                                </RadioButton.ToolTip>
+                            </RadioButton>
+                            <RadioButton x:Name="CloseTrayRadio" Tag="tray" GroupName="closeAction"
+                                         Content="收进任务栏" Margin="0,2" Checked="OnCloseActionChecked">
+                                <RadioButton.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="有分身的时候直接最小化，不问，agent 手上的操作不打断；没有分身就正常退出。" />
+                                </RadioButton.ToolTip>
+                            </RadioButton>
+                            <RadioButton x:Name="CloseExitRadio" Tag="exit" GroupName="closeAction"
+                                         Content="直接退出" Margin="0,2" Checked="OnCloseActionChecked">
+                                <RadioButton.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="不问，立刻关掉控制台。后台服务和子会话仍在跑，只是画面断开，重新打开能接回来。" />
+                                </RadioButton.ToolTip>
+                            </RadioButton>
+
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
                             <TextBlock Text="画面" FontWeight="SemiBold" Margin="0,0,0,6"
                                        Foreground="{DynamicResource AdTextPrimary}" />
 

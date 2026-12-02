@@ -42,6 +42,12 @@ public sealed class UiSettings
     /// </summary>
     public bool AdaptiveScale { get; set; } = true;
 
+    /// <summary>
+    /// 关窗口时怎么办：ask 每次问一句、tray 收进任务栏让 agent 继续跑、exit 直接退出不问。
+    /// 只有还开着分身（有会话在跑）时才生效，空着直接关。
+    /// </summary>
+    public string CloseAction { get; set; } = "ask";
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -101,6 +107,7 @@ public sealed class UiSettings
         FillScreen = FillScreen,
         DesktopSize = DesktopSize,
         AdaptiveScale = AdaptiveScale,
+        CloseAction = CloseAction,
     };
 
     public void CopyFrom(UiSettings other)
@@ -113,6 +120,7 @@ public sealed class UiSettings
         FillScreen = other.FillScreen;
         DesktopSize = other.DesktopSize;
         AdaptiveScale = other.AdaptiveScale;
+        CloseAction = other.CloseAction;
     }
 }
 

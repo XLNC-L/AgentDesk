@@ -22,9 +22,14 @@ internal sealed class TrayIcon : IDisposable
     private readonly ContextMenu _menu;
     private readonly MenuItem _statusItem;
 
-    /// <summary>菜单打开期间挂上的全局鼠标钩子，点在外面那一下就能立刻收到。</summary>
-    private IntPtr _hook;
-    private Native.LowLevelMouseProc? _hookProc;
+    /// <summary>菜单打开期间盯着鼠标按键，点在菜单外面就收掉。</summary>
+    private readonly System.Windows.Threading.DispatcherTimer _watch = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(40),
+    };
+
+    /// <summary>菜单打开那一刻的前台窗口，用来判断"前台被别人拿走了"。</summary>
+    private IntPtr _openForeground;
 
     private bool _disposed;
 
@@ -61,8 +66,10 @@ internal sealed class TrayIcon : IDisposable
 
         _menu = new ContextMenu
         {
-            Placement = PlacementMode.MousePoint,
-            PlacementTarget = owner,
+            // 位置在 ShowMenu 里按光标算：托盘图标在屏幕右下角，
+            // 交给 MousePoint 会因为主窗口收起来后没有有效的参照物，
+            // 菜单有时会掉到屏幕左上角。
+            Placement = PlacementMode.AbsolutePoint,
             StaysOpen = false,
         };
 
@@ -77,8 +84,9 @@ internal sealed class TrayIcon : IDisposable
         _menu.Items.Add(new Separator());
         _menu.Items.Add(Item("退出 AgentDesk", () => ExitRequested?.Invoke()));
 
-        _menu.Opened += (_, _) => HookOutsideClick();
-        _menu.Closed += (_, _) => UnhookOutsideClick();
+        _menu.Opened += (_, _) => _watch.Start();
+        _menu.Closed += (_, _) => _watch.Stop();
+        _watch.Tick += (_, _) => WatchOutsideClick();
     }
 
     private static object Item(string header, Action action)
@@ -144,13 +152,43 @@ internal sealed class TrayIcon : IDisposable
     private void ShowMenu()
     {
         _menu.IsOpen = false;
-        _menu.Placement = PlacementMode.MousePoint;
-        _menu.IsOpen = true;
+
+        if (Native.CursorPosition(out var point))
+        {
+            // GetCursorPos 给的是物理像素，WPF 这边是 DIP，按当前 DPI 换一次。
+            var dpi = VisualTreeHelper.GetDpi(_owner);
+            var x = point.X / dpi.DpiScaleX;
+            var y = point.Y / dpi.DpiScaleY;
+
+            _menu.Placement = PlacementMode.AbsolutePoint;
+            _menu.HorizontalOffset = x;
+            _menu.VerticalOffset = y;
+            _menu.IsOpen = true;
+
+            // 托盘在右下角，菜单往右下展开会掉出屏幕，量完尺寸挪到光标上方。
+            _menu.UpdateLayout();
+            var workArea = SystemParameters.WorkArea;
+            if (_menu.ActualHeight > 0 && y + _menu.ActualHeight > workArea.Bottom)
+            {
+                _menu.VerticalOffset = Math.Max(workArea.Top, y - _menu.ActualHeight - 2);
+            }
+
+            if (_menu.ActualWidth > 0 && x + _menu.ActualWidth > workArea.Right)
+            {
+                _menu.HorizontalOffset = Math.Max(workArea.Left, x - _menu.ActualWidth);
+            }
+        }
+        else
+        {
+            _menu.Placement = PlacementMode.MousePoint;
+            _menu.IsOpen = true;
+        }
 
         // 主窗口收在托盘里的时候，这个菜单没有"活动的 owner 窗口"，
         // 系统不会替它处理「点别处就关」。把菜单自己的 popup 拿到前台，
         // 是托盘菜单一直以来的老办法（WinForms 的 ContextMenuStrip 内部也是这么做的）。
         var handle = PopupHandle();
+        _openForeground = Native.ForegroundWindow();
         if (!_owner.IsVisible && handle != IntPtr.Zero)
         {
             Native.SetForegroundWindow(handle);
@@ -175,50 +213,36 @@ internal sealed class TrayIcon : IDisposable
     }
 
     /// <summary>
-    /// 菜单打开时挂全局鼠标钩子：托盘图标弹出的菜单没有 owner 窗口，
-    /// WPF 的 StaysOpen=false 落不到实处，点在外面不会自己关。
-    /// 钩子只在菜单开着的时候挂着，点一下就摘。
+    /// 兜底：菜单没有 owner 窗口，WPF 的 StaysOpen=false 落不到实处，
+    /// 每隔 40 ms 看一眼鼠标键——按下了、又不在菜单矩形里，就把菜单收掉。
+    /// 不用全局鼠标钩子：钩子回调跑在本进程 UI 线程上，界面一忙整台机器的鼠标都会跟着卡。
     /// </summary>
-    private void HookOutsideClick()
+    private void WatchOutsideClick()
     {
-        if (_hook != IntPtr.Zero)
+        if (!_menu.IsOpen)
+        {
+            _watch.Stop();
+            return;
+        }
+
+        // 一、前台被别家抢走（点了别的窗口 / 任务栏 / 桌面），直接收。
+        var foreground = Native.ForegroundWindow();
+        if (foreground != IntPtr.Zero && foreground != PopupHandle() && foreground != _openForeground)
+        {
+            _menu.IsOpen = false;
+            return;
+        }
+
+        // 二、当着菜单的面按了键、又不在菜单矩形里——多半是点在菜单外的那一下没换前台。
+        if (!Native.AnyMouseDown())
         {
             return;
         }
 
-        _hookProc = OnLowLevelMouse;
-        _hook = Native.SetWindowsHookEx(Native.WhMouseLl, _hookProc, Native.GetModuleHandle(null), 0);
-    }
-
-    private void UnhookOutsideClick()
-    {
-        if (_hook == IntPtr.Zero)
+        if (!IsCursorOverMenu())
         {
-            return;
+            _menu.IsOpen = false;
         }
-
-        Native.UnhookWindowsHookEx(_hook);
-        _hook = IntPtr.Zero;
-        _hookProc = null;
-    }
-
-    private IntPtr OnLowLevelMouse(int nCode, IntPtr wParam, IntPtr lParam)
-    {
-        if (nCode >= 0 && _menu.IsOpen)
-        {
-            var message = wParam.ToInt32();
-            var pressed = message == Native.WmLButtonDown
-                || message == Native.WmRButtonDown
-                || message == Native.WmMButtonDown;
-
-            if (pressed && !IsCursorOverMenu())
-            {
-                // 别在钩子回调里直接改 WPF 的可视树，挪到下一轮消息循环收尾。
-                Application.Current?.Dispatcher.BeginInvoke(new Action(() => _menu.IsOpen = false));
-            }
-        }
-
-        return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
     }
 
     private bool IsCursorOverMenu()
@@ -257,21 +281,12 @@ internal sealed class TrayIcon : IDisposable
 
     private static class Native
     {
-        public const int WhMouseLl = 14;
-        public const int WmLButtonDown = 0x0201;
-        public const int WmRButtonDown = 0x0204;
-        public const int WmMButtonDown = 0x0207;
-
-        public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+        public const int VkLeftButton = 0x01;
+        public const int VkRightButton = 0x02;
+        public const int VkMiddleButton = 0x04;
 
         [DllImport("user32.dll")]
-        public static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
-        [DllImport("user32.dll")]
-        public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+        private static extern short GetAsyncKeyState(int vKey);
 
         [DllImport("user32.dll")]
         private static extern bool GetCursorPos(out RawPoint point);
@@ -282,8 +297,8 @@ internal sealed class TrayIcon : IDisposable
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        public static extern IntPtr GetModuleHandle(string? moduleName);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RawPoint
@@ -300,6 +315,14 @@ internal sealed class TrayIcon : IDisposable
             public int Right;
             public int Bottom;
         }
+
+        public static bool IsPressed(int vKey) => (GetAsyncKeyState(vKey) & 0x8000) != 0;
+
+        public static IntPtr ForegroundWindow() => GetForegroundWindow();
+
+        /// <summary>左中右三个键当前按着任意一个。</summary>
+        public static bool AnyMouseDown() =>
+            IsPressed(VkLeftButton) || IsPressed(VkRightButton) || IsPressed(VkMiddleButton);
 
         public static bool TryGetWindowRect(IntPtr handle, out System.Windows.Rect rect)
         {
@@ -354,7 +377,7 @@ internal sealed class TrayIcon : IDisposable
         }
 
         _disposed = true;
-        UnhookOutsideClick();
+        _watch.Stop();
         _menu.IsOpen = false;
         _icon.Visible = false;
         _icon.Dispose();

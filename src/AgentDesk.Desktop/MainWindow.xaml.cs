@@ -638,6 +638,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return $"{who} · 空闲";
         }
 
+        // 抓帧是小窗和控制台自己为了看画面发起的，不是谁在操作，别读成「正在截屏」。
+        if (command is "agentCapture" or "capture")
+        {
+            return $"{who} · 空闲";
+        }
+
         var seconds = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - at) / 1000;
         var ago = seconds < 1 ? "刚刚"
             : seconds < 60 ? $"{seconds} 秒前"

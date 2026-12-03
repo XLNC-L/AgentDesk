@@ -119,6 +119,9 @@ internal sealed class IpcServer
     /// <summary>最近一次 Forward 到 Agent 的往返耗时（毫秒），-1 表示还没连上过。</summary>
     private int _lastAgentRttMs = -1;
 
+    /// <summary>上次量 RTT 的时刻（TickCount64）。空闲时 status 会按这个间隔自己补探活。</summary>
+    private long _agentRttAt;
+
     /// <summary>最近一条命令的执行耗时（毫秒）。status 用它给性能信号。</summary>
     private int _lastCommandMs;
 
@@ -594,6 +597,7 @@ internal sealed class IpcServer
                 }
 
                 var startRequestedAt = Volatile.Read(ref _startRequestedAt);
+                MaybeProbeAgentRtt();
                 var status = new StatusDto(
                     _controller.State.ToString(),
                     (int)_controller.ChildSessionId,
@@ -1054,6 +1058,38 @@ internal sealed class IpcServer
         }
     }
 
+    /// <summary>
+    /// status 里的 agentRttMs 只有真正转发过命令才会有值，会话空闲时一直是 -1，看着像坏了。
+    /// 这里按 30 秒的间隔补一次 ping：只有会话在跑才探，探不到就保留旧值，别让 status 卡在超时上。
+    /// </summary>
+    private void MaybeProbeAgentRtt()
+    {
+        if (_controller.State is not SessionState.Running)
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        if (now - Volatile.Read(ref _agentRttAt) < 30_000)
+        {
+            return;
+        }
+
+        // 先记时刻：探活失败时也要等下一个窗口再试，不能每轮 status 都去撞 2 秒超时。
+        Volatile.Write(ref _agentRttAt, now);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            _agent.Send(AgentCommands.Ping, new { }, 2000);
+            watch.Stop();
+            Volatile.Write(ref _lastAgentRttMs, (int)watch.ElapsedMilliseconds);
+        }
+        catch (Exception)
+        {
+            // Agent 没连上 / 超时：保留上一次的值。
+        }
+    }
+
     private string Forward(string agentCommand, object? arguments)
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -1062,6 +1098,7 @@ internal sealed class IpcServer
             var reply = _agent.Send(agentCommand, arguments, TimeoutFor(agentCommand, arguments));
             watch.Stop();
             Volatile.Write(ref _lastAgentRttMs, (int)watch.ElapsedMilliseconds);
+            Volatile.Write(ref _agentRttAt, Environment.TickCount64);
 
             if (agentCommand is AgentCommands.Capture or AgentCommands.CaptureAnnotated or AgentCommands.Ocr)
             {

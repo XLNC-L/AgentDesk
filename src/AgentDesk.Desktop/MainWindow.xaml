@@ -25,7 +25,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Title="" Icon="Assets/AgentDesk-48.png" ShowMinimize="True" ShowMaximize="True" ShowClose="True">
+        <ui:TitleBar x:Name="TitleBarRoot" Grid.Row="0" Title="" Icon="Assets/AgentDesk-48.png" ShowMinimize="True" ShowMaximize="True" ShowClose="True">
             <ui:TitleBar.TrailingContent>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
                     <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{DynamicResource AdTextTertiary}"

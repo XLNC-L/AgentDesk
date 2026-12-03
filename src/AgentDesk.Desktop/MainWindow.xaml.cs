@@ -23,6 +23,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private static readonly Brush RedDot = new SolidColorBrush(Color.FromRgb(0xCD, 0x46, 0x42));
 
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
+    private System.Windows.Controls.Button? _maximizeCaptionButton;
     private RdpSurface? _surface;
     private bool _polling;
     private bool _connectRequested;
@@ -247,6 +248,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         UpdateSurfaceLayout();
 
         ApplyButtonIcons();
+        ApplyCaptionButtonNames();
         ApplyWatchUi();
 
         _timer.Tick += async (_, _) => await PollAsync();
@@ -261,6 +263,56 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             App.Log("未提权：界面先照常打开，等用户点启动再请求管理员");
         }
     }
+
+    /// <summary>
+    /// 标题栏的最小化 / 最大化 / 关闭是 WPF-UI 模板自己生成的，模板里没有无障碍名称，
+    /// 读屏走到那儿只会念「按钮」。按模板部件名补上，UIA 工具和讲述人才分得清哪个是关窗口。
+    /// 最大化那个按钮在最大化之后会变成还原，名字得跟着窗口状态改，不然读屏会念错。
+    /// </summary>
+    private void ApplyCaptionButtonNames()
+    {
+        NameCaptionPart("PART_MinimizeButton", "最小化窗口", "minimize");
+        NameCaptionPart("PART_RestoreButton", "还原窗口", "restore");
+        NameCaptionPart("PART_CloseButton", "关闭窗口", "close");
+
+        _maximizeCaptionButton = FindCaptionPart("PART_MaximizeButton");
+        if (_maximizeCaptionButton is null)
+        {
+            return;
+        }
+
+        StateChanged += (_, _) => UpdateMaximizeCaptionName();
+        UpdateMaximizeCaptionName();
+    }
+
+    private void UpdateMaximizeCaptionName()
+    {
+        if (_maximizeCaptionButton is null)
+        {
+            return;
+        }
+
+        var maximized = WindowState == WindowState.Maximized;
+        System.Windows.Automation.AutomationProperties.SetName(
+            _maximizeCaptionButton, maximized ? "还原窗口" : "最大化窗口");
+        System.Windows.Automation.AutomationProperties.SetAutomationId(
+            _maximizeCaptionButton, maximized ? "restore" : "maximize");
+    }
+
+    private void NameCaptionPart(string partName, string name, string automationId)
+    {
+        var button = FindCaptionPart(partName);
+        if (button is null)
+        {
+            return;
+        }
+
+        System.Windows.Automation.AutomationProperties.SetName(button, name);
+        System.Windows.Automation.AutomationProperties.SetAutomationId(button, automationId);
+    }
+
+    private System.Windows.Controls.Button? FindCaptionPart(string partName) =>
+        TitleBarRoot?.Template?.FindName(partName, TitleBarRoot) as System.Windows.Controls.Button;
 
     /// <summary>
     /// 按设置决定画面框的尺寸：锁定比例时取 16:9 的最大内接矩形并居中，

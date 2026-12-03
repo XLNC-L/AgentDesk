@@ -11,3 +11,8 @@
 
 *.png     binary
 *.ico     binary
+
+# cmd 脚本必须是 CRLF：cmd.exe 在 CP936 下遇到裸 LF 会错断行，
+# 表现为双击脚本一闪就退（0.1.0 就是这么坏的）
+*.cmd     text eol=crlf
+*.bat     text eol=crlf

@@ -11,13 +11,10 @@ namespace AgentDesk.Core.Contract;
 /// </summary>
 public static class PromptText
 {
-    public static string CliPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "AgentDesk", "bin", "agentdesk-cli.exe");
+    // 装到哪就以实际位置为准：从 app\ 里跑，就报 app\ 里的 exe（安装目录是可选的，不能写死）
+    public static string CliPath => Path.Combine(AppContext.BaseDirectory, "agentdesk-cli.exe");
 
-    public static string McpPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "AgentDesk", "bin", "agentdesk-mcp.exe");
+    public static string McpPath => Path.Combine(AppContext.BaseDirectory, "agentdesk-mcp.exe");
 
     /// <summary>完整的接入提示词。给了 HTTP 端点就一并写上。</summary>
     public static string Build(HttpEndpoint? http = null)

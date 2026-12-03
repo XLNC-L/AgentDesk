@@ -41,8 +41,19 @@ for ($i = 0; $i -lt 3; $i++) {
     if ([string]::IsNullOrWhiteSpace($answer)) { $answer = $defaultBase }
     $candidate = $answer.Trim().Trim('"').TrimEnd('\')
 
-    if ($candidate -match '^[A-Za-z]:$') {
+    # 必须是完整路径（形如 C:\xxx），否则像输入 esc 之外的杂字符会被当成相对目录
+    if ($candidate -notmatch '^[A-Za-z]:\\') {
+        Warn '请给完整路径，例如 C:\AgentDesk（只写 y / 目录名都不行）。'
+        continue
+    }
+    if ($candidate -match '^[A-Za-z]:\\?$') {
         Warn '不能直接装在盘符根目录，请给一个子目录。'
+        continue
+    }
+    $driveLetter = $candidate.Substring(0, 2)
+    $driveInfo = Get-PSDrive -Name $candidate.Substring(0, 1) -ErrorAction SilentlyContinue
+    if (-not $driveInfo) {
+        Warn "这台机器上没有 $driveLetter 这个盘，请换一个。"
         continue
     }
     if ($candidate -like "$root*") {
@@ -55,7 +66,7 @@ for ($i = 0; $i -lt 3; $i++) {
         Set-Content -LiteralPath $probe -Value 'ok' -Encoding utf8
         Remove-Item -LiteralPath $probe -Force
     } catch {
-        Warn "这个目录写不进去：$($_.Exception.Message)"
+        Warn "这个位置写不进去（可能是光驱、只读盘或没权限），请换一个能写的目录。"
         continue
     }
     if ($candidate -match '[^\x00-\x7F]') {
@@ -79,7 +90,7 @@ if (Test-Path $dstApp) {
 }
 
 # --- 1. 关掉正在跑的旧版本 ---------------------------------------------------
-$running = Get-Process AgentDesk, AgentDesk.Host, AgentDesk.Agent -ErrorAction SilentlyContinue
+$running = Get-Process AgentDesk, AgentDesk.Host, AgentDesk.Agent, agentdesk-mcp -ErrorAction SilentlyContinue
 if ($running) {
     Warn "有 $($running.Count) 个 AgentDesk 进程在跑，升级前要先关掉。"
     if (Ask '现在关掉它们继续安装？' 'Y') {
@@ -96,8 +107,15 @@ if ($running) {
 Say ''
 Say '1/6 复制程序文件'
 New-Item -ItemType Directory -Force -Path $dstApp, $bin | Out-Null
-robocopy $srcApp $dstApp /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "复制失败（robocopy 退出码 $LASTEXITCODE）" }
+# /R:2 /W:2：万一有文件被别的进程占着，最多试两次就报错，绝不无限重试卡死
+robocopy $srcApp $dstApp /MIR /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) {
+    Warn "有文件复制不过去（robocopy 退出码 $LASTEXITCODE），可能是程序还在跑或被杀软占着。再试一次……"
+    Get-Process AgentDesk, AgentDesk.Host, AgentDesk.Agent, agentdesk-mcp -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 3
+    robocopy $srcApp $dstApp /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "复制失败（robocopy 退出码 $LASTEXITCODE）。先彻底退出 AgentDesk（含托盘图标）再重装。" }
+}
 $console = Join-Path $dstApp 'AgentDesk.exe'
 if (-not (Test-Path $console)) { throw "复制后找不到 $console" }
 Ok "程序在 $dstApp"
@@ -110,7 +128,20 @@ foreach ($n in 'agentdesk-cli.exe', 'agentdesk-mcp.exe') {
         (Join-Path $srcApp "cli\$n"),
         (Join-Path $srcApp $n)
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($p) { Copy-Item $p $bin -Force } else { Warn "包里没找到 $n" }
+    if ($p) {
+        # 程序是自包含发布：exe 旁边必须整套运行时（hostfxr/coreclr 等），
+        # 单独把 exe 复制到 bin 会报“必须安装 .NET”。所以 bin 里只放一个转发脚本。
+        $stem = [IO.Path]::GetFileNameWithoutExtension($n)
+        $shim = Join-Path $bin "$stem.cmd"
+        $body = "@echo off`r`n`"%~dp0..\app\$stem.exe`" %*"
+        Set-Content -LiteralPath $shim -Value $body -Encoding ASCII
+        # 老版本在这留下过 exe/dll/deps/runtimeconfig，清掉免得混用
+        Get-ChildItem $bin -Filter "$stem.*" -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -ne '.cmd' } | Remove-Item -Force -ErrorAction SilentlyContinue
+        Ok "$stem.cmd → app\$stem.exe"
+    } else {
+        Warn "包里没找到 $n"
+    }
 }
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($userPath -notlike "*$bin*") {
@@ -144,7 +175,7 @@ if (Ask '要建快捷方式吗？' 'Y') {
 # --- 5. AI 客户端注册（询问）--------------------------------------------------
 Say ''
 Say '4/6 接入 AI 客户端'
-$mcp = Join-Path $bin 'agentdesk-mcp.exe'
+$mcp = Join-Path $dstApp 'agentdesk-mcp.exe'
 $claude = (Get-Command claude -ErrorAction SilentlyContinue)
 $codex  = (Get-Command codex  -ErrorAction SilentlyContinue)
 if (-not $claude -and -not $codex) {

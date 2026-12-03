@@ -469,6 +469,11 @@ internal sealed class RdpSurface : IDisposable
                 Set(advanced, "SmartSizing", false);
             }
 
+            // 连 localhost 时，RDP 控件在本地凭据拿不到的情况下会弹系统的凭据框。
+            // 那种框第一次见的人根本不知道该填哪个账号，所以把当前登录用户名预填进去，
+            // 密码留空交给用户自己输——他只管粘密码，不用猜账号。
+            PreFillCredentials(ocx);
+
             // 这一句是关键：不填服务器地址，直接连到本用户的子会话。
             var flag = (object)true;
             ((IMsRdpExtendedSettings)ocx).SetProperty("ConnectToChildSession", ref flag);
@@ -480,6 +485,32 @@ internal sealed class RdpSurface : IDisposable
         {
             error = ex.Message;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 给系统的凭据框预填用户名。RDP 控件自己没有"只填用户名"的开关，
+    /// 但 UserName / Domain 是连接前就能设的，控件弹框时会带出来。
+    /// 密码坚决不填：那是用户自己的东西，也不该被我们托管。
+    /// </summary>
+    private void PreFillCredentials(object ocx)
+    {
+        try
+        {
+            var user = Environment.UserName;
+            var domain = Environment.UserDomainName;
+            if (string.IsNullOrWhiteSpace(domain) || domain == user)
+            {
+                domain = Environment.MachineName;
+            }
+
+            Set(ocx, "Domain", domain);
+            Set(ocx, "UserName", user);
+            App.Log($"凭据框预填用户名 {domain}\\{user}，密码留空");
+        }
+        catch (Exception ex)
+        {
+            App.Log("预填用户名失败：" + ex.Message);
         }
     }
 

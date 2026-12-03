@@ -111,10 +111,19 @@ public partial class App : System.Windows.Application
         merged.Add(palette);
     }
 
+    /// <summary>用户已经选了「退出并注销分身」，窗口正在拆：这之后再出错只落盘，别再弹窗拦着进程退出。</summary>
+    internal static bool Exiting;
+
     private void OnUnhandled(object? sender, DispatcherUnhandledExceptionEventArgs e)
     {
         // 界面线程炸了先落盘，不静默退出：控制台崩掉会让人以为会话也断了。
         Log("界面异常：" + e.Exception);
+
+        if (Exiting)
+        {
+            e.Handled = true;
+            return;
+        }
 
         // 弹窗走主窗口那一套，和注销确认长得一样；窗口还没建出来才退回系统消息框。
         if (MainWindow is MainWindow window)

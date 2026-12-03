@@ -26,6 +26,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private RdpSurface? _surface;
     private bool _polling;
     private bool _connectRequested;
+    /// <summary>连续连不上的次数：用来把重试间隔越拉越长，别一直 6 秒硬撞。</summary>
+    private int _connectFailures;
     private bool _connecting;
     private bool _watchMode;
     private bool _paused;
@@ -292,6 +294,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void ApplySurfaceClip()
     {
         if (_surface is null || SurfaceArea.ActualWidth < 1 || SurfaceArea.ActualHeight < 1)
+        {
+            return;
+        }
+
+        // 窗口正在关（或者被收进托盘、还没上屏）的时候，这个可视元素已经脱离 PresentationSource，
+        // GetDpi / PointToScreen 会直接抛 "This Visual is not connected to a PresentationSource"。
+        // 关窗最后一刻定时器还可能走一拍，这里必须先认一下，别把关闭流程弄崩。
+        if (!IsVisible || WindowState == WindowState.Minimized
+            || PresentationSource.FromVisual(SurfaceArea) is null)
         {
             return;
         }
@@ -791,7 +802,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         else
         {
             _deskApplied = false;
-            ShowOverlay("正在连接画面…", "会话已经起来了，RDP 正在把画面接进窗口。", null, dot: AmberDot, busy: true);
+            ShowOverlay("正在连接画面…",
+                "会话已经起来了，RDP 正在把画面接进窗口。\n"
+                + "第一次在这台电脑上连，会弹出 Windows 凭据框：用户名已经填好，你只要输密码。\n"
+                + "框里那句「登录没有成功」是上一次自动尝试的结果，不用管它。",
+                null, dot: AmberDot, busy: true);
             ActionText.Text = "正在连接画面…";
         }
 
@@ -1021,7 +1036,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private void HealthTick()
     {
-        var expectSurface = _surface is { IsConnected: true } && _lastState == "Running" && !_paused
+        // 主窗口被收起来的时候（专注模式的小窗、托盘、最小化），画面格子本来就是不可见的，
+        // 那不是故障。以前没拦这一手，进画中画几秒后看门狗就开始"重排 → 重建画面 → 再连一次"，
+        // 在要靠密码的机器上等于每隔几秒弹一次凭据框，画面反而被折腾成白的。
+        var windowShowing = IsVisible && WindowState != WindowState.Minimized
+                            && _pip is not { IsVisible: true };
+
+        var expectSurface = windowShowing && _surface is { IsConnected: true } && _lastState == "Running" && !_paused
                             && OverlayMask.Visibility != Visibility.Visible;
         var slotW = SurfaceSlot.ActualWidth;
         var slotH = SurfaceSlot.ActualHeight;
@@ -1087,8 +1108,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
-        // 断开状态隔几秒才重试一次，避免抖动式重连。
-        if (_lastConnectAttempt != DateTime.MinValue && (DateTime.Now - _lastConnectAttempt).TotalSeconds < 6)
+        // 断开状态隔一会儿才重试一次，避免抖动式重连。
+        // 连不上时逐次拉长间隔（6 → 12 → 24 → 30 秒封顶）：等凭据框的那段时间里，
+        // 每 6 秒硬连一次都会抛一个异常，日志和界面都被刷得看不出真问题。
+        var retrySeconds = Math.Min(30, 6 * (1 << Math.Min(_connectFailures, 2)));
+        if (_lastConnectAttempt != DateTime.MinValue && (DateTime.Now - _lastConnectAttempt).TotalSeconds < retrySeconds)
         {
             return;
         }
@@ -1110,6 +1134,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
             var ok = _surface.Connect(connectW, connectH, out var error);
             _connectRequested = ok;
+            _connectFailures = ok ? 0 : _connectFailures + 1;
             if (!ok)
             {
                 ActionText.Text = "画面连接失败：" + error;
@@ -1479,6 +1504,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _askingClose = true;
         Dispatcher.InvokeAsync(async () =>
         {
+            _timer.Stop();
+            App.Exiting = true;
             try
             {
                 await ShutdownAgentAsync("正在注销分身…");
@@ -2761,8 +2788,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     case "close":
                         // 先把窗口锁住给个动静，注销通常一秒内完事，然后自己关掉。
                         IsEnabled = false;
-                        await ShutdownAgentAsync("正在注销分身…");
+                        // 心跳停在前：注销要等一两秒，这期间界面已经开始拆了，
+                        // 再让定时器跑会撞上已断开的可视元素。
                         _timer.Stop();
+                        App.Exiting = true;
+                        await ShutdownAgentAsync("正在注销分身…");
                         _forceClose = true;
                         Close();
                         break;

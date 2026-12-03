@@ -932,7 +932,7 @@ internal static class Program
         string? text;
         while ((text = Console.In.ReadLine()) is not null)
         {
-            var one = text.Trim();
+            var one = text.Trim().TrimStart('\uFEFF').Trim();
             if (one.Length == 0 || one.StartsWith('#'))
             {
                 continue;
@@ -992,6 +992,9 @@ internal static class Program
         {
             index++;
             var text = step.TryGetProperty("command", out var command) ? command.GetString() : null;
+            // 录进文件里的命令可能带着 UTF-8 BOM（用记事本/旧 PowerShell 存的任务文件常见），
+            // 不剥掉的话第一条会被读成"﻿status"，直接报不认识。
+            text = text?.Trim().TrimStart('\uFEFF').Trim();
             if (string.IsNullOrWhiteSpace(text))
             {
                 continue;

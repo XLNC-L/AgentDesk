@@ -1018,6 +1018,12 @@ internal sealed class IpcServer
                         "Downloads",
                         Path.GetFileName(from));
                 }
+                else if (Directory.Exists(to))
+                {
+                    // --to 给的是个目录（比如 C:\Test），把源文件名接在后面，
+                    // 别把目录当成文件路径硬拷——那样只会报"目标是目录"。
+                    to = Path.Combine(to, Path.GetFileName(from));
+                }
 
                 var folder = Path.GetDirectoryName(to);
                 if (!string.IsNullOrEmpty(folder))

@@ -208,6 +208,9 @@ begin
     DeleteFile(ExpandConstant('{app}\host.endpoint'));
     DeleteFile(ExpandConstant('{app}\http.endpoint'));
     DeleteFile(ExpandConstant('{app}\child.session'));
+    // 删完数据后把安装目录本身也收掉：目录是 setup 建的、不在文件清单里，
+    // 不显式删就会留下一个空文件夹。
+    RemoveDir(ExpandConstant('{app}'));
   end;
 end;
 

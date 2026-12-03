@@ -81,6 +81,10 @@ $dstApp = Join-Path $base 'app'
 $bin    = Join-Path $base 'bin'
 Ok "安装到 $base"
 
+# 记下装在哪，卸载脚本和以后的安装器都靠这条记录找回来
+New-Item 'HKCU:\Software\AgentDesk' -Force | Out-Null
+Set-ItemProperty 'HKCU:\Software\AgentDesk' -Name InstallPath -Value $base -Type String
+
 if (Test-Path $dstApp) {
     Warn '这个位置已经装过一份 AgentDesk。'
     if (-not (Ask '覆盖升级（保留设置与日志）？' 'Y')) {

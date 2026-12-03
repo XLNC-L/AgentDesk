@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-03
+
+### Added
+
+- 单 exe 安装器：`AgentDesk-0.1.2-setup.exe`（Inno Setup 7，x64）。双击、UAC 点「是」、确认目录即装完，不再需要解压和脚本。安装器请求管理员权限（后台服务本来就要提权），默认装到 `%LOCALAPPDATA%\AgentDesk`，自带三项可选：桌面快捷方式（默认勾）、开机自启（默认不勾）、注册到 Claude Code / Codex（默认不勾）。安装时先杀掉正在跑的控制台 / 后台服务 / Agent，覆盖升级不会卡在文件占用
+- 安装器在装完后写 `bin\agentdesk-cli.cmd` / `bin\agentdesk-mcp.cmd` 两个转发脚本并把 `bin` 追加进用户 PATH（已存在则跳过，重复安装不会长出重复项），控制面板「程序和功能」里能看到条目
+- 卸载：`unins000.exe` 关进程、删程序文件与快捷方式、清用户 PATH 里的 bin、删开机自启项；卸载时询问「要不要连运行数据（日志 / 抓屏 / 会话记录 / 界面配置）一起删」，默认保留；静默卸载按保留处理
+- zip 便携版补上 `卸载.cmd` / `卸载.ps1`：读 `HKCU\Software\AgentDesk\InstallPath` 找回安装位置，杀进程、摘 PATH、删快捷方式与自启项，再按询问决定是否连日志一起删
+- `tools/build-installer.ps1`：一条命令出安装包（publish 五个项目 → 暂存 → ISCC 编译 → 打印大小与 sha256），签名段预留 `AGENTDESK_SIGN_CERT` / `AGENTDESK_SIGN_PASSWORD`，没证书就跳过
+- `tools/卸载.cmd`（zip 版入口，106 字节，CRLF）
+- `installer/README.txt`（安装版说明）、`docs/README-portable.txt`（zip 版说明源文件）
+
+### Changed
+
+- `tools/setup.ps1` 装完后写 `HKCU\Software\AgentDesk\InstallPath`，让卸载器（以及将来的安装器）能找回安装位置
+- README 的凭据一节按实测口径重写：弹不弹只看登录会话里有没有能复用给 localhost 的凭据
+
+### Fixed
+
+- `安装.cmd` 被存成裸 LF 导致双击一闪就退：全部转 CRLF，`.gitattributes` 追加 `*.cmd` / `*.bat` 强制 `eol=crlf`
+
 ### Added
 
 - 单实例：`Local\AgentDesk.Console.Single` 互斥 + `Activate`/`Ack` 一对命名事件。第二个控制台起来时先敲门，老实例回话并把自己（最小化 / 收在托盘 / 被 Win32 藏起来都算）亮到前台，敲门的人立刻退出。互斥由独立的 `SingleOwner` 线程持有，不归 UI 线程——界面卡死时还要能把它交出去

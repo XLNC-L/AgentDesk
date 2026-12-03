@@ -1,0 +1,231 @@
+; AgentDesk 安装器（Inno Setup）
+; 构建走 tools\build-installer.ps1，它会传 /DMyAppVersion 和 /DStageDir
+; 这里只描述"装什么、装到哪、装完做什么"，不碰业务逻辑。
+
+#define MyAppName "AgentDesk"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.1"
+#endif
+#ifndef StageDir
+  #define StageDir "..\artifacts\stage-setup"
+#endif
+#define MyAppPublisher "AgentDesk"
+#define MyAppURL "https://github.com/XLNC-L/AgentDesk"
+#define MyAppExeName "AgentDesk.exe"
+
+[Setup]
+AppId={{B6D2A5C1-7F1E-4C8B-9A62-2E7C4A1D9E35}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases
+VersionInfoVersion={#MyAppVersion}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} 安装程序
+DefaultDirName={localappdata}\AgentDesk
+DefaultGroupName=AgentDesk
+DisableProgramGroupPage=yes
+DisableDirPage=no
+PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=dialog
+OutputDir=..\dist
+OutputBaseFilename=AgentDesk-{#MyAppVersion}-setup
+SetupIconFile=..\src\AgentDesk.Desktop\Assets\AgentDesk.ico
+UninstallDisplayIcon={app}\app\{#MyAppExeName}
+UninstallDisplayName={#MyAppName} {#MyAppVersion}
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=no
+RestartApplications=no
+AllowNoIcons=yes
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: checkedonce
+Name: "startupicon"; Description: "开机自动启动（只启动控制台，不会自己建会话）"; GroupDescription: "启动："; Flags: unchecked
+Name: "mcpregister"; Description: "注册到检测到的 AI 客户端（Claude Code / Codex）"; GroupDescription: "接入："; Flags: unchecked
+
+[Files]
+Source: "{#StageDir}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[Icons]
+Name: "{autoprograms}\AgentDesk"; Filename: "{app}\app\{#MyAppExeName}"; WorkingDir: "{app}\app"; IconFilename: "{app}\app\{#MyAppExeName}"
+Name: "{autodesktop}\AgentDesk"; Filename: "{app}\app\{#MyAppExeName}"; WorkingDir: "{app}\app"; IconFilename: "{app}\app\{#MyAppExeName}"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AgentDesk"; ValueData: """{app}\app\{#MyAppExeName}"""; Tasks: startupicon; Flags: uninsdeletevalue
+
+[Run]
+Filename: "{app}\app\{#MyAppExeName}"; Description: "现在启动 AgentDesk"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /im AgentDesk.exe /im AgentDesk.Host.exe /im AgentDesk.Agent.exe /im agentdesk-mcp.exe"; Flags: runhidden; RunOnceId: "killapp"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\app"
+
+[Code]
+procedure KillRunningProcesses;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'),
+    '/f /im AgentDesk.exe /im AgentDesk.Host.exe /im AgentDesk.Agent.exe /im agentdesk-mcp.exe',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillRunningProcesses;
+  Result := '';
+end;
+
+procedure WriteShim(const Stem: string);
+var
+  Path: string;
+begin
+  Path := ExpandConstant('{app}\bin\' + Stem + '.cmd');
+  SaveStringToFile(Path,
+    '@echo off' + #13#10 + '"%~dp0..\app\' + Stem + '.exe" %*', False);
+end;
+
+procedure CreateBinShims;
+begin
+  ForceDirectories(ExpandConstant('{app}\bin'));
+  WriteShim('agentdesk-cli');
+  WriteShim('agentdesk-mcp');
+end;
+
+procedure AddToUserPath;
+var
+  BinDir, OldPath: string;
+begin
+  BinDir := ExpandConstant('{app}\bin');
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OldPath) then
+    OldPath := '';
+  if Pos(Lowercase(BinDir), Lowercase(OldPath)) = 0 then
+  begin
+    if (OldPath <> '') and (OldPath[Length(OldPath)] = ';') then
+      OldPath := OldPath + BinDir
+    else if OldPath = '' then
+      OldPath := BinDir
+    else
+      OldPath := OldPath + ';' + BinDir;
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', OldPath);
+  end;
+end;
+
+procedure RemoveFromUserPath;
+var
+  BinDir, OldPath, NewPath, Item: string;
+begin
+  BinDir := ExpandConstant('{app}\bin');
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', OldPath) then exit;
+  NewPath := '';
+  OldPath := OldPath + ';';
+  while Pos(';', OldPath) > 0 do
+  begin
+    Item := Copy(OldPath, 1, Pos(';', OldPath) - 1);
+    Delete(OldPath, 1, Pos(';', OldPath));
+    if (Item <> '') and (CompareText(Item, BinDir) <> 0) then
+    begin
+      if NewPath = '' then
+        NewPath := Item
+      else
+        NewPath := NewPath + ';' + Item;
+    end;
+  end;
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
+end;
+
+procedure RegisterMcpClients;
+var
+  McpPath: string;
+  ResultCode: Integer;
+begin
+  McpPath := ExpandConstant('{app}\app\agentdesk-mcp.exe');
+  if not FileExists(McpPath) then exit;
+  Exec('cmd.exe', '/c claude mcp add -s user agentdesk -- "' + McpPath + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('cmd.exe', '/c codex mcp add agentdesk -- "' + McpPath + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    CreateBinShims;
+    AddToUserPath;
+    if WizardIsTaskSelected('mcpregister') then
+      RegisterMcpClients;
+  end;
+end;
+
+var
+  RemoveUserData: Boolean;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  RemoveUserData := False;
+  if not UninstallSilent then
+  begin
+    if MsgBox('是否同时删除运行数据（日志、抓屏、会话记录、界面配置）？' + #13#10 +
+              '选择“否”只删程序，这些文件保留。', mbConfirmation, MB_YESNO) = IDYES then
+      RemoveUserData := True;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    KillRunningProcesses;
+    RemoveFromUserPath;
+  end;
+  if (CurUninstallStep = usPostUninstall) and RemoveUserData then
+  begin
+    DelTree(ExpandConstant('{app}\logs'), True, True, True);
+    DelTree(ExpandConstant('{app}\shots'), True, True, True);
+    DelTree(ExpandConstant('{app}\agent'), True, True, True);
+    DeleteFile(ExpandConstant('{app}\ui.json'));
+    DeleteFile(ExpandConstant('{app}\agent.endpoint'));
+    DeleteFile(ExpandConstant('{app}\host.endpoint'));
+    DeleteFile(ExpandConstant('{app}\http.endpoint'));
+    DeleteFile(ExpandConstant('{app}\child.session'));
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+var
+  Edition: string;
+  Msg: string;
+begin
+  Result := True;
+  if RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'EditionID', Edition) then
+  begin
+    if (Pos('Core', Edition) > 0) or (Pos('Home', Edition) > 0) then
+    begin
+      Msg := '检测到 Windows 家庭版（' + Edition + '）。' + #13#10 +
+             '家庭版没有子会话能力：程序能装，但建不出桌面分身。' + #13#10 + #13#10 +
+             '仍然继续安装吗？';
+      if MsgBox(Msg, mbConfirmation, MB_YESNO) = IDNO then
+        Result := False;
+    end;
+  end;
+end;

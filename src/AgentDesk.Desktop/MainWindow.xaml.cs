@@ -249,6 +249,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         ApplyButtonIcons();
         ApplyCaptionButtonNames();
+        FitToWorkArea();
         ApplyWatchUi();
 
         _timer.Tick += async (_, _) => await PollAsync();
@@ -262,6 +263,32 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             App.Log("未提权：界面先照常打开，等用户点启动再请求管理员");
         }
+    }
+
+    /// <summary>
+    /// 1300×830 是按 100% 缩放定的尺寸，系统一开 150%/200% 它换算成物理像素就会超出屏幕：
+    /// 标题栏顶到屏幕外、底栏钻到任务栏底下。这里按当前显示器的工作区收一次，只收不放，
+    /// 尺寸和位置都折算回 WPF 的 DIP，避免和 WPF 自己的 DPI 比例对不上。
+    /// </summary>
+    private void FitToWorkArea()
+    {
+        var area = SystemParameters.WorkArea;
+        if (area.Width <= 0 || area.Height <= 0)
+        {
+            return;
+        }
+
+        var width = Math.Min(Width, area.Width);
+        var height = Math.Min(Height, area.Height);
+        if (double.IsNaN(width) || double.IsNaN(height) || width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        Width = width;
+        Height = height;
+        Left = area.Left + Math.Max(0, (area.Width - width) / 2);
+        Top = area.Top + Math.Max(0, (area.Height - height) / 2);
     }
 
     /// <summary>

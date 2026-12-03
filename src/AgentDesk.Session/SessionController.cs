@@ -66,10 +66,14 @@ public sealed class SessionController
 
         // 每个用户同时只能有一个子会话。现在会话由控制台自己的 RDP 控件创建（原生画面），
         // Host 不再抢这个连接：已有会话能复用就复用，只有它属于 BetterGI 时才拒绝。
+        _log("开始检查既有子会话");
         if (ChildSessionApi.TryGetId(out var existing))
         {
+            _log($"读到既有会话 id={existing}");
             var state = ChildSessionApi.GetStateName(existing);
+            _log($"既有会话状态={state}");
             var processes = ChildSessionApi.GetProcessNames(existing);
+            _log($"既有会话进程数={processes.Count}");
             _log($"检测到已有子会话 {existing}：状态 {state}，进程 {processes.Count} 个");
 
             var owner = ResidualSessionPolicy.Detect(processes);
@@ -183,8 +187,22 @@ public sealed class SessionController
     {
         if (ChildSessionId != 0)
         {
-            ChildSessionApi.Logoff(ChildSessionId);
-            _log($"已注销子会话 {ChildSessionId}");
+            var id = ChildSessionId;
+
+            // 只"请求"注销，然后自己轮询：WTSLogoffSession(wait:true) 要等会话里所有进程退场，
+            // 碰上不肯退的程序能卡几十秒，这段时间控制台一问状态就被拖着，画面永远在"正在连接"。
+            ChildSessionApi.Logoff(id);
+
+            var deadline = DateTime.Now + TimeSpan.FromSeconds(15);
+            while (DateTime.Now < deadline && !ChildSessionApi.IsGone(id))
+            {
+                Thread.Sleep(200);
+            }
+
+            // 超时也照样往下走：会话已经不可用了，留着状态没意义——但日志里要说清没等干净。
+            _log(ChildSessionApi.IsGone(id)
+                ? $"已注销子会话 {id}"
+                : $"已请求注销子会话 {id}，15 秒后仍未完全退出（继续按已注销处理）");
         }
 
         _launcher.Delete(_taskName ?? string.Empty);

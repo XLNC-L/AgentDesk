@@ -181,6 +181,79 @@ internal static class Program
                         reply = JsonSerializer.Serialize(
                             new { ok = true, data = AgentOps.DumpUia(depth, max, window) }, Json);
                     }
+                    else if (command == AgentCommands.CaptureAnnotated)
+                    {
+                        var path = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("path", out var ap)
+                                   && ap.ValueKind == JsonValueKind.String
+                            ? ap.GetString()!
+                            : Path.Combine(Path.GetTempPath(), "agentdesk-annotated.png");
+                        var maxWidth = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("maxWidth", out var am)
+                            ? am.GetInt32()
+                            : 1280;
+                        var window = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("window", out var aw)
+                                     && aw.ValueKind == JsonValueKind.String
+                            ? aw.GetString()
+                            : null;
+                        var limit = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("limit", out var al)
+                            ? al.GetInt32()
+                            : 24;
+                        var (annotated, elements, truncated) = AgentOps.CaptureAnnotated(path, maxWidth, false, window, limit);
+                        reply = JsonSerializer.Serialize(
+                            new
+                            {
+                                ok = true,
+                                message = annotated.Describe()
+                                          + $"\n图上标了 {elements.Count} 个可操作控件（红框 + 编号）{(truncated ? "，只标了前 " + elements.Count + " 个" : string.Empty)}。"
+                                          + "清单里每个元素的 x/y 就是桌面坐标，直接用它去 click；图上的编号只是给你对位用的，别拿图上的像素当坐标。",
+                                data = new
+                                {
+                                    path = annotated.Path,
+                                    width = annotated.Width,
+                                    height = annotated.Height,
+                                    desktopWidth = annotated.DesktopWidth,
+                                    desktopHeight = annotated.DesktopHeight,
+                                    scale = Math.Round(annotated.Scale, 4),
+                                    truncated,
+                                    elements,
+                                },
+                            },
+                            Json);
+                    }
+                    else if (command == AgentCommands.Ocr)
+                    {
+                        // 自绘界面 UIA 里是空的，只能认屏幕上的字。给的坐标就是桌面坐标。
+                        var (ok, message, data) = AgentOps.RecognizeOcr(
+                            Str(arguments, "path") ?? Path.Combine(Path.GetTempPath(), "agentdesk-ocr.png"),
+                            Str(arguments, "find"),
+                            Int(arguments, "maxWidth") is var mw && mw > 0 ? mw : 1600,
+                            !arguments.TryGetProperty("annotate", out var an) || an.ValueKind != JsonValueKind.False,
+                            Str(arguments, "window"),
+                            Int(arguments, "pid"));
+                        reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
+                    }
+                    else if (command == AgentCommands.UiaClick)
+                    {
+                        var (ok, message, data) = AgentOps.UiaClick(
+                            Str(arguments, "name"),
+                            Str(arguments, "automationId"),
+                            Str(arguments, "window"),
+                            Str(arguments, "type"),
+                            Int(arguments, "index"),
+                            Str(arguments, "action"));
+                        reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
+                    }
+                    else if (command == AgentCommands.WaitUia)
+                    {
+                        var (ok, message, data) = AgentOps.WaitUia(
+                            Str(arguments, "name"),
+                            Str(arguments, "automationId"),
+                            Str(arguments, "window"),
+                            Str(arguments, "type"),
+                            Int(arguments, "timeoutMs") is 0 ? 8000 : Int(arguments, "timeoutMs"),
+                            Int(arguments, "intervalMs") is 0 ? 250 : Int(arguments, "intervalMs"),
+                            Bool(arguments, "disappear"));
+                        reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
+                    }
                     else
                     {
                         var (ok, message) = AgentOps.Execute(command, arguments);
@@ -201,6 +274,25 @@ internal static class Program
             }
         }
     }
+
+    private static string? Str(JsonElement arguments, string name) =>
+        arguments.ValueKind == JsonValueKind.Object
+        && arguments.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static int Int(JsonElement arguments, string name) =>
+        arguments.ValueKind == JsonValueKind.Object
+        && arguments.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.Number
+            ? value.GetInt32()
+            : 0;
+
+    private static bool Bool(JsonElement arguments, string name) =>
+        arguments.ValueKind == JsonValueKind.Object
+        && arguments.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.True;
 
     private static void LogFailure(Exception ex)
     {

@@ -51,9 +51,11 @@ internal static class Tools
             Prop("arguments", "string", "命令行参数"),
             Prop("waitMs", "integer", "等多久（毫秒）；0 表示只启动不等"),
             Prop("allowDangerous", "boolean", "要跑 .ps1/.bat/.cmd 等脚本时必须显式传 true")),
-        Def("agentdesk_wait", "等条件成立再继续：窗口出现、窗口消失、会话状态、或画面不再变化。比 sleep 准。",
-            Prop("window", "string", "等这个窗口出现（标题包含即可）"),
-            Prop("gone", "string", "等这个窗口消失"),
+        Def("agentdesk_wait", "等条件成立再继续：控件出现、窗口出现、窗口消失、会话状态、或画面不再变化。比 sleep 准。",
+            Prop("uia", "string", "等这个控件出现（UIA 名字，比坐标稳）"),
+            Prop("automationId", "string", "按自动化 id 等控件"),
+            Prop("window", "string", "等这个窗口出现（标题包含即可）；和 uia 一起用时表示限定在这个窗口里找控件"),
+            Prop("gone", "string", "等这个窗口消失；和 uia 一起用时表示等控件消失"),
             Prop("state", "string", "等会话状态变成这个值，例如 Running"),
             Prop("stable", "boolean", "等画面连续两次抓图完全一致"),
             Prop("timeoutSec", "integer", "最多等几秒，默认 30"),
@@ -70,6 +72,49 @@ internal static class Tools
         Def("agentdesk_audit", "看最近谁做了什么：调用方、命令、成功与否、耗时。排查“刚才那步到底谁干的”时用。",
             Prop("tail", "integer", "最近多少条，默认 20")),
         Def("agentdesk_watch", "开关观看模式。开着的时候所有输入命令都会被拒（只看不动）。", Prop("enabled", "boolean", "true 开，false 关")),
+        Def("agentdesk_uia_click", "按控件名字点，不靠坐标：优先用控件自己的 invoke/toggle/select 模式，界面挪了也不会点偏。比 click 稳得多，能用就用它。",
+            Prop("name", "string", "控件名字（界面上显示的字，或 UIA 的 Name）"),
+            Prop("automationId", "string", "控件的自动化 id；名字会重名时用它"),
+            Prop("window", "string", "限定在哪个窗口里找（标题包含即可）"),
+            Prop("type", "string", "限定控件类型，例如 Button / Edit / MenuItem"),
+            Prop("index", "integer", "同一个名字有多个时点第几个，从 0 开始"),
+            Prop("action", "string", "auto（默认）/ invoke / toggle / select / click")),
+        Def("agentdesk_wait_uia", "等某个控件出现（或消失），条件满足立刻返回。比 wait stable 准：不用猜等几秒。",
+            Prop("name", "string", "控件名字"), Prop("automationId", "string", "控件自动化 id"),
+            Prop("window", "string", "限定窗口"), Prop("gone", "boolean", "true 表示等它消失"),
+            Prop("timeoutSec", "integer", "最多等几秒，默认 20")),
+        Def("agentdesk_pull_file", "把子会话里的文件取回本机（和 push_file 相反）。不传 to 就放到 下载 目录。",
+            Prop("from", "string", "子会话里的文件路径"), Prop("to", "string", "存到本机哪个路径"),
+            Prop("allowDangerous", "boolean", "目标在系统目录时要显式传 true")),
+        Def("agentdesk_window", "管窗口：切到前台、最大化、最小化、还原、关闭、移动。按标题找第一个可见的匹配窗口。",
+            Prop("title", "string", "窗口标题（包含即可）"), Prop("handle", "integer", "已知句柄就直接给，比标题准"),
+            Prop("action", "string", "activate / maximize / minimize / restore / close / move"),
+            Prop("x", "integer", "move 时的 x"), Prop("y", "integer", "move 时的 y"),
+            Prop("width", "integer", "move 时的宽"), Prop("height", "integer", "move 时的高")),
+        Def("agentdesk_keep_awake", "让子会话别休眠、别熄屏、别锁屏。跑长任务时开上，做完记得关。",
+            Prop("enabled", "boolean", "true 开，false 关"), Prop("seconds", "integer", "开多少秒后自动关；0 表示一直开")),
+        Def("agentdesk_watchdog", "看门狗：agent 静默但画面在动时，自动把控制权交回人（并记审计）。默认关。",
+            Prop("enabled", "boolean", "true 开，false 关"), Prop("idleSeconds", "integer", "静默多少秒后开始盯，默认 180")),
+        Def("agentdesk_annotated", "抓图并在图上给可操作控件画框编号，同时返回清单（编号、名字、类型、桌面坐标、可用动作）。不知道按钮叫什么时用它：看图选编号，再用清单里的 x/y 去 click。",
+            Prop("window", "string", "只看这个窗口"), Prop("limit", "integer", "最多标几个，默认 24"),
+            Prop("maxWidth", "integer", "缩放宽度，默认 1280")),
+        Def("agentdesk_capture_rect", "只截桌面上一块矩形（像素）。看局部细节时比整屏省事。",
+            Prop("x", "integer", "左上 x"), Prop("y", "integer", "左上 y"),
+            Prop("width", "integer", "宽"), Prop("height", "integer", "高"),
+            Prop("path", "string", "另存路径")),
+        Def("agentdesk_ocr", "认屏幕上的字（Windows 自带 OCR，中文）。UIA 里拿不到控件的自绘界面（QQ NT、Electron、游戏面板、纯画布）就靠它：返回每行文字和桌面坐标，另给一张画了框的标注图。",
+            Prop("window", "string", "只认这个窗口（标题包含即可）；不给就整个桌面。窗口越小越快越准"),
+            Prop("pid", "integer", "按进程 id 认窗口：播放器、编辑器这类标题跟着内容变的时候用这个，比标题可靠"),
+            Prop("find", "string", "只要含这几个字的行；给了就额外返回 matches（已算好中心点坐标）"),
+            Prop("maxWidth", "integer", "标注图缩放宽度，默认 1600"),
+            Prop("annotate", "boolean", "要不要画标注图，默认 true")),
+        Def("agentdesk_find_click", "按界面上的文字点击，完全不猜坐标：先 OCR 找到这几个字，再点这几个字自己的中心（不是整行中心，菜单一行挤着好几个项目也不会点错）。UIA 找不到控件时用这个，比看图估坐标稳。目标窗口不在前台时会拒点，除非 autoActivate=true。",
+            Prop("text", "string", "界面上显示的文字，例如「登录」「查看」"),
+            Prop("window", "string", "限定在哪个窗口里找（标题包含即可）"),
+            Prop("pid", "integer", "按进程 id 限定窗口，标题会变的程序用这个"),
+            Prop("autoActivate", "boolean", "目标不在前台时自动切过去重认再点，默认 false（不在前台就拒点）"),
+            Prop("button", "string", "left / right / middle，默认 left"),
+            Prop("clicks", "integer", "点几次，默认 1")),
     ];
 
     public static (string Text, bool Failed) Run(string name, JsonElement arguments, string caller) => name switch
@@ -81,6 +126,16 @@ internal static class Tools
             path = Str(arguments, "path"),
         }),
         "agentdesk_windows" => Send(caller, Commands.AgentWindows, null),
+        "agentdesk_ocr" => Send(caller, Commands.AgentOcr, new
+        {
+            window = Str(arguments, "window"),
+            pid = Int(arguments, "pid") ?? 0,
+            find = Str(arguments, "find"),
+            maxWidth = Int(arguments, "maxWidth") ?? 1600,
+            annotate = !(arguments.TryGetProperty("annotate", out var ocrAnnotate)
+                         && ocrAnnotate.ValueKind == JsonValueKind.False),
+        }),
+        "agentdesk_find_click" => FindClick(caller, arguments),
         "agentdesk_uia" => Send(caller, Commands.AgentUia, new
         {
             window = Str(arguments, "window"),
@@ -136,15 +191,93 @@ internal static class Tools
             ? new { released = true }
             : new { released = false, seconds = Int(arguments, "seconds") ?? 120, reason = Str(arguments, "reason") }),
         "agentdesk_audit" => Audit(arguments, caller),
+        "agentdesk_uia_click" => Send(caller, Commands.AgentUiaClick, new
+        {
+            name = Str(arguments, "name"),
+            automationId = Str(arguments, "automationId"),
+            window = Str(arguments, "window"),
+            type = Str(arguments, "type"),
+            index = Int(arguments, "index") ?? 0,
+            action = Str(arguments, "action") ?? "auto",
+        }),
+        "agentdesk_wait_uia" => Send(caller, Commands.AgentWaitUia, new
+        {
+            name = Str(arguments, "name"),
+            automationId = Str(arguments, "automationId"),
+            window = Str(arguments, "window"),
+            timeoutMs = (Int(arguments, "timeoutSec") ?? 20) * 1000,
+            disappear = Bool(arguments, "gone"),
+        }),
+        "agentdesk_pull_file" => Send(caller, Commands.PullFile, new
+        {
+            from = Str(arguments, "from"),
+            to = Str(arguments, "to"),
+            allowDangerous = Bool(arguments, "allowDangerous"),
+        }),
+        "agentdesk_window" => Send(caller, Commands.AgentWindow, new
+        {
+            title = Str(arguments, "title"),
+            handle = Int(arguments, "handle") ?? 0,
+            action = Str(arguments, "action") ?? "activate",
+            x = Int(arguments, "x") ?? 0,
+            y = Int(arguments, "y") ?? 0,
+            width = Int(arguments, "width") ?? 0,
+            height = Int(arguments, "height") ?? 0,
+        }),
+        "agentdesk_keep_awake" => Send(caller, Commands.AgentKeepAwake, new
+        {
+            enabled = !(arguments.TryGetProperty("enabled", out var awake) && awake.ValueKind == JsonValueKind.False),
+            seconds = Int(arguments, "seconds") ?? 0,
+        }),
+        "agentdesk_watchdog" => Send(caller, Commands.Watchdog, new
+        {
+            enabled = Bool(arguments, "enabled"),
+            idleSeconds = Int(arguments, "idleSeconds") ?? 180,
+        }),
+        "agentdesk_annotated" => Send(caller, Commands.AgentCaptureAnnotated, new
+        {
+            window = Str(arguments, "window"),
+            limit = Int(arguments, "limit") ?? 24,
+            maxWidth = Int(arguments, "maxWidth") ?? 1280,
+        }),
+        "agentdesk_capture_rect" => Send(caller, Commands.AgentCapture, new
+        {
+            path = Str(arguments, "path"),
+            maxWidth = 0,
+            rect = new
+            {
+                x = Int(arguments, "x") ?? 0,
+                y = Int(arguments, "y") ?? 0,
+                w = Int(arguments, "width") ?? 0,
+                h = Int(arguments, "height") ?? 0,
+            },
+        }),
         _ => ($"没有 {name} 这个工具。可用：agentdesk_status / agentdesk_screenshot / agentdesk_windows / "
               + "agentdesk_uia / agentdesk_click / agentdesk_drag / agentdesk_move / agentdesk_scroll / "
               + "agentdesk_type / agentdesk_key / agentdesk_clipboard_read / agentdesk_clipboard_write / "
               + "agentdesk_push_file / agentdesk_launch / agentdesk_wait / agentdesk_diff / "
-              + "agentdesk_takeover / agentdesk_audit / agentdesk_watch", true),
+              + "agentdesk_takeover / agentdesk_audit / agentdesk_watch / agentdesk_uia_click / "
+              + "agentdesk_wait_uia / agentdesk_pull_file / agentdesk_window / agentdesk_keep_awake / "
+              + "agentdesk_watchdog", true),
     };
 
     private static (string Text, bool Failed) Wait(JsonElement arguments, string caller)
     {
+        // 按控件等：交给 Agent 内部轮询，一次往返，比反复拉窗口列表准。
+        var uiaName = Str(arguments, "uia");
+        var uiaId = Str(arguments, "automationId");
+        if (uiaName is not null || uiaId is not null)
+        {
+            return Send(caller, Commands.AgentWaitUia, new
+            {
+                name = uiaName,
+                automationId = uiaId,
+                window = Str(arguments, "window"),
+                timeoutMs = Math.Max(1, Int(arguments, "timeoutSec") ?? 20) * 1000,
+                disappear = Bool(arguments, "gone"),
+            });
+        }
+
         var window = Str(arguments, "window");
         var gone = Str(arguments, "gone");
         var state = Str(arguments, "state");
@@ -416,6 +549,181 @@ internal static class Tools
         }
 
         return new ChangeInfo(changed, changed / (double)(width * height), left, top, right - left + 1, bottom - top + 1);
+    }
+
+    /// <summary>
+    /// 按界面上看到的字点：先 OCR 拿坐标，再发一次 click。
+    /// 自绘界面（UIA 里空的那种）就靠这条，不用模型自己看图估坐标。
+    /// </summary>
+    private static (string Text, bool Failed) FindClick(string caller, JsonElement arguments)
+    {
+        var find = Str(arguments, "text");
+        if (string.IsNullOrWhiteSpace(find))
+        {
+            return ("find_click 需要 text：界面上要点的文字。", true);
+        }
+
+        if (!IpcClient.IsHostRunning())
+        {
+            return ("后台服务没在运行。让用户在 AgentDesk 控制台点「启动并连接」。", true);
+        }
+
+        var ipc = new IpcClient { ClientName = caller };
+        var windowName = Str(arguments, "window") ?? string.Empty;
+        var autoActivate = arguments.TryGetProperty("autoActivate", out var autoValue)
+                           && autoValue.ValueKind == JsonValueKind.True;
+
+        // 认字和解析抽成局部函数：目标不在前台时要「切前台 → 重认 → 再点」，同一段流程得跑两遍。
+        (int X, int Y, int Hits, string Found, bool Approximate, string Window, bool Foreground, string? Error) Recognize()
+        {
+            string ocrRaw;
+            try
+            {
+                ocrRaw = ipc.SendRaw(Commands.AgentOcr, new
+                {
+                    find,
+                    window = windowName,
+                    pid = Int(arguments, "pid") ?? 0,
+                    maxWidth = Int(arguments, "maxWidth") ?? 1600,
+                    annotate = false,
+                });
+            }
+            catch (Exception ex)
+            {
+                return (0, 0, 0, string.Empty, false, windowName, true, "连不上后台服务：" + ex.Message);
+            }
+
+            using var document = JsonDocument.Parse(ocrRaw);
+            var root = document.RootElement;
+
+            if (root.TryGetProperty("ok", out var okValue) && okValue.ValueKind == JsonValueKind.False)
+            {
+                var why = root.TryGetProperty("message", out var m) ? m.GetString() : null;
+                return (0, 0, 0, string.Empty, false, windowName, true, why ?? "没认出要点的文字。");
+            }
+
+            if (!root.TryGetProperty("data", out var data)
+                || !data.TryGetProperty("matches", out var matches)
+                || matches.ValueKind != JsonValueKind.Array
+                || matches.GetArrayLength() == 0)
+            {
+                return (0, 0, 0, string.Empty, false, windowName, true, "这屏上没认出要点的文字。");
+            }
+
+            var title = windowName;
+            var foreground = true;
+            if (data.TryGetProperty("window", out var window) && window.ValueKind == JsonValueKind.Object)
+            {
+                if (window.TryGetProperty("title", out var titleValue) && titleValue.ValueKind == JsonValueKind.String)
+                {
+                    title = titleValue.GetString() ?? title;
+                }
+
+                if (window.TryGetProperty("foreground", out var fg)
+                    && (fg.ValueKind == JsonValueKind.True || fg.ValueKind == JsonValueKind.False))
+                {
+                    foreground = fg.ValueKind == JsonValueKind.True;
+                }
+            }
+
+            var first = matches[0];
+            var hits = matches.GetArrayLength();
+            // matched 是真正对上的那几个字：整行可能是「文件编辑查看」，点中心会点到「编辑」。
+            var found = first.TryGetProperty("matched", out var matched) && matched.ValueKind == JsonValueKind.String
+                ? matched.GetString() ?? string.Empty
+                : first.TryGetProperty("text", out var full) ? full.GetString() ?? string.Empty : string.Empty;
+            var approximate = first.TryGetProperty("approximate", out var approx)
+                              && approx.ValueKind == JsonValueKind.True;
+
+            return (first.GetProperty("x").GetInt32(), first.GetProperty("y").GetInt32(), hits, found,
+                approximate, title, foreground, null);
+        }
+
+        var hit = Recognize();
+        if (hit.Error is not null)
+        {
+            return (hit.Error, true);
+        }
+
+        if (!hit.Foreground)
+        {
+            if (autoActivate && !string.IsNullOrWhiteSpace(hit.Window))
+            {
+                try
+                {
+                    ipc.SendRaw(Commands.AgentWindow, new
+                    {
+                        title = hit.Window,
+                        handle = 0L,
+                        action = "activate",
+                        x = 0,
+                        y = 0,
+                        width = 0,
+                        height = 0,
+                    });
+                }
+                catch (Exception ex)
+                {
+                    return ($"「{hit.Window}」不在前台，切前台失败：{ex.Message}", true);
+                }
+
+                // 切窗口有动画，等它落定再认，否则还是抓到旧画面。
+                Thread.Sleep(350);
+                hit = Recognize();
+                if (hit.Error is not null)
+                {
+                    return ("切到前台后还是没认到：" + hit.Error, true);
+                }
+
+                if (!hit.Foreground)
+                {
+                    return ($"切了但「{hit.Window}」还是没到前台，不敢点（可能被别的窗口抢了焦点）。", true);
+                }
+            }
+            else
+            {
+                return ($"没点：「{hit.Window}」现在不在前台，认出的坐标属于压着它的那个窗口。"
+                        + "先 window 的 activate 切过去，或者调用时带 autoActivate=true。", true);
+            }
+        }
+
+        string clickRaw;
+        try
+        {
+            clickRaw = ipc.SendRaw(Commands.AgentClick, new
+            {
+                x = hit.X,
+                y = hit.Y,
+                button = Str(arguments, "button") ?? "left",
+                clicks = Int(arguments, "clicks") ?? 1,
+            });
+        }
+        catch (Exception ex)
+        {
+            return ($"认到「{hit.Found}」@({hit.X},{hit.Y})，但点击失败：{ex.Message}", true);
+        }
+
+        using var clickDocument = JsonDocument.Parse(clickRaw);
+        var clickRoot = clickDocument.RootElement;
+        var clickOk = !(clickRoot.TryGetProperty("ok", out var clickOkValue) && clickOkValue.ValueKind == JsonValueKind.False);
+        var clickMessage = clickRoot.TryGetProperty("message", out var clickMessageValue)
+            ? clickMessageValue.GetString()
+            : null;
+
+        var text = hit.Approximate
+            ? $"没找到一字不差的，近似认到「{hit.Found}」（命中 {hit.Hits} 处），点了 ({hit.X},{hit.Y})。点错了就换成屏上实际显示的那几个字。"
+            : $"认到「{hit.Found}」（命中 {hit.Hits} 处），点了 ({hit.X},{hit.Y})。";
+        if (!string.IsNullOrWhiteSpace(clickMessage))
+        {
+            text += "\n" + clickMessage;
+        }
+
+        if (hit.Hits > 1)
+        {
+            text += "\n还有别的同名文字：点错了就把 window 写具体些，或先用 agentdesk_ocr 看完整清单。";
+        }
+
+        return (text, !clickOk);
     }
 
     private static (string Text, bool Failed) Send(string caller, string command, object? arguments)

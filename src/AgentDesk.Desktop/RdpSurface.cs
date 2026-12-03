@@ -442,6 +442,8 @@ internal sealed class RdpSurface : IDisposable
             Set(ocx, "Server", "localhost");
             Set(ocx, "DesktopWidth", width);
             Set(ocx, "DesktopHeight", height);
+
+            // 32 位色深：本地子会话，16 位实测只省 3~5 MB、颜色还变硬，不值当。
             Set(ocx, "ColorDepth", 32);
             Set(ocx, "ConnectingText", "正在连接子会话…");
             Set(ocx, "DisconnectedText", "子会话已断开");
@@ -452,6 +454,14 @@ internal sealed class RdpSurface : IDisposable
                 Set(advanced, "RDPPort", 3389);
                 Set(advanced, "EnableCredSspSupport", true);
                 Set(advanced, "EnableWindowsKey", 1);
+
+                // 位图持久化和磁盘缓存本来就是为「断线以后回来还能好看」准备的。
+                // 控制台一直挂在同一块画面上，这两份缓存纯属白占内存，关掉。
+                Set(advanced, "BitmapPersistence", 0);
+                Set(advanced, "CachePersistenceActive", false);
+
+                // 子会话里的声音不回传，省一条重定向通道。
+                Set(advanced, "AudioRedirectionMode", 0);
 
                 // 连接前不要碰 SmartSizing：实测在 ConnectToChildSession 之前把它设成 true，
                 // RDP 刚连上就被踢回未连接（状态 2 → 0），根本连不上。

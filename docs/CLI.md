@@ -42,6 +42,8 @@ agentdesk-cli status
 | `key` | `--keys "Ctrl+S"` | 组合键 |
 | `windows` | — | 列子会话的顶层窗口（handle / pid / class / title） |
 | `uia` | `--window "标题"` `--depth 5` `--max 200` | 导出控件树：类型、名字、矩形、可用动作 |
+| `ocr` | `--window "标题"` / `--pid N` `--find "字"` `--out 路径` `--no-annotate` | 认屏幕上的字：每行文本 + 桌面坐标 + 标注图（UIA 空的自绘界面用） |
+| `find` | `--text "字"` `--window "标题"` / `--pid N` `--click` `--auto-activate` `--force` `--button` `--double` | 按字定位，点这几个字自己的中心；目标不在前台时拒点，`--auto-activate` 先切前台重认，`--force` 硬点 |
 | `wait` | `--window "标题"` / `--gone "标题"` / `--state Running` / `--stable` `--timeout 30` `--interval 400` | 等条件成立，满足即返回 |
 | `diff` | `--since 基准.png` `--out 当前.png` `--threshold 8` | 抓图；给基准就比出变化比例和变化矩形 |
 | `shell` | `--path notepad.exe` `--args "…"` `--wait 3000` | 起程序；带 `--wait` 等它退出，回退出码和 stdout/stderr |
@@ -156,6 +158,9 @@ agentdesk-cli shell --path cmd.exe --args "/c dir" --wait 3000   # 退出码 + s
 | 观看模式下动手 | `输入命令被拒绝（这是只看不动的状态）…要交回给 agent 操作，先 agentdesk-cli watch --off` |
 | 会话没起来 / 已注销 | `子会话还没就绪，Agent 没连进来。先 agentdesk-cli start…` / `Agent 连接已断开（子会话可能已注销）…` |
 | 会话已经在跑还去 start | 不报错：`会话已经在跑（子会话 17），直接用就行，不用重建。` |
+| 控制台没开就 start | 报失败、退出码 1：`控制台没在跑，这条请求没人接。先把 AgentDesk 控制台打开（收在托盘里也算），再 start。` 子会话只能由控制台建，后台服务自己起不来；`ensure` 遇到这条会立刻收手（约 0.1 秒）而不是白等超时 |
+| 会话正在启动中又 start | 不重建，只回：`会话正在启动中（Connecting），别重复请求。用 status 看进度` |
+| `type` 的落点 | 回执带落点窗口：`已输入 4 个字符 → 「控制面板」`；前台是桌面时明说 `大概率一个字都没进去，先 window --action activate` |
 
 ## 人在操作，就把手拿开
 
@@ -224,7 +229,7 @@ agentdesk-cli shutdown --allow-dangerous
 
 **四级都没认出来时，动手的命令直接不执行**，退出码 `4`，并告诉你三种署名方式。这条是故意的：控制台顶部要写"谁在操作"，与其显示一个没意义的占位名，不如让调用方把名字说清楚。
 
-觉得规定太死可以 `--anonymous`，它会以"匿名调用方"的身份执行，控制台照样显示得出来。
+觉得规定太死可以 `--anonymous`，它会以"匿名调用方"的身份执行，控制台照样显示得出来。**它的优先级最高**：明确说了不署名，就不会被环境变量指纹或父进程链改写。
 
 ```powershell
 agentdesk-cli whoami        # 看这次被认成谁、依据是什么

@@ -27,8 +27,10 @@ internal static class Program
         var output = new StreamWriter(Console.OpenStandardOutput(), encoding) { AutoFlush = true };
         var input = new StreamReader(Console.OpenStandardInput(), encoding);
 
-        _caller = Environment.GetEnvironmentVariable("AGENTDESK_CLIENT") ?? "MCP 客户端";
-        Log($"启动 pid={Environment.ProcessId} caller={_caller}");
+        // MCP 进程是被客户端直接拉起来的，父进程就是它；认出来才能让控制台显示真名，
+        // 而不是一律"未知的 MCP 客户端"。
+        _caller = ClientDetector.Identify(null).Name ?? "MCP 客户端";
+        Log($"启动 pid={Environment.ProcessId} caller={_caller}（{ClientDetector.Identify(null).Source}）");
 
         string? line;
         while ((line = input.ReadLine()) is not null)
@@ -106,6 +108,8 @@ internal static class Program
         + "先 agentdesk_screenshot 或 agentdesk_windows 看清楚再动手；截图默认缩到 1280 宽，"
         + "图上的点要乘 (desktopWidth / width) 才是真坐标，回执里写了实际缩放。"
         + "动完手用 agentdesk_screenshot 或 agentdesk_uia 确认结果，别假设成功。"
+        + "自绘界面（Electron、QQ NT、游戏面板）UIA 是空的，改用 agentdesk_find_click："
+        + "它认字后点这几个字自己的中心，不猜坐标；目标窗口不在前台会拒点，要它自动切前台就带 autoActivate=true。"
         + "返回 ok=false 时 message 已经写明原因和下一步，照它说的做，别反复重试同一条。";
 
     private static string CallTool(JsonElement? id, JsonElement? parameters)
@@ -133,6 +137,9 @@ internal static class Program
             text = "调用失败：" + ex.Message;
             failed = true;
         }
+
+        // 每条工具回执末尾带上"你现在被认成谁"，客户端第一次用就能发现署名不对。
+        text = text.TrimEnd() + "\n\n调用方  " + _caller;
 
         return Ok(id, new
         {

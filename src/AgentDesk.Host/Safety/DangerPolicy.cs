@@ -22,7 +22,7 @@ internal static class DangerPolicy
     /// <summary>查询类，不进审计也不进"最近动作"。</summary>
     public static bool IsQuery(string command) =>
         command is Commands.Status or Commands.AgentStatus or Commands.AgentWindows
-            or Commands.AgentUia or Commands.Environment or Commands.EnvironmentPlan
+            or Commands.AgentUia or Commands.AgentWaitUia or Commands.Environment or Commands.EnvironmentPlan
             or Commands.EnvironmentCheck or Commands.Audit;
 
     /// <summary>返回拦下的理由；<c>null</c> 表示放行。</summary>
@@ -53,6 +53,21 @@ internal static class DangerPolicy
                 var full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(to));
                 return IsSystemLocation(full)
                     ? $"目标是系统目录（{full}），往这里放文件可能影响整个系统。"
+                    : null;
+            }
+
+            case Commands.PullFile:
+            {
+                // 取回本身是读，但"写到哪里"一样可能踩系统目录。
+                var to = OptionalString(arguments, "to");
+                if (string.IsNullOrWhiteSpace(to))
+                {
+                    return null;
+                }
+
+                var full = Path.GetFullPath(Environment.ExpandEnvironmentVariables(to));
+                return IsSystemLocation(full)
+                    ? $"目标写在系统目录（{full}），换个地方放更安全。"
                     : null;
             }
 

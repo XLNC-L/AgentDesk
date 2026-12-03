@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -38,11 +40,52 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private int _settleToken;
     private int _deskToken;
     private bool _deskApplied;
+
+    /// <summary>
+    /// 用户点了「注销会话」的时刻。非 default 表示注销在途：这期间轮询到旧状态
+    /// （Host 还没来得及把状态切过去）也不能去连画面，否则界面会一直转"正在连接画面"。
+    /// </summary>
+    private DateTime _logoffAskedAt;
     /// <summary>
     /// 当前进程有没有管理员令牌。没有的话子会话建不出来、画面也接不进来，
     /// 所以这种情况整个界面只留一张"去提权"的卡，别的都别让人误以为能用。
     /// </summary>
     private readonly bool _elevated = IsElevatedProcess();
+
+    /// <summary>
+    /// 提权重启时自己带上的开关：重启后停在这儿等用户动手，不自动接管会话、不自动拉后台服务。
+    /// 免得只是点了「立即提权」，程序就在背后把分身建起来了。
+    /// </summary>
+    private readonly bool _manualStart = Environment.GetCommandLineArgs()
+        .Any(arg => string.Equals(arg, "--manual", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>用户这次动手了没有（点了启动按钮 / 让 agent 接管）。</summary>
+    private bool _userStarted;
+
+    /// <summary>带 --manual 启动的时刻，用来分辨"这之后才收到的命令"。</summary>
+    private readonly long _manualSince = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    /// <summary>收进托盘后开始倒计时，到点把画面控件整个丢掉（设置里开启才用）。</summary>
+    private DispatcherTimer? _trayReleaseTimer;
+
+    /// <summary>画面已被释放，等用户回来自动重连。</summary>
+    private bool _surfaceReleased;
+
+    /// <summary>画面体检：连续几轮发现"该显示画面但格子没了"。</summary>
+    private int _healthSuspect;
+    /// <summary>上次给画面做重建修复的时刻，防止把重连做成循环。</summary>
+    private DateTime _lastHealthRepair = DateTime.MinValue;
+    /// <summary>上次写体检记录的时刻（60 秒一条）。</summary>
+    private DateTime _lastHealthLog = DateTime.MinValue;
+
+    /// <summary>界面心跳：轮询每转一圈加一，看门狗只看这个数字动不动。</summary>
+    private volatile int _uiBeat;
+
+    /// <summary>窗口关掉了：心跳本来就该停，别让看门狗把它当成卡死又重开一个。</summary>
+    private volatile bool _watchdogStop;
+
+    /// <summary>后台服务在不在（轮询结果缓存，UI 线程读这个，不再自己探端点）。</summary>
+    private bool _hostOnline;
 
     private static bool IsElevatedProcess()
     {
@@ -71,9 +114,28 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _tray.ExitRequested += QuitFromTray;
         _tray.SetStatus("空闲", "待命");
 
+        // 有人又双击了一次 exe：那个进程已经在喊"把老窗口亮出来"，这里负责真的亮。
+        SingleInstance.Activated += () =>
+        {
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    App.Log("第二次启动被拦下：把已有窗口亮到前台");
+                    BringToFront();
+                }));
+            }
+            catch (Exception ex)
+            {
+                App.Log("亮窗口失败：" + ex.Message);
+            }
+        };
+
         Loaded += OnLoaded;
         Closed += (_, _) =>
         {
+            // 窗口关了，心跳停是正常的：先告诉看门狗别再管。
+            _watchdogStop = true;
             _timer.Stop();
             // 画中画不设 Owner（设了主窗口最小化会跟着最小化），所以关主窗口时得手动收掉，
             // 否则它会留在屏幕上一个孤儿窗，进程也退不干净。
@@ -97,6 +159,33 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _surface = new RdpSurface();
         SurfaceSlot.Children.Add(_surface.Host);
         _surface.Host.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 第一次真要连画面时才把控件建出来（延迟加载）。
+    /// 空状态、只看托盘的时候不占 mstscax 那份内存。
+    /// </summary>
+    private void EnsureSurface()
+    {
+        if (_surface is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            CreateSurface();
+            UpdateSurfaceLayout();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateSurfaceLayout();
+                ApplySurfaceClip();
+            }), DispatcherPriority.Loaded);
+        }
+        catch (Exception ex)
+        {
+            App.Log("创建 RDP 控件失败：" + ex.Message);
+        }
     }
 
     /// <summary>
@@ -124,7 +213,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             App.Log("释放旧 RDP 控件失败：" + ex.Message);
         }
 
-        CreateSurface();
+        // 这里不急着建新的：mstscax 空转也要占一份内存，
+        // 注销之后本来就没画面可看，等下一次真要连的时候 EnsureSurface 再建。
+        TrimMemory();
         _connectRequested = false;
         _deskApplied = false;
         _lastConnectAttempt = DateTime.MinValue;
@@ -135,13 +226,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        CreateSurface();
+        // RDP 控件等真正要连的时候再建（见 EnsureSurface）：
+        // mstscax 一装上就先吃几十兆，空着的时候没必要背着。
         // 拖边框时别每帧都去重排 HWND：那会把 Refresh / RedrawWindow / 改 WinForms 尺寸
         // 这些重活全跑一遍，肉眼就是一顿一顿的。先让 WPF 自己把框缩好（纯几何、很轻），
         // 停手 240ms 之后再一次性把窗口和会话分辨率对齐。
         SurfaceArea.SizeChanged += (_, _) => { UpdateSurfaceLayout(); QueueSettle(); };
         SurfaceFrame.SizeChanged += (_, _) => { UpdateSurfaceLayout(); QueueSettle(); };
         SurfaceSlot.SizeChanged += (_, _) => QueueSettle();
+
+        // 顶栏中间那行（谁在干什么）会随窗口宽度伸缩：窄了先收它，别让它把右边按钮挤出去。
+        SizeChanged += (_, _) => FitSubtitleToWindow();
         // 抽屉是浮层，开关它不改画面尺寸，但 RDP 窗口得重新裁一刀，不然会盖到面板上。
         SettingsPane.IsVisibleChanged += (_, _) =>
             Dispatcher.BeginInvoke(new Action(ApplySurfaceClip), DispatcherPriority.Loaded);
@@ -154,13 +249,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         _timer.Tick += async (_, _) => await PollAsync();
         _timer.Start();
+        StartUiWatchdog();
         _ = PollAsync();
         App.Log("主窗口已打开，开始轮询后台服务");
 
+        // 没提权也照常打开：界面上摆一张「点启动再提权」的卡，不主动弹窗打断人。
         if (!_elevated)
         {
-            App.Log("未提权：主窗口内提示需要管理员权限");
-            Dispatcher.BeginInvoke(new Action(ShowElevationDialog), DispatcherPriority.ApplicationIdle);
+            App.Log("未提权：界面先照常打开，等用户点启动再请求管理员");
         }
     }
 
@@ -433,6 +529,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private async Task PollAsync()
     {
+        _uiBeat++;
+
         if (_polling)
         {
             return;
@@ -441,14 +539,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _polling = true;
         try
         {
-            // 没有管理员令牌时什么都干不了：先别去碰 Host，直接把权限这张卡摆好。
-            if (!_elevated)
-            {
-                ShowElevationOverlay();
-                return;
-            }
+            // 没有管理员令牌也照常跑状态：界面显示「后台服务未运行 / 启动并连接」，
+            // 权限说明等用户真去点启动那一刻再弹（见 OnOverlayActionClick）。
+            // 提前把整块画面换成「缺少管理员权限」的卡，等于一打开就先吓人一跳。
 
             var running = await Task.Run(IpcClient.IsHostRunning);
+
+            // 顺手把结果记下来：诊断框和卡片每次刷新都读这个缓存，
+            // 别在 UI 线程上再探一遍端点（探不通时那一下就是一次肉眼可见的卡顿）。
+            _hostOnline = running;
             if (!running)
             {
                 SetDot(GrayDot);
@@ -487,6 +586,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
 
             ApplyStatus(status);
+            HealthTick();
         }
         catch (Exception ex)
         {
@@ -506,10 +606,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _lastStatus = status;
         _startingUp = false;
         _pip?.UpdateStatus(status);
-        var connectedSession = status.ChildSessionId > 0 ? $"会话 {status.ChildSessionId}" : "无子会话";
+
+        // Agent 卡死后 Host 正在自愈（或刚自愈完）。文案不在这里抢着写：
+        // 先照常把画面和按钮状态刷完，最后再盖上去，免得恢复期间把别的刷新挡住。
+        var recovery = status.AgentRecovery;
+
+        var connectedSession = status.ChildSessionId > 0 ? $"分身会话 {status.ChildSessionId}" : "无子会话";
 
         // 顶部讲"谁在操作、在干什么"，底部讲连接本身——原来两行都在说"Agent 运行中"，纯重复。
         SubtitleText.Text = DescribeAgentActivity(status);
+        SubtitleText.ToolTip = BuildActivityTip(status, SubtitleText.Text);
+        FitSubtitleToWindow();
         StatusText.Text = $"后台服务在线 · {connectedSession} · {StateText(status.State)}";
         _tray?.SetStatus(SubtitleText.Text, $"{connectedSession} · {StateText(status.State)}");
 
@@ -536,9 +643,52 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        // agent 发过 start 但当时没会话：Host 把请求写进 status，这里替它把会话建出来。
+        // 子会话只能由带 mstscax 的控制台建（ConnectToChildSession），Host 自己没法从 IPC 里开。
+        if (status.StartRequestedAtUnixMs > 0
+            && status.StartRequestedAtUnixMs != _autoStartStamp
+            && !_paused
+            && _elevated
+            && !_startingUp)
+        {
+            _autoStartStamp = status.StartRequestedAtUnixMs;
+
+            // 已经在起的路上：再接管一次只会把 RDP 控件按 0 ms 重建一遍，
+            // 重建完连不上，画面在「正在连接画面…」卡好几分钟（实测连刷 20+ 条连接失败）。
+            if (status.State is "Enabling" or "Connecting" or "WaitingForSession" or "Ready" or "Launching")
+            {
+                App.Log($"收到 agent 的 start 请求，但会话正在 {status.State}，这次不重复建");
+                return;
+            }
+
+            // 刚建过一次就别再建：注销后重建要十几秒，这期间 status 还会回旧状态。
+            if (_lastAutoStartAt != default && (DateTime.Now - _lastAutoStartAt).TotalSeconds < 5)
+            {
+                App.Log("收到 agent 的 start 请求，距上次建会话不到 5 秒，这次跳过");
+                return;
+            }
+
+            _lastAutoStartAt = DateTime.Now;
+            var rebuild = status.State is "LoggedOff" or "Failed" or "Idle";
+            _overlayRestartHost = rebuild;
+            App.Log($"收到 agent 的 start 请求（{status.State}），控制台接管建会话");
+            Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await StartSessionAsync(rebuild);
+                }
+                catch (Exception ex)
+                {
+                    App.Log("接管建会话失败：" + ex.Message);
+                }
+            });
+            return;
+        }
         // 用户自己点了注销：这不是"正在准备"，别再摆那句让人干等的文案。
         if (status.State == "LoggedOff")
         {
+            _logoffAskedAt = default;
             SetDot(AmberDot);
             _connectRequested = false;
             _deskApplied = false;
@@ -567,10 +717,53 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         SetDot(_surface?.IsConnected == true ? GreenDot : AmberDot);
+        RestoreOverlayHint();
 
         if (_paused)
         {
             return;
+        }
+
+        // 注销已经发出去了：Host 那边可能还在收尾（会话里真有程序拦着会慢几秒）。
+        // 这段时间绝不能再抢着连画面——连上去又被注销踢掉，界面只会来回闪"正在连接"。
+        if (_logoffAskedAt != default)
+        {
+            var waited = (int)(DateTime.UtcNow - _logoffAskedAt).TotalSeconds;
+            SetDot(AmberDot);
+            if (!_paused)
+            {
+                ShowOverlay("正在注销分身…",
+                    waited < 20
+                        ? $"子会话里的程序正在退出（已经等了 {waited} 秒）。这一步不会动别的东西，等它自己走完。"
+                        : $"已经等了 {waited} 秒还没收干净，可能有程序在弹「要保存吗」。切到分身里看一眼，或者等一下它会自己走完。",
+                    null, dot: AmberDot, busy: true);
+                ActionText.Text = "正在注销分身…";
+            }
+
+            return;
+        }
+
+        // 提权重启进来的：后台服务和会话可能都还在，但不替用户做主去接画面。
+        // 例外是 agent 自己动手了（Host 这段时间收过命令），那就说明确实要用，直接接进来。
+        if (_manualStart && !_userStarted)
+        {
+            if (status.LastCommandAtUnixMs >= _manualSince)
+            {
+                _userStarted = true;
+            }
+            else
+            {
+                SetDot(AmberDot);
+                if (!_paused)
+                {
+                    ShowOverlay("桌面分身已就绪",
+                        "后台服务和会话都在。点「启动并连接」把画面接过来，或者直接让 agent 动手。",
+                        "启动并连接", dot: AmberDot);
+                    ActionText.Text = "等你点启动";
+                }
+
+                return;
+            }
         }
 
         EnsureSurfaceConnected();
@@ -603,6 +796,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         UpdateBadge();
+
+        if (!string.IsNullOrWhiteSpace(recovery))
+        {
+            // 恢复很快（半秒级），这里多半显示的是「刚恢复完成」那条，
+            // 不然人只会看到程序莫名闪一下，不知道刚才自愈过。
+            var done = recovery!.StartsWith("刚自动恢复");
+            SetDot(done ? GreenDot : AmberDot);
+            SubtitleText.Text = done ? "Agent 刚自动恢复完成" : "Agent 卡住了，正在自动恢复";
+            StatusText.Text = recovery!;
+            ActionText.Text = done ? "自愈完成，可以继续下令" : "正在重新拉起 Agent，几秒后自动恢复";
+            _tray?.SetStatus(SubtitleText.Text, recovery!);
+        }
     }
 
     private static string StateText(string state) => state switch
@@ -648,14 +853,230 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var ago = seconds < 1 ? "刚刚"
             : seconds < 60 ? $"{seconds} 秒前"
             : $"{seconds / 60} 分钟前";
+
+        // 最近这条命令被危险动作准入拒了：别再说「正在注销会话」，
+        // 那会让人以为后台正忙、其实什么都没发生（顶栏卡在这儿一分钟就会有人来问）。
+        if (!string.IsNullOrEmpty(status.LastRefusal) && status.LastRefusalAtUnixMs >= at)
+        {
+            var refusedSeconds = (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - status.LastRefusalAtUnixMs) / 1000;
+            var refusedAgo = refusedSeconds < 1 ? "刚刚"
+                : refusedSeconds < 60 ? $"{refusedSeconds} 秒前"
+                : $"{refusedSeconds / 60} 分钟前";
+            return $"{who} · 被拒：{DescribeCommand(status.LastRefusal).Replace("正在", string.Empty)}"
+                   + $"（{refusedAgo}）";
+        }
+
         return $"{who} · {DescribeCommand(command)}（{ago}）";
     }
 
+    /// <summary>
+    /// 顶栏那句是缩写版：被拒的完整原因放悬停里。
+    /// 原因动辄四十多字（"注销会把子会话立刻关掉：里面所有窗口、没保存的文件、agent 手上的上下文全没了。"），
+    /// 直接铺在标题栏上会把右边五个按钮挤到窗口外面。
+    /// </summary>
+    private static object BuildActivityTip(StatusDto status, string shown)
+    {
+        var text = shown;
+        if (!string.IsNullOrEmpty(status.LastRefusal)
+            && status.LastRefusalAtUnixMs > 0
+            && shown.Contains("被拒", StringComparison.Ordinal))
+        {
+            text += Environment.NewLine + (status.LastRefusalReason ?? "没有给出原因");
+        }
+
+        return new TextBlock
+        {
+            Text = text.Trim(),
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 460,
+        };
+    }
+
+    /// <summary>
+    /// 按窗口宽度给顶栏文字留位置：右边按钮占的宽度是固定的，
+    /// 剩下的才归中间那句，超了省略号、鼠标悬停看全文。
+    /// </summary>
+    private void FitSubtitleToWindow()
+    {
+        // 图标 + 标题 + 五个按钮 + 圆点 + 窗口按钮，实测约 800 px。
+        const double chrome = 820;
+        var room = ActualWidth - chrome;
+        SubtitleText.MaxWidth = Math.Max(96, Math.Min(360, room));
+    }
+
     // ---------------------------------------------------------------- 画面
+    /// <summary>
+    /// UI 线程看门狗：白屏那次进程活着、UIA 只剩 5 个按钮，最像"界面线程卡住不刷新"。
+    /// <para>
+    /// 早先的做法是往界面队列塞探针再等回音，实测不行：界面线程卡死时它往往正握着
+    /// Dispatcher 的锁，探针连"投递"这一步都会堵住，看门狗跟着一起僵。
+    /// 现在改成读心跳——轮询每转一圈把计数加一，这边只看这个数动不动，
+    /// 全程不碰 Dispatcher，界面真死了它照样活着。
+    /// </para>
+    /// </summary>
+    private void StartUiWatchdog()
+    {
+        var thread = new System.Threading.Thread(() =>
+        {
+            var lastBeat = -1;
+            var lastChange = DateTime.UtcNow;
+            var warned = false;
+
+            while (!_watchdogStop)
+            {
+                System.Threading.Thread.Sleep(2000);
+
+                var beat = _uiBeat;
+                if (beat != lastBeat)
+                {
+                    lastBeat = beat;
+                    lastChange = DateTime.UtcNow;
+                    warned = false;
+                    continue;
+                }
+
+                var idle = (DateTime.UtcNow - lastChange).TotalSeconds;
+                if (idle >= 5 && !warned)
+                {
+                    warned = true;
+                    App.Log($"[看门狗] 界面心跳停了 {idle:F0} 秒（{DateTime.Now:HH:mm:ss}）");
+                }
+
+                // 15 秒是个提醒线，60 秒就当真卡死处理：重开一个自己，相当于替用户做那次"杀进程重启"。
+                if (idle >= 60)
+                {
+                    AutoRestart("界面卡死超过 60 秒");
+                    return;
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "AgentDesk.UiWatchdog"
+        };
+        thread.Start();
+    }
+
+    /// <summary>
+    /// 界面线程真卡死了，进程自己是刷不回来的——重开一个自己，然后退出这次。
+    /// 子会话、后台服务、Agent 都不受影响，新窗口起来会重新连上画面。
+    /// 同一个进程只干一次：10 分钟内已经重开过就只记日志，避免来回重启。
+    /// </summary>
+    private static void AutoRestart(string reason)
+    {
+        try
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
+            {
+                App.Log("[看门狗] 找不到自己的 exe，没法自动重开");
+                return;
+            }
+
+            var marker = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AgentDesk", "last-auto-restart.txt");
+            if (File.Exists(marker)
+                && DateTime.Now - File.GetLastWriteTime(marker) < TimeSpan.FromMinutes(10))
+            {
+                App.Log("[看门狗] 10 分钟内已经自动重开过一次，这次只记日志、不再重开（避免反复重启）");
+                return;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+                File.WriteAllText(marker, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {reason}");
+            }
+            catch
+            {
+                // 标记写不下去也照样重开：它只是防循环用的。
+            }
+
+            // --manual 是"等我点启动"的意思，自动重开时不该带上，否则回来了还要人再点一次。
+            var args = Environment.GetCommandLineArgs().Skip(1)
+                .Where(a => !string.Equals(a, "--manual", StringComparison.OrdinalIgnoreCase))
+                .Select(a => a.Contains(' ') ? "\"" + a + "\"" : a);
+
+            // 先把单实例的地盘让出去，不然新进程敲得到门、以为自己多余就退了。
+            SingleInstance.ReleaseForRestart(TimeSpan.FromSeconds(3));
+
+            var info = new ProcessStartInfo(exe, string.Join(' ', args)) { UseShellExecute = false };
+            Process.Start(info);
+            App.Log($"[看门狗] {reason}，已重开一个自己（{exe} {string.Join(' ', args)}），这次退出");
+
+            // 不用 Environment.Exit：界面线程真卡住时它会等着托管收尾，可能一直退不掉
+            // （实测把 UI 线程挂起时，老进程能拖到线程恢复才真正消失）。直接杀自己最干脆。
+            NativeMemory.TerminateProcess(NativeMemory.GetCurrentProcess(), 3);
+        }
+        catch (Exception ex)
+        {
+            App.Log("[看门狗] 自动重开失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 画面体检：本该显示画面、格子却被压成 0（或控件被隐藏）时先重排，
+    /// 重排还救不回来就把画面控件整个重建一次。顺带每分钟留一条状态快照。
+    /// </summary>
+    private void HealthTick()
+    {
+        var expectSurface = _surface is { IsConnected: true } && _lastState == "Running" && !_paused
+                            && OverlayMask.Visibility != Visibility.Visible;
+        var slotW = SurfaceSlot.ActualWidth;
+        var slotH = SurfaceSlot.ActualHeight;
+        var collapsed = expectSurface && (slotW < 100 || slotH < 100 || !SurfaceSlot.IsVisible);
+
+        _healthSuspect = collapsed ? _healthSuspect + 1 : 0;
+
+        if (_healthSuspect == 3)
+        {
+            App.Log($"[看门狗] 画面格子没了（{slotW:F0}x{slotH:F0}，可见={SurfaceSlot.IsVisible}），先重排");
+            SurfaceSlot.InvalidateMeasure();
+            UpdateLayout();
+            UpdateSurfaceLayout();
+            QueueSettle();
+        }
+        else if (_healthSuspect >= 8 && (DateTime.UtcNow - _lastHealthRepair).TotalSeconds > 30)
+        {
+            _lastHealthRepair = DateTime.UtcNow;
+            App.Log("[看门狗] 重排没救回来，重建画面控件再连一次");
+            _connectRequested = false;
+            _deskApplied = false;
+            EnsureSurface();
+            QueueSettle();
+            EnsureSurfaceConnected();
+        }
+
+        if ((DateTime.UtcNow - _lastHealthLog).TotalSeconds >= 60)
+        {
+            _lastHealthLog = DateTime.UtcNow;
+            try
+            {
+                using var self = Process.GetCurrentProcess();
+                self.Refresh();
+                App.Log($"[体检] 状态={_lastState} 画面={(_surface?.IsConnected == true ? "已连" : "未连")} "
+                        + $"窗口={ActualWidth:F0}x{ActualHeight:F0} 格子={slotW:F0}x{slotH:F0} "
+                        + $"遮罩={OverlayMask.Visibility} 内存={self.WorkingSet64 / 1048576}MB 句柄={self.HandleCount}");
+            }
+            catch (Exception ex)
+            {
+                App.Log("[体检] 记录失败：" + ex.Message);
+            }
+        }
+    }
 
     private void EnsureSurfaceConnected()
     {
-        if (_surface is null || _connectRequested || _connecting)
+        // 画面在托盘里被释放了：别偷偷重建重连。
+        // 轮询一秒一次，不拦住的话刚释放就立刻又建一个，等于白省一轮内存。
+        // 用户回到主界面时（ExitFocusMode）会把标记清掉并主动重连。
+        if (_surfaceReleased)
+        {
+            return;
+        }
+
+        if (_connectRequested || _connecting)
         {
             return;
         }
@@ -668,6 +1089,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // 断开状态隔几秒才重试一次，避免抖动式重连。
         if (_lastConnectAttempt != DateTime.MinValue && (DateTime.Now - _lastConnectAttempt).TotalSeconds < 6)
+        {
+            return;
+        }
+
+        EnsureSurface();
+        if (_surface is null)
         {
             return;
         }
@@ -756,7 +1183,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // ShowOverlay 会把诊断行刷成通用状态，这里换成权限视角的三行。
         OverlayRdp.Text = "当前权限：标准用户";
         OverlaySession.Text = "无法创建子会话";
-        OverlayDetail.Text = "状态: 未授权 | RDP: 未连接 | 会话: 无 | 后台服务: 未启动";
+        OverlayDetail.Text = "状态: 未授权 | RDP: 未连接 | 分身会话: 无 | 后台服务: 未启动";
     }
 
     /// <summary>进窗口时弹一次，讲清为什么需要管理员；关掉之后卡片还在，随时能点。</summary>
@@ -795,6 +1222,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 UseShellExecute = true,
                 Verb = "runas",
                 WorkingDirectory = System.IO.Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
+                // 提权只是换个权限跑界面，不代表用户要开分身：带上开关，
+                // 新进程起来先停在"等你点启动"，不自己接管会话。
+                Arguments = "--manual",
             };
             System.Diagnostics.Process.Start(startInfo);
             App.Log("已请求以管理员身份重启");
@@ -820,13 +1250,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void UpdateOverlayDetail()
     {
         var rdp = _surface?.IsConnected == true;
-        var host = IpcClient.IsHostRunning();
+        var host = _hostOnline;
         var state = string.IsNullOrEmpty(_lastState) ? "未启动" : StateText(_lastState);
 
         OverlayRdp.Text = rdp ? "RDP 已连接" : "RDP 未连接";
         OverlaySession.Text = _lastSessionId > 0 ? $"桌面分身会话 {_lastSessionId}" : "桌面分身会话未创建";
+
+        // 写成"分身会话 N（Windows 会话号）"：这个数字是系统的登录会话 ID，
+        // 不是"第几次启动"，每次重建分身都会换一个，所以别让人误以为是序号。
         OverlayDetail.Text = $"状态: {state} | RDP: {(rdp ? "已连接" : "未连接")} | " +
-                             $"会话: {(_lastSessionId > 0 ? _lastSessionId.ToString() : "无")} | " +
+                             $"分身会话: {(_lastSessionId > 0 ? _lastSessionId + "（Windows 会话号）" : "无")} | " +
                              $"后台服务: {(host ? "在线" : "未运行")}";
     }
 
@@ -847,8 +1280,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         OverlayRdp.Text = "RDP 未连接";
         OverlaySession.Text = "桌面分身会话已注销";
-        OverlayDetail.Text = $"状态: 已注销 | RDP: 未连接 | 会话: 无 | " +
-                             $"后台服务: {(IpcClient.IsHostRunning() ? "在线" : "未运行")}";
+        OverlayDetail.Text = $"状态: 已注销 | RDP: 未连接 | 分身会话: 无 | " +
+                             $"后台服务: {(_hostOnline ? "在线" : "未运行")}";
+
+        // 画面区现在是空的：那句"连接成功后…"留在注销状态里读起来像还在等连接。
+        OverlayHint.Text = "会话已注销，这块区域空着。点「重新开一个分身」会新建一个子会话（约 15 秒）。";
+    }
+
+    /// <summary>把画面区那句提示恢复成连接前的默认说法。</summary>
+    private void RestoreOverlayHint()
+    {
+        var wanted = "连接成功后，这块区域会换成子会话的真实画面。\n键鼠可以直接在画面里操作，不用切窗口。";
+        if (OverlayHint.Text != wanted)
+        {
+            OverlayHint.Text = wanted;
+        }
     }
 
     private void SetSurfaceHostVisible(bool visible)
@@ -1024,17 +1470,33 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void RestoreFromTray() => ExitFocusMode();
 
     /// <summary>托盘菜单「退出」：这是明确要退，不再问。</summary>
+    /// <summary>
+    /// 托盘菜单里点「退出」= 全退：注销分身（子会话、agent 一起停）再关控制台，
+    /// 不放着一个看不见的后台服务继续跑。
+    /// </summary>
     private void QuitFromTray()
     {
-        _forceClose = true;
-        _timer.Stop();
-        if (_pip is not null)
+        _askingClose = true;
+        Dispatcher.InvokeAsync(async () =>
         {
-            _pip.Close();
-            _pip = null;
-        }
+            try
+            {
+                await ShutdownAgentAsync("正在注销分身…");
+            }
+            finally
+            {
+                _askingClose = false;
+                _forceClose = true;
+                _timer.Stop();
+                if (_pip is not null)
+                {
+                    _pip.Close();
+                    _pip = null;
+                }
 
-        Close();
+                Close();
+            }
+        });
     }
 
     /// <summary>把控制台收进托盘：任务栏、屏幕都腾出来，后台照跑，操作不打断。</summary>
@@ -1055,11 +1517,202 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _trayBalloonShown = true;
             _tray?.Balloon("AgentDesk 还在跑", "单击右下角托盘图标回来（图标可能收在 ∧ 里）；右键可以退出。");
         }
+
+        // 窗口收起来了，顺手把托管堆和闲置工作集还回去。
+        // 只做一次、且只在收托盘时做：主界面又看不见，几百毫秒的停顿无感。
+        TrimMemory();
+
+        // 设置里开了「收进托盘 60 秒后释放画面」：待够一分钟就把 mstscax 整个丢掉。
+        // agent 在子会话里干活不依赖这块画面缓冲，后台照跑；回来时重连一次就行。
+        if (App.Settings.ReleaseSurfaceOnTray && _surface is { IsConnected: true })
+        {
+            ScheduleTrayRelease();
+        }
+    }
+
+    /// <summary>60 秒后释放画面。期间回到主界面就取消。</summary>
+    private void ScheduleTrayRelease()
+    {
+        if (_trayReleaseTimer is null)
+        {
+            _trayReleaseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+            _trayReleaseTimer.Tick += (_, _) =>
+            {
+                _trayReleaseTimer!.Stop();
+                ReleaseSurfaceForTray();
+            };
+        }
+
+        _trayReleaseTimer.Stop();
+        _trayReleaseTimer.Start();
+        App.Log("已在托盘待命：60 秒后释放画面");
+    }
+
+    private void CancelTrayRelease()
+    {
+        if (_trayReleaseTimer is { IsEnabled: true })
+        {
+            _trayReleaseTimer.Stop();
+            App.Log("回到主界面，取消释放画面");
+        }
+    }
+
+    /// <summary>
+    /// 把画面控件整个丢掉，只留托盘。
+    /// 复用 RebuildSurface 那套归零动作：_connectRequested / _deskApplied 必须清掉，
+    /// 否则回来时以为还连着、不重连，界面就是一块空白。
+    /// </summary>
+    private void ReleaseSurfaceForTray()
+    {
+        if (_surface is null)
+        {
+            return;
+        }
+
+        var before = 0L;
+        try { before = Process.GetCurrentProcess().PrivateMemorySize64; } catch { }
+
+        var old = _surface;
+        _surface = null;
+        try
+        {
+            SurfaceSlot.Children.Remove(old.Host);
+            old.Dispose();
+        }
+        catch (Exception ex)
+        {
+            App.Log("释放画面失败：" + ex.Message);
+        }
+
+        _connectRequested = false;
+        _connecting = false;
+        _deskApplied = false;
+        _lastConnectAttempt = DateTime.MinValue;
+        _displayModeDirty = true;
+        _displayLayoutDirty = true;
+        _surfaceReleased = true;
+
+        TrimMemory();
+
+        try
+        {
+            var after = Process.GetCurrentProcess().PrivateMemorySize64;
+            App.Log($"收托盘满 60 秒，已释放画面：Private {before / 1048576} MB → {after / 1048576} MB");
+        }
+        catch
+        {
+            App.Log("收托盘满 60 秒，已释放画面");
+        }
+    }
+
+    /// <summary>
+    /// 回收一轮托管堆，再让系统把闲置的物理页收走。
+    /// 画面还在跑的时候 RDP 自己的缓冲是原生内存，这里碰不到，降的主要是控制台自己那一份。
+    /// </summary>
+    private void TrimMemory()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Optimized, false, false);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(2, GCCollectionMode.Optimized, false, false);
+
+                // WS 回收：Private 不变，但任务管理器「内存」那一列会回到真实用到的量。
+                var process = Process.GetCurrentProcess();
+                _ = NativeMemory.EmptyWorkingSet(process.Handle);
+            }
+            catch (Exception ex)
+            {
+                App.Log("收托盘回收内存失败：" + ex.Message);
+            }
+        }), DispatcherPriority.ApplicationIdle);
+    }
+
+    private static class NativeMemory
+    {
+        [DllImport("kernel32.dll")]
+        private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minimum, IntPtr maximum);
+
+        /// <summary>把闲置的物理页还给系统（等价于 psapi 的 EmptyWorkingSet）。</summary>
+        public static bool EmptyWorkingSet(IntPtr processHandle) =>
+            SetProcessWorkingSetSize(processHandle, new IntPtr(-1), new IntPtr(-1));
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        public static extern bool TerminateProcess(IntPtr hProcess, uint exitCode);
+    }
+
+    /// <summary>
+    /// 第二次启动被拦下时，把已有窗口从「收在托盘 / 最小化 / 被别的窗口挡着」拉回前台。
+    /// </summary>
+    private void BringToFront()
+    {
+        try
+        {
+            if (!IsVisible)
+            {
+                Show();
+            }
+
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
+
+            ShowInTaskbar = true;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+
+            // Activate 在别的进程正占着前台时会被系统忽略，补一记 Win32 的强制置前。
+            // 另外顺手处理"窗口被 Win32 藏起来"这种 WPF 自己不知道的形态：Show() 只管 WPF 那一层。
+            var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (handle != IntPtr.Zero)
+            {
+                if (!NativeMemory.IsWindowVisible(handle))
+                {
+                    NativeMemory.ShowWindow(handle, 5); // SW_SHOW
+                }
+
+                if (NativeMemory.IsIconic(handle))
+                {
+                    NativeMemory.ShowWindow(handle, 9); // SW_RESTORE
+                }
+
+                NativeMemory.SetForegroundWindow(handle);
+            }
+
+            CancelTrayRelease();
+        }
+        catch (Exception ex)
+        {
+            App.Log("亮窗口失败：" + ex.Message);
+        }
     }
 
     /// <summary>从小窗回到主界面：先亮主窗口，再收掉小窗（顺序反了会闪一下桌面）。</summary>
     private void ExitFocusMode()
     {
+        // 回来了就别再释放画面。
+        CancelTrayRelease();
+
         if (!IsVisible)
         {
             Show();
@@ -1083,14 +1736,29 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SetPipState(false);
         ActionText.Text = "已回到主界面";
 
+        // 画面在托盘期间被释放过：控件要重建、连接要重来。
+        if (_surfaceReleased)
+        {
+            _surfaceReleased = false;
+            ActionText.Text = "画面已释放，正在重连…";
+            App.Log("从托盘回来：重建画面控件");
+            EnsureSurface();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                UpdateSurfaceLayout();
+                EnsureSurfaceConnected();
+            }), DispatcherPriority.Loaded);
+        }
+
         // RDP 控件被藏过一轮，回来时几何和重绘都得重新对齐一次。
         UpdateSurfaceLayout();
         QueueSettle();
+        EnsureSurfaceConnected();
     }
 
     private void SetPipState(bool on)
     {
-        PipItem.IsChecked = on;
+        // 入口只在标题栏那一个按钮上，菜单里的重复项已经删了。
         PipButton.Appearance = on
             ? Wpf.Ui.Controls.ControlAppearance.Primary
             : Wpf.Ui.Controls.ControlAppearance.Transparent;
@@ -1169,6 +1837,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         CloseAskRadio.IsChecked = App.Settings.CloseAction == "ask";
         CloseTrayRadio.IsChecked = App.Settings.CloseAction == "tray";
         CloseExitRadio.IsChecked = App.Settings.CloseAction == "exit";
+        ReleaseCheck.IsChecked = App.Settings.ReleaseSurfaceOnTray;
+        AlwaysAdminCheck.IsChecked = App.Settings.AlwaysAdmin;
         SyncSurfaceOptionStates();
 
         SettingsPane.Visibility = Visibility.Visible;
@@ -1304,6 +1974,33 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         App.Settings.FillScreen = FillCheck.IsChecked == true;
         _displayLayoutDirty = true;
         RelayoutSurface();
+    }
+
+    /// <summary>
+    /// 省内存：只有「收进托盘 60 秒后释放画面」这样一个开关。
+    /// 16 位色深和关远端壁纸都试过——对本地子会话的画面缓冲几乎没影响（实测 ±5 MB、壁纸照画），
+    /// 所以没做成开关，别给人一个按了没用的东西。
+    /// </summary>
+    private void OnAlwaysAdminChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        // 这里只改内存里的开关，建/删任务留给「保存」那一下：
+        // 建任务要管理员权限，失败还得能退回去，别在勾选瞬间就把系统改了。
+        App.Settings.AlwaysAdmin = AlwaysAdminCheck.IsChecked == true;
+    }
+
+    private void OnMemoryOptionChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.ReleaseSurfaceOnTray = ReleaseCheck.IsChecked == true;
     }
 
     private void OnAdaptiveCheckChanged(object sender, RoutedEventArgs e)
@@ -1459,9 +2156,83 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnSettingsSave(object sender, RoutedEventArgs e)
     {
+        if (!ApplyAlwaysAdmin())
+        {
+            return;
+        }
+
         App.Settings.Save();
         CloseSettings();
         ActionText.Text = "设置已保存";
+    }
+
+    /// <summary>
+    /// 「永久管理员权限」落地：勾上就建登录任务（要管理员），取消就删掉。
+    /// 建不成（没权限、COM 被策略挡住）时把开关退回原状、留在设置里让人看见原因，
+    /// 不做"半开"——设置里写着开、系统里没有任务，下次开机还是普通权限，最坑人。
+    /// </summary>
+    private bool ApplyAlwaysAdmin()
+    {
+        var want = App.Settings.AlwaysAdmin;
+        var installed = AdminLaunch.IsInstalled();
+
+        if (want == installed)
+        {
+            return true;
+        }
+
+        if (want)
+        {
+            if (!AdminLaunch.IsElevated())
+            {
+                RevertAlwaysAdmin();
+                ShowError("要先有管理员权限", "建开机任务是系统级授权，得用管理员身份才行。"
+                    + "先把界面提到管理员（右上角「控制中心 → 退出」后重新以管理员身份打开，或在权限卡上点「立即提权」），再来勾这一项。");
+                return false;
+            }
+
+            var exe = Environment.ProcessPath;
+            try
+            {
+                AdminLaunch.Install(exe!);
+                App.Log($"已建开机任务 {AdminLaunch.TaskName}（{exe}）");
+                ActionText.Text = "永久管理员权限已开：下次开机起自动以管理员身份启动";
+            }
+            catch (Exception ex)
+            {
+                App.Log("建开机任务失败：" + ex);
+                RevertAlwaysAdmin();
+                ShowError("没建成开机任务", "建计划任务失败：" + ex.GetBaseException().Message
+                    + "\n\n开关已退回关闭状态，可以稍后再试，或者用「环境自检」看看任务计划程序有没有被组策略挡住。");
+                return false;
+            }
+
+            return true;
+        }
+
+        try
+        {
+            AdminLaunch.Uninstall();
+            App.Log($"已删开机任务 {AdminLaunch.TaskName}");
+            ActionText.Text = "永久管理员权限已关：下次启动照旧按需提权";
+        }
+        catch (Exception ex)
+        {
+            App.Log("删开机任务失败：" + ex);
+            ShowError("没删掉开机任务", "删计划任务失败：" + ex.GetBaseException().Message
+                + "\n\n任务还在，下次开机仍会以管理员启动。可以再点一次保存，或在「任务计划程序」里删掉 "
+                + AdminLaunch.TaskName + "。");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>开关退回原状，界面和内存一起回。</summary>
+    private void RevertAlwaysAdmin()
+    {
+        App.Settings.AlwaysAdmin = AdminLaunch.IsInstalled();
+        AlwaysAdminCheck.IsChecked = App.Settings.AlwaysAdmin;
     }
 
     /// <summary>
@@ -1617,11 +2388,30 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Process.Start(new ProcessStartInfo("explorer.exe", directory) { UseShellExecute = true });
     }
 
-    private void OnStartHostClick(object sender, RoutedEventArgs e) => StartHost();
+    private void OnStartHostClick(object sender, RoutedEventArgs e) => _ = StartHostAsync();
 
-    private void StartHost()
+    /// <summary>
+    /// 拉起后台服务。
+    /// <para>
+    /// 里面三件事全是"可能慢"的 IO：探端点、翻目录找 exe、Shell 激活进程。
+    /// 全部丢到线程池跑——以前同步在 UI 线程上做，点「启动并连接」后转圈会冻三四秒，
+    /// 看着就像程序卡死了。
+    /// </para>
+    /// </summary>
+    private async Task StartHostAsync()
     {
-        var path = FindHostExe();
+        var clock = Stopwatch.StartNew();
+
+        // 已经在跑就别再拉一个：两个 Host 会抢同一组端点，还会重复建会话。
+        if (await Task.Run(IpcClient.IsHostRunning))
+        {
+            ActionText.Text = "后台服务已在运行，直接连画面…";
+            App.Log($"后台服务已在运行，不重复启动（探测 {clock.ElapsedMilliseconds} ms）");
+            return;
+        }
+
+        var probeMs = clock.ElapsedMilliseconds;
+        var path = await Task.Run(FindHostExe);
         if (path is null)
         {
             ActionText.Text = "没找到 AgentDesk.Host.exe";
@@ -1629,12 +2419,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        var findMs = clock.ElapsedMilliseconds - probeMs;
         try
         {
             // 控制台自己已经是管理员，直接起就行，不会再弹一次 UAC。
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized });
+            await Task.Run(() => Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Minimized,
+            }));
+
             ActionText.Text = "已拉起后台服务，等它就绪…";
-            App.Log("已启动 Host：" + path);
+            App.Log($"已启动 Host：{path}（探测 {probeMs} ms / 找文件 {findMs} ms / 拉起 {clock.ElapsedMilliseconds - probeMs - findMs} ms）");
         }
         catch (Exception ex)
         {
@@ -1679,9 +2475,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             _connectRequested = false;
             _surface?.Disconnect();
-            var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Logoff));
+
+            // 从现在起界面按"正在注销"走：不再自动连画面，也不再被旧状态带回"正在连接"。
+            _logoffAskedAt = DateTime.UtcNow;
+            ShowOverlay("正在注销分身…", "子会话里的程序正在退出，收干净之后这张卡片会变成「已注销」。",
+                null, dot: AmberDot, busy: true);
+            ActionText.Text = "正在注销分身…";
+
+            // 用户已经在确认框里点了「注销」：这就是显式同意，别再让危险动作准入拦一遍，
+            // 否则 Host 直接拒绝、界面只会按「注销失败」收场（顶栏还会一直显示「正在注销会话」）。
+            var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(
+                Commands.Logoff, new { allowDangerous = true }));
             if (response?.Ok == true)
             {
+                _logoffAskedAt = default;
+
                 // 旧控件别再留着：它带着这一轮的 zoom / 分辨率和尺寸，下次连上来会画歪。
                 RebuildSurface();
                 ActionText.Text = "会话已注销，画面已断开";
@@ -1696,12 +2504,66 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
             else
             {
+                // 没注销掉就别把界面卡在"正在注销"：下一轮轮询照常接管画面。
+                _logoffAskedAt = default;
                 ActionText.Text = "注销失败：" + (response?.Message ?? "后台服务无响应");
+                ShowOverlay("注销没成功", "分身还在。再点一次「注销会话」，或者用「退出」整个收掉。", null, dot: AmberDot);
             }
         }
         catch (Exception ex)
         {
+            _logoffAskedAt = default;
             ActionText.Text = "注销失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// 注销分身：Host 收到 shutdown 会先注销子会话再退出；不听话就强收。
+    /// 关窗、重启后台服务都走这里，保证不会留下会话和 Agent 的孤儿进程。
+    /// </summary>
+    private async Task ShutdownAgentAsync(string note)
+    {
+        if (!IpcClient.IsHostRunning())
+        {
+            return;
+        }
+
+        ActionText.Text = note;
+        try
+        {
+            // Host 把 shutdown 归在"危险动作"里，要显式确认才执行。
+            await Task.Run(() => new IpcClient().Send<ResponseDto>(
+                Commands.Shutdown, new { allowDangerous = true }));
+        }
+        catch (Exception ex)
+        {
+            App.Log("注销分身失败：" + ex.Message);
+        }
+
+        for (var i = 0; i < 80 && IpcClient.IsHostRunning(); i++)
+        {
+            await Task.Delay(100);
+        }
+
+        // 还不走就强收：这一步的结果是用户明确要的。
+        if (IpcClient.IsHostRunning())
+        {
+            try
+            {
+                foreach (var host in Process.GetProcessesByName("AgentDesk.Host"))
+                {
+                    host.Kill(true);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log("强制结束 Host 失败：" + ex.Message);
+            }
+
+            for (var i = 0; i < 30 && IpcClient.IsHostRunning(); i++)
+            {
+                await Task.Delay(100);
+            }
         }
     }
 
@@ -1714,11 +2576,29 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         // 卡片上的按钮在没权限时就是"去提权"，不是"启动分身"。
+        // 先摆权限说明层（说清为什么、给两个按钮），别一按就直接弹 UAC——
+        // 刚打开程序还没想好要不要用的人，被系统弹窗拦一下很烦。
         if (!_elevated)
         {
-            RunElevated();
+            ShowElevationDialog();
             return;
         }
+
+        // 用户自己动手了：解除「提权重启后先别动」的门。
+        _userStarted = true;
+        await StartSessionAsync();
+    }
+
+    /// <summary>
+    /// 建会话那条路：给个动静 → 建 RDP 控件 → （注销过的先把 Host 重启）→ 拉起 Host → 开始轮询。
+    /// 用户点「启动并连接」和 agent 发 <c>start</c>（Host 挂出请求、控制台接单）都走这里。
+    /// </summary>
+    private async Task StartSessionAsync(bool? restartHost = null)
+    {
+        // 先把"要不要重启 Host"记在手上：下面那句 ShowOverlay 会把 _overlayRestartHost 改成 false
+        // （卡片上此刻的按钮不是「重新开一个分身」），照旧去读字段就会漏掉重启这一步，
+        // 结果点了没反应、agent 发 start 也建不出会话。
+        var restart = restartHost ?? _overlayRestartHost;
 
         // 点下去先给动静：卡片转圈、按钮变「正在启动…」并锁住，
         // 不然 Host 起来要两三秒、建会话要十来秒，这段时间界面一点反应没有，看着就是卡死。
@@ -1729,36 +2609,37 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             "后台服务正在起来、接着建会话，建好会自动连上画面，这里会自己往下走。",
             "正在启动…", dot: AmberDot, busy: true);
 
-        // 先让这一帧画出去，再去做「扫描 Host 路径 + Process.Start」这种几百毫秒的活，
-        // 否则 UI 线程一直占着，转圈要等处理器返回才出现，看着还是像没点动。
-        await Task.Delay(60);
+        // 改属性不等于画出来：这一帧还在渲染队列里，紧接着同步建 RDP 控件会把 UI 线程占满，
+        // 人看到的就是"点了没反应、转圈一秒多才动"。先强制布局 + 让出一帧，
+        // 再等 140ms 让转圈真转起来，之后才去做建控件那种阻塞活。
+        var kickoff = Stopwatch.StartNew();
+        UpdateLayout();
+        await Dispatcher.Yield(DispatcherPriority.Render);
+        await Task.Delay(140);
+        App.Log($"已进入启动态并画出首帧，用时 {kickoff.ElapsedMilliseconds} ms");
 
-        // 会话已经注销、但 Host 还活着：Host 的 start 目前不重建会话，
+        // 趁启动 Host 的那几秒把 RDP 控件先建出来（mstscax 首次加载要几百毫秒），
+        // 等真要连画面的时候就不用再等这一下。
+        // 创建 ActiveX 必须在 STA UI 线程，几百毫秒的阻塞躲不掉，只能挑个观感好的位置。
+        var buildSurface = Stopwatch.StartNew();
+        EnsureSurface();
+        App.Log($"创建 RDP 控件耗时 {buildSurface.ElapsedMilliseconds} ms");
+
+        // 会话已经注销、但 Host 还活着：Host 的 start 只挂号不重建，
         // 所以这里把它关掉再拉起来——对外表现就是"重新开一个分身"。
-        if (_overlayRestartHost && IpcClient.IsHostRunning())
+        if (restart && await Task.Run(IpcClient.IsHostRunning))
         {
             _overlayRestartHost = false;
-            ActionText.Text = "正在重启后台服务…";
-            try
-            {
-                await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Shutdown));
-            }
-            catch (Exception ex)
-            {
-                App.Log("注销后重启 Host 失败：" + ex.Message);
-            }
-
-            for (var i = 0; i < 60 && IpcClient.IsHostRunning(); i++)
-            {
-                await Task.Delay(100);
-            }
+            await ShutdownAgentAsync("正在重启后台服务…");
         }
 
         _overlayRestartHost = false;
 
-        if (!IpcClient.IsHostRunning())
+        // 不能在这里同步探端点：连不上时 TCP/文件探测都在 UI 线程上等，
+        // 转圈就停在那儿了。StartHostAsync 内部已经是全异步的。
+        if (!await Task.Run(IpcClient.IsHostRunning))
         {
-            StartHost();
+            await StartHostAsync();
             return;
         }
 
@@ -1772,6 +2653,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>刚点过「启动并连接」，还在等 Host 起来。</summary>
     private bool _startingUp;
+
+    /// <summary>已经替 agent 接过哪一条 start 请求（按 Host 给的时间戳去重，避免每秒重开一次）。</summary>
+    private long _autoStartStamp;
+    private DateTime _lastAutoStartAt;
 
     private DateTime _startedAt = DateTime.MinValue;
 
@@ -1815,7 +2700,29 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 HideToTray("已收进托盘，agent 继续跑");
                 return;
             case "exit":
-                _timer.Stop();
+                // 没有分身就直接关；有分身先注销，别把会话和 Agent 留成孤儿。
+                if (!warn)
+                {
+                    _timer.Stop();
+                    return;
+                }
+
+                e.Cancel = true;
+                _askingClose = true;
+                Dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        await ShutdownAgentAsync("正在注销分身…");
+                    }
+                    finally
+                    {
+                        _askingClose = false;
+                        _timer.Stop();
+                        _forceClose = true;
+                        Close();
+                    }
+                });
                 return;
         }
 
@@ -1839,11 +2746,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 var choice = await ShowModalChoiceAsync(
                     "关闭 AgentDesk？",
-                    "后台服务和子会话都还在，关掉控制台只是断开画面。想让它接着干活就选「保留」——窗口收进右下角托盘，"
-                    + "agent 正在做的操作一步都不会被打断。",
+                    "「注销并关闭」会先收掉分身再关窗口：子会话注销、agent 停工。想让它接着干活就选「保留」——"
+                    + "窗口收进右下角托盘，agent 正在做的操作一步都不会被打断。",
                     SymbolRegular.Warning24,
                     ("取消", "cancel", false),
-                    ("关闭控制台", "close", false),
+                    ("注销并关闭", "close", false),
                     ("保留，继续跑", "keep", true));
 
                 switch (choice)
@@ -1852,6 +2759,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                         HideToTray("已收进托盘，agent 继续跑");
                         break;
                     case "close":
+                        // 先把窗口锁住给个动静，注销通常一秒内完事，然后自己关掉。
+                        IsEnabled = false;
+                        await ShutdownAgentAsync("正在注销分身…");
+                        _timer.Stop();
                         _forceClose = true;
                         Close();
                         break;

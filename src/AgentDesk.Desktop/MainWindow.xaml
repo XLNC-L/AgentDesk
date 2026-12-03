@@ -31,7 +31,8 @@
                     <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="{DynamicResource AdTextTertiary}"
                              VerticalAlignment="Center" Margin="0,0,8,0" />
                     <TextBlock x:Name="SubtitleText" Style="{StaticResource TinyText}" VerticalAlignment="Center"
-                               Margin="0,0,14,0" Text="正在连接…" />
+                               Margin="0,0,14,0" Text="正在连接…"
+                               MaxWidth="340" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
 
                     <ui:Button x:Name="WatchButton" AutomationProperties.Name="观看模式切换" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnWatchClick" Content="观看模式">
@@ -78,8 +79,6 @@
                                           Click="OnBadgeClick" />
                                 <MenuItem x:Name="ShotFolderItem" Header="打开截图目录"
                                           Click="OnOpenShotsClick" />
-                                <MenuItem x:Name="PipItem" Header="画中画" IsCheckable="True"
-                                          Click="OnPipClick" />
                                 <MenuItem x:Name="EnvCheckItem" Header="环境自检" Click="OnEnvCheckClick" />
                                 <MenuItem x:Name="StartHostItem" Header="启动后台服务"
                                           Click="OnStartHostClick" />
@@ -177,7 +176,7 @@
                                            Height="34" Padding="12,0" Margin="8,0,0,0" Click="OnEnvCheckClick" />
                             </StackPanel>
 
-                            <TextBlock Margin="0,14,0,0" FontSize="11.5" TextWrapping="Wrap" TextAlignment="Center"
+                            <TextBlock x:Name="OverlayHint" Margin="0,14,0,0" FontSize="11.5" TextWrapping="Wrap" TextAlignment="Center"
                                        LineHeight="18" Foreground="{DynamicResource AdTextTertiary}">
                                 连接成功后，这块区域会换成子会话的真实画面。<LineBreak />键鼠可以直接在画面里操作，不用切窗口。
                             </TextBlock>
@@ -244,7 +243,7 @@
                                          Content="每次问我" Margin="0,2" Checked="OnCloseActionChecked">
                                 <RadioButton.ToolTip>
                                     <TextBlock TextWrapping="Wrap" MaxWidth="300"
-                                               Text="关窗口时弹一句：保留（收进托盘，agent 继续跑）、关闭控制台，或者取消。" />
+                                               Text="关窗口时弹一句：保留（收进托盘，agent 继续跑）、关闭并注销分身，或者取消。" />
                                 </RadioButton.ToolTip>
                             </RadioButton>
                             <RadioButton x:Name="CloseTrayRadio" Tag="tray" GroupName="closeAction"
@@ -255,10 +254,10 @@
                                 </RadioButton.ToolTip>
                             </RadioButton>
                             <RadioButton x:Name="CloseExitRadio" Tag="exit" GroupName="closeAction"
-                                         Content="直接退出" Margin="0,2" Checked="OnCloseActionChecked">
+                                         Content="退出并注销分身" Margin="0,2" Checked="OnCloseActionChecked">
                                 <RadioButton.ToolTip>
                                     <TextBlock TextWrapping="Wrap" MaxWidth="300"
-                                               Text="不问，立刻关掉控制台。后台服务和子会话仍在跑，只是画面断开，重新打开能接回来。" />
+                                               Text="不问，直接注销分身（子会话注销、agent 停工）再关掉控制台，不会留下后台进程。" />
                                 </RadioButton.ToolTip>
                             </RadioButton>
 
@@ -315,11 +314,46 @@
                             </CheckBox>
                             <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
 
+                            <TextBlock Text="省内存" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}">
+                                <TextBlock.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="默认关。开了能省一百多兆，代价是从托盘回来要多等一两秒。想再省：把上面的「会话分辨率」降到 1280 × 720，实测还能少 70 MB，画面会糊一些。" />
+                                </TextBlock.ToolTip>
+                            </TextBlock>
+                            <CheckBox x:Name="ReleaseCheck" Content="收进托盘 60 秒后释放画面" Margin="0,2,0,0"
+                                      Checked="OnMemoryOptionChanged" Unchecked="OnMemoryOptionChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="在托盘里待够一分钟就把画面控件整个关掉，实测内存从 412 MB 降到 306 MB。代价是从托盘回来要点一下、重连等一两秒。agent 在子会话里干活不受影响，后台照跑。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
+                            <TextBlock Text="权限" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}">
+                                <TextBlock.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="开着的时候程序在后台建会话、投放文件都不再被权限拦；代价是这个开关本身就是一次系统级授权，任务会一直留在系统里，直到你取消勾选。" />
+                                </TextBlock.ToolTip>
+                            </TextBlock>
+                            <CheckBox x:Name="AlwaysAdminCheck" Content="永久管理员权限" Margin="0,2,0,0"
+                                      Checked="OnAlwaysAdminChanged" Unchecked="OnAlwaysAdminChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="默认关。勾上会建一个登录时触发的计划任务，以后每次开机都是管理员身份启动，不再每次点 UAC；取消勾选会把任务删掉，下次启动照旧按需提权。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
                             <TextBlock Text="AI 接入" FontWeight="SemiBold" Margin="0,0,0,6"
-                                       Foreground="{DynamicResource AdTextPrimary}" />
-                            <TextBlock TextWrapping="Wrap" MaxWidth="320" Margin="0,0,0,8" FontSize="12"
-                                       Foreground="{DynamicResource AdTextSecondary}"
-                                       Text="把提示词贴给要操作这台电脑的 AI。里面写了三种调用方式（命令行、MCP、HTTP）、坐标怎么换算、以及动手的规矩。" />
+                                       Foreground="{DynamicResource AdTextPrimary}">
+                                <TextBlock.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="把提示词贴给要操作这台电脑的 AI。里面写了三种调用方式（命令行、MCP、HTTP）、坐标怎么换算、以及动手的规矩。" />
+                                </TextBlock.ToolTip>
+                            </TextBlock>
                             <WrapPanel>
                                 <ui:Button x:Name="PromptCopyButton" Style="{StaticResource AdAnimButtonAccent}" Content="复制提示词"
                                            Margin="0,0,8,6" Click="OnCopyPromptClick">

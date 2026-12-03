@@ -172,21 +172,39 @@ internal static class Program
 
     private static string ResolveAgentPath()
     {
-        var candidates = new[]
+        // 部署后 Agent 和 Host 在同一个目录，这一条最常用。
+        var direct = Path.Combine(AppContext.BaseDirectory, "AgentDesk.Agent.exe");
+        if (File.Exists(direct))
         {
-            Path.Combine(AppContext.BaseDirectory, "AgentDesk.Agent.exe"),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "AgentDesk.Agent", "bin", "Release", "net8.0-windows", "AgentDesk.Agent.exe")),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "AgentDesk.Agent", "bin", "Debug", "net8.0-windows", "AgentDesk.Agent.exe")),
-        };
+            return direct;
+        }
 
-        foreach (var candidate in candidates)
+        // 开发态 Agent 在另一个项目的 bin 下。TFM 现在带 Windows SDK 版本号
+        // （net8.0-windows10.0.19041.0），写死目录名会在改 TFM 那一刻悄悄指到旧 exe 上——
+        // 表现是"新命令怎么还是未知命令"。所以按前缀匹配，取最新的那个。
+        var projectBin = Path.GetFullPath(
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "AgentDesk.Agent", "bin"));
+
+        foreach (var configuration in new[] { "Release", "Debug" })
         {
-            if (File.Exists(candidate))
+            var root = Path.Combine(projectBin, configuration);
+            if (!Directory.Exists(root))
             {
-                return candidate;
+                continue;
+            }
+
+            var exe = Directory.GetDirectories(root, "net8.0-windows*")
+                .Select(dir => Path.Combine(dir, "AgentDesk.Agent.exe"))
+                .Where(File.Exists)
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+
+            if (exe is not null)
+            {
+                return exe;
             }
         }
 
-        return candidates[0];
+        return direct;
     }
 }

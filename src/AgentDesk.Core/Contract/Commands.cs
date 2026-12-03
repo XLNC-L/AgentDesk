@@ -93,6 +93,28 @@ public static class Commands
 
     /// <summary>在子会话里启动程序。参数：<c>{"path":"notepad.exe","arguments":""}</c></summary>
     public const string AgentShell = "agentShell";
+
+    /// <summary>按控件点击。参数：<c>{"name":"保存","automationId":"","window":"","index":0,"action":"auto"}</c></summary>
+    public const string AgentUiaClick = "agentUiaClick";
+
+    /// <summary>等控件出现/消失。参数：<c>{"name":"保存","timeoutMs":8000}</c></summary>
+    public const string AgentWaitUia = "agentWaitUia";
+
+    /// <summary>截图并给可操作控件编号。参数：<c>{"path":"...","window":"","limit":24}</c></summary>
+    public const string AgentCaptureAnnotated = "agentCaptureAnnotated";
+    public const string AgentOcr = "agentOcr";
+
+    /// <summary>管窗口。参数：<c>{"title":"记事本","action":"activate|maximize|minimize|restore|close|move"}</c></summary>
+    public const string AgentWindow = "agentWindow";
+
+    /// <summary>保持子会话唤醒。参数：<c>{"enabled":true,"seconds":0}</c></summary>
+    public const string AgentKeepAwake = "agentKeepAwake";
+
+    /// <summary>把子会话里的文件取回本机。参数：<c>{"from":"...","to":"..."}</c></summary>
+    public const string PullFile = "pullFile";
+
+    /// <summary>看门狗开关。参数：<c>{"enabled":true,"idleSeconds":180}</c></summary>
+    public const string Watchdog = "watchdog";
 }
 
 /// <summary>
@@ -124,7 +146,16 @@ public sealed record StatusDto(
     string? Owner = null,
     long OwnerUntilUnixMs = 0,
     string? OwnerReason = null,
-    int QueuedCommands = 0);
+    int QueuedCommands = 0,
+    int HostWorkingSetMb = 0,
+    int AgentRttMs = -1,
+    int LastCommandMs = 0,
+    string? Watchdog = null,
+    string? AgentRecovery = null,
+    string? LastRefusal = null,
+    long LastRefusalAtUnixMs = 0,
+    string? LastRefusalReason = null,
+    long StartRequestedAtUnixMs = 0);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

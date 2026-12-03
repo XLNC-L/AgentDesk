@@ -52,10 +52,21 @@ public static class ChildSessionApi
         return sessionId != 0 && sessionId != uint.MaxValue;
     }
 
-    /// <summary>注销子会话。</summary>
-    public static bool Logoff(uint sessionId)
+    /// <summary>
+    /// 请求注销子会话。<paramref name="wait"/> 为 false 时立刻返回，不等系统把会话拆干净——
+    /// 会话里有程序不肯退出时，wait:true 能卡几十秒，而调用方是在处理 IPC 请求，
+    /// 卡住期间控制台拿不到状态，画面只会一直停在"正在连接"。
+    /// </summary>
+    public static bool Logoff(uint sessionId, bool wait = false)
     {
-        return NativeMethods.WTSLogoffSession(IntPtr.Zero, sessionId, wait: true);
+        return NativeMethods.WTSLogoffSession(IntPtr.Zero, sessionId, wait);
+    }
+
+    /// <summary>会话是不是已经没了（注销完成或本来就查不到）。</summary>
+    public static bool IsGone(uint sessionId)
+    {
+        var state = GetStateName(sessionId);
+        return state is "Unknown" or "Down" or "Reset" or "Listen";
     }
 
     /// <summary>
@@ -101,34 +112,33 @@ public static class ChildSessionApi
     /// </summary>
     public static List<string> GetProcessNames(uint sessionId)
     {
+        // 不能用 WTSEnumerateProcesses：它返回的 pProcessName 是裸指针，进程在枚举和读取之间
+        // 退出时指针就失效，PtrToStringUni 会直接 AccessViolation（崩掉整个 Host）。
+        // 改成托管遍历，逐进程 try/catch，宁可漏一个也绝不崩。
         var names = new List<string>();
-        var ok = Wts.WTSEnumerateProcesses(IntPtr.Zero, 0, 1, out var buffer, out var count);
-        if (!ok || buffer == IntPtr.Zero)
+        foreach (var process in System.Diagnostics.Process.GetProcesses())
         {
-            return names;
-        }
-
-        try
-        {
-            var size = Marshal.SizeOf<Wts.ProcessInfo>();
-            for (var index = 0; index < count; index++)
+            try
             {
-                var entry = Marshal.PtrToStructure<Wts.ProcessInfo>(buffer + index * size);
-                if (entry.SessionId != sessionId || entry.ProcessName == IntPtr.Zero)
+                if (process.SessionId != (int)sessionId)
                 {
                     continue;
                 }
 
-                var name = Marshal.PtrToStringUni(entry.ProcessName);
+                var name = process.ProcessName;
                 if (!string.IsNullOrEmpty(name))
                 {
                     names.Add(name);
                 }
             }
-        }
-        finally
-        {
-            Wts.WTSFreeMemory(buffer);
+            catch (Exception)
+            {
+                // 访问别人会话里的受保护进程会抛异常，跳过即可。
+            }
+            finally
+            {
+                process.Dispose();
+            }
         }
 
         return names;

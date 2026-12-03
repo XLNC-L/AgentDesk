@@ -47,6 +47,17 @@ public sealed class UiSettings
     /// </summary>
     public string CloseAction { get; set; } = "ask";
 
+    // ── 省内存：默认关。目前只有一条真有用的：托盘待久了把画面控件释放掉。──
+
+    /// <summary>收进托盘超过 60 秒就把画面控件整个释放掉，恢复时重新连。实测省 100 多兆，代价是回来要等一下。</summary>
+    public bool ReleaseSurfaceOnTray { get; set; }
+
+    /// <summary>
+    /// 永久管理员权限：建一个登录触发的计划任务，以后每次开机都以管理员身份启动，
+    /// 不再每次弹 UAC。默认关。关掉会把任务删掉。
+    /// </summary>
+    public bool AlwaysAdmin { get; set; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -107,6 +118,8 @@ public sealed class UiSettings
         DesktopSize = DesktopSize,
         AdaptiveScale = AdaptiveScale,
         CloseAction = CloseAction,
+        ReleaseSurfaceOnTray = ReleaseSurfaceOnTray,
+        AlwaysAdmin = AlwaysAdmin,
     };
 
     public void CopyFrom(UiSettings other)
@@ -120,6 +133,9 @@ public sealed class UiSettings
         DesktopSize = other.DesktopSize;
         AdaptiveScale = other.AdaptiveScale;
         CloseAction = other.CloseAction;
+        ReleaseSurfaceOnTray = other.ReleaseSurfaceOnTray;
+        AlwaysAdmin = other.AlwaysAdmin;
     }
 }
+
 

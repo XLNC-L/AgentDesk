@@ -23,6 +23,34 @@ public partial class App : System.Windows.Application
         Settings = UiSettings.Load();
         ApplyTheme();
 
+        // 「永久管理员权限」开着：这次要是被普通权限拉起来的（双击 exe、从托盘还原等），
+        // 就借计划任务换成管理员身份重开一个自己，然后退出这次。
+        // --from-task 是任务带进来的标记：被任务拉起来还不提权说明任务被改坏了，
+        // 这时候再拉一次只会无限循环，宁可照普通权限继续。
+        if (Settings.AlwaysAdmin
+            && !AdminLaunch.IsElevated()
+            && !e.Args.Any(arg => string.Equals(arg, "--from-task", StringComparison.OrdinalIgnoreCase))
+            && AdminLaunch.IsInstalled())
+        {
+            if (AdminLaunch.TryRun())
+            {
+                Log("永久管理员权限开着：已通过计划任务以管理员身份重开，这次退出");
+                Shutdown();
+                return;
+            }
+
+            Log("永久管理员权限开着，但计划任务没拉起来，这次按普通权限打开");
+        }
+
+        // 控制台只允许一个。第二个进程起来时先敲一下门：老实例应声就把自己亮到前台，
+        // 这边立刻退出。放在提权重开之后——那条路径是自己换身份，不该被当成"重复启动"拦掉。
+        if (!SingleInstance.TryTakeOwnership())
+        {
+            Log("已经有一个控制台在跑：已叫它到前台，这次退出");
+            Shutdown();
+            return;
+        }
+
         // 跟随系统时，系统在浅/深之间切换要跟着变。
         ApplicationThemeManager.Changed += (theme, _) =>
         {

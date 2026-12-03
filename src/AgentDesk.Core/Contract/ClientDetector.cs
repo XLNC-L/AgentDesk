@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace AgentDesk.Cli;
+namespace AgentDesk.Core.Contract;
 
 /// <summary>
 /// 猜"现在是谁在调用"。
@@ -12,7 +12,7 @@ namespace AgentDesk.Cli;
 /// 都猜不出来才退回 <c>agentdesk-cli</c>，让人一眼看出"这是没自报家门的调用"。
 /// </para>
 /// </summary>
-internal static class ClientDetector
+public static class ClientDetector
 {
     private const string Fallback = "agentdesk-cli";
 
@@ -39,6 +39,10 @@ internal static class ClientDetector
         ("GEMINI_CLI", "Gemini CLI"),
         ("OPENCODE", "OpenCode"),
         ("KIRO_", "Kiro"),
+        ("DEEPSEEK_", "DeepSeek"),
+        ("CODEX_CLI", "Codex"),
+        ("QWEN_CODE", "Qwen Code"),
+        ("IFLOW_", "iFlow"),
     };
 
     /// <summary>进程名 → 工具名。只放"这就是一个 agent 宿主"的进程，终端和解释器要跳过继续往上找。</summary>
@@ -49,6 +53,10 @@ internal static class ClientDetector
         ["cursor"] = "Cursor",
         ["windsurf"] = "Windsurf",
         ["trae"] = "Trae",
+        ["trae cn"] = "Trae",
+        ["trae-cn"] = "Trae",
+        ["traecn"] = "Trae",
+        ["trae cli"] = "Trae",
         ["qoder"] = "Qoder",
         ["antigravity"] = "Antigravity",
         ["codebuddy"] = "CodeBuddy",
@@ -58,6 +66,27 @@ internal static class ClientDetector
         ["gemini"] = "Gemini CLI",
         ["opencode"] = "OpenCode",
         ["copilot"] = "GitHub Copilot",
+        ["deepseek"] = "DeepSeek",
+        ["deepseek-cli"] = "DeepSeek",
+        ["deepseek cli"] = "DeepSeek",
+        ["qwen"] = "Qwen Code",
+    };
+
+    /// <summary>
+    /// 进程名前缀 → 工具名。同一个宿主常有好几个进程（Trae / Trae CN / TraeHelper），
+    /// 精确表盖不住，就按品牌前缀认。
+    /// </summary>
+    private static readonly (string Prefix, string Name)[] ProcessPrefixes =
+    {
+        ("trae", "Trae"),
+        ("cursor", "Cursor"),
+        ("claude", "Claude Code"),
+        ("codex", "Codex"),
+        ("windsurf", "Windsurf"),
+        ("qoder", "Qoder"),
+        ("antigravity", "Antigravity"),
+        ("codebuddy", "CodeBuddy"),
+        ("deepseek", "DeepSeek"),
     };
 
     /// <summary>只是承载 agent 的壳子，名字没意义，继续往上找父进程。</summary>
@@ -83,22 +112,29 @@ internal static class ClientDetector
             return new Identity(explicitName.Trim(), "命令行 --client");
         }
 
-        var declared = Environment.GetEnvironmentVariable("AGENTDESK_CLIENT");
-        if (!string.IsNullOrWhiteSpace(declared))
-        {
-            return new Identity(declared.Trim(), "环境变量 AGENTDESK_CLIENT");
-        }
+        // 自动识别的证据更硬（环境变量指纹、父进程链），排在 AGENTDESK_CLIENT 前面：
+        // 之前那个环境变量优先级最高，导致"上一次为了测试写死的名字"会盖住这次真正的调用方——
+        // 明明是 DeepSeek 在用，控制台却一直显示「验证Agent」。
+        var declared = Environment.GetEnvironmentVariable("AGENTDESK_CLIENT")?.Trim();
+        var ignored = string.IsNullOrWhiteSpace(declared)
+            ? string.Empty
+            : $"；没采用环境变量 AGENTDESK_CLIENT=「{declared}」，它只是兜底名";
 
         var fingerprinted = FromEnvironment();
         if (fingerprinted is not null)
         {
-            return new Identity(fingerprinted, "环境变量指纹");
+            return new Identity(fingerprinted, "环境变量指纹" + ignored);
         }
 
         var (process, depth) = FromProcessTree();
-        return process is not null
-            ? new Identity(process, $"父进程链第 {depth} 层")
-            : new Identity(null, "认不出来");
+        if (process is not null)
+        {
+            return new Identity(process, $"父进程链第 {depth} 层" + ignored);
+        }
+
+        return string.IsNullOrWhiteSpace(declared)
+            ? new Identity(null, "认不出来")
+            : new Identity(declared, "环境变量 AGENTDESK_CLIENT（没有别的线索，按默认名）");
     }
 
     private static string? FromEnvironment()
@@ -140,6 +176,14 @@ internal static class ClientDetector
                 if (ProcessNames.TryGetValue(name, out var tool))
                 {
                     return (tool, depth);
+                }
+
+                foreach (var (prefix, prefixTool) in ProcessPrefixes)
+                {
+                    if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return (prefixTool, depth);
+                    }
                 }
 
                 if (!PassThrough.Contains(name))
@@ -216,3 +260,4 @@ internal static class ClientDetector
     private static extern int NtQueryInformationProcess(
         IntPtr handle, int infoClass, ref ProcessBasicInformation info, int length, out int returned);
 }
+

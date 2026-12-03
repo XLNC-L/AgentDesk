@@ -173,9 +173,89 @@ internal static class NativeInput
         Send(new[] { MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy) });
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(WinPoint point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint attach, uint attachTo, [MarshalAs(UnmanagedType.Bool)] bool doAttach);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinPoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    /// <summary>
+    /// 点之前先把窗口顶到前台。Windows 有条老规矩：后台窗口被点一下，这一下常常只用来
+    /// "激活窗口"、不转给控件——表现就是点菜单要点两次。这里先自己激活，睡一小会儿再去点。
+    /// 返回 true 表示点下去时那个窗口确实在前台（本来就在也算）。
+    /// </summary>
+    public static bool EnsureForegroundAt(int x, int y)
+    {
+        try
+        {
+            var window = GetAncestor(WindowFromPoint(new WinPoint { X = x, Y = y }), 2);
+            if (window == IntPtr.Zero || GetForegroundWindow() == window)
+            {
+                return true;
+            }
+
+            // 前台窗口属于别的线程时，系统会拒绝我们抢焦点；临时把自己的输入队列挂过去就能过。
+            var foreground = GetForegroundWindow();
+            var foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, IntPtr.Zero);
+            var targetThread = GetWindowThreadProcessId(window, IntPtr.Zero);
+            var attached = foregroundThread != 0
+                           && targetThread != 0
+                           && foregroundThread != targetThread
+                           && AttachThreadInput(targetThread, foregroundThread, true);
+
+            try
+            {
+                BringWindowToTop(window);
+                SetForegroundWindow(window);
+            }
+            finally
+            {
+                if (attached)
+                {
+                    AttachThreadInput(targetThread, foregroundThread, false);
+                }
+            }
+
+            // 前台切换有个过渡，立刻发点击会被吞掉。
+            Thread.Sleep(120);
+            return GetForegroundWindow() == window;
+        }
+        catch (Exception)
+        {
+            // 焦点这种锦上添花的事，失败了也别把点击本身拖下水。
+            return false;
+        }
+    }
+
     /// <summary>在指定坐标点击。<paramref name="clicks"/> 为 2 时是双击（中间停 70 ms，双击间隔上限内）。</summary>
     public static void Click(int x, int y, string button, int clicks = 1)
     {
+        EnsureForegroundAt(x, y);
         var (dx, dy) = Normalize(x, y);
         var down = button switch
         {
@@ -213,6 +293,7 @@ internal static class NativeInput
     /// </summary>
     public static void Drag(int fromX, int fromY, int toX, int toY, string button, int steps)
     {
+        EnsureForegroundAt(fromX, fromY);
         var (startX, startY) = Normalize(fromX, fromY);
         var (endDx, endDy) = Normalize(toX, toY);
 

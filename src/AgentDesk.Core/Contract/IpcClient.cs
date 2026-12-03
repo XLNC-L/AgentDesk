@@ -26,6 +26,15 @@ public sealed class IpcClient
 
         try
         {
+            // 先看本机有没有人在这个端口上 LISTEN。
+            // 直接 TcpClient.Connect 到没人监听的环回端口，Windows 上不是立刻 RST，
+            // 而是要等一次 SYN 超时——实测两秒。控制台一秒轮询一次，
+            // 等于每秒白等两秒，界面自然一顿一顿的。读监听表是微秒级的。
+            if (!IsListeningOn(endpoint.Port))
+            {
+                return false;
+            }
+
             using var probe = new TcpClient();
             probe.Connect(IPAddress.Loopback, endpoint.Port);
             return true;
@@ -34,6 +43,28 @@ public sealed class IpcClient
         {
             return false;
         }
+    }
+
+    private static bool IsListeningOn(int port)
+    {
+        try
+        {
+            foreach (var listener in System.Net.NetworkInformation.IPGlobalProperties
+                         .GetIPGlobalProperties().GetActiveTcpListeners())
+            {
+                if (listener.Port == port && (IPAddress.IsLoopback(listener.Address) || listener.Address.Equals(IPAddress.Any)))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 拿不到监听表就当"可能在跑"，退回原来的探测方式，别把能连的说成没跑。
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

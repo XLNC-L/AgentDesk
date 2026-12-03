@@ -10,7 +10,7 @@ namespace AgentDesk.Agent;
 /// 在子会话内执行的"手和眼"。
 /// 因为进程本身就在子会话的窗口站/桌面上，这些 API 天然只作用于子会话，不碰主桌面。
 /// </summary>
-internal static class AgentOps
+internal static partial class AgentOps
 {
     private const uint SrcCopy = 0x00CC0020;
     private const uint CaptureBlt = 0x40000000;
@@ -262,6 +262,29 @@ internal static class AgentOps
         return name.Length == 0 ? $"「{cls}」(无标题)" : $"「{name}」";
     }
 
+    /// <summary>前台窗口叫什么。前台是桌面（没有焦点窗口）时返回 null——那时候打字落不到任何地方。</summary>
+    private static string? DescribeForegroundWindow()
+    {
+        var window = GetForegroundWindow();
+        if (window == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        var className = new System.Text.StringBuilder(256);
+        GetClassName(window, className, className.Capacity);
+        var cls = className.ToString();
+        if (cls is "Progman" or "WorkerW")
+        {
+            return null;
+        }
+
+        var title = new System.Text.StringBuilder(512);
+        GetWindowText(window, title, title.Capacity);
+        var name = title.ToString();
+        return name.Length == 0 ? $"「{cls}」(无标题)" : $"「{name}」";
+    }
+
     private static Bitmap Downscale(Bitmap source, int maxWidth)
     {
         var scale = maxWidth / (double)source.Width;
@@ -379,7 +402,7 @@ internal static class AgentOps
     private static void WalkUia(System.Windows.Automation.AutomationElement element, int level, int depth,
         int maxNodes, List<object> bag, System.Diagnostics.Stopwatch watch)
     {
-        if (level > depth || bag.Count >= maxNodes || watch.ElapsedMilliseconds > 6000)
+        if (level > depth || bag.Count >= maxNodes || watch.ElapsedMilliseconds > 3000)
         {
             return;
         }
@@ -549,7 +572,9 @@ internal static class AgentOps
                    || (arguments.TryGetProperty("format", out var formatArg)
                        && string.Equals(formatArg.GetString(), "jpeg", StringComparison.OrdinalIgnoreCase));
 
-        var shot = Capture(path, maxWidth, jpeg);
+        var shot = Rected(arguments) is { } rect
+            ? CaptureRegion(path, maxWidth, jpeg, rect.X, rect.Y, rect.W, rect.H)
+            : Capture(path, maxWidth, jpeg);
         return (true, shot.Describe(), shot);
     }
 
@@ -586,12 +611,26 @@ internal static class AgentOps
                 // 先看清落到哪儿再点：右键会弹出菜单，点完再问就问到菜单上去了。
                 var clickTarget = DescribeWindowAt(clickX, clickY);
                 var clicks = arguments.TryGetProperty("clicks", out var clicksArg) ? clicksArg.GetInt32() : 1;
+                var verifyMs = arguments.TryGetProperty("verifyMs", out var verifyArg) ? verifyArg.GetInt32() : 0;
+                var verb = clicks >= 2 ? "双击" : "点击";
+
+                if (verifyMs > 0)
+                {
+                    // 校验模式：点完盯着画面看一会儿，把"动了/没动"一起回给调用方。
+                    var verdict = ClickWithVerify(
+                        clickX,
+                        clickY,
+                        arguments.TryGetProperty("button", out var verifyButton) ? verifyButton.GetString() ?? "left" : "left",
+                        clicks,
+                        Math.Clamp(verifyMs, 200, 15_000));
+                    return (true, $"已{verb} ({clickX},{clickY}) → {clickTarget}" + verdict);
+                }
+
                 NativeInput.Click(
                     clickX,
                     clickY,
                     arguments.TryGetProperty("button", out var button) ? button.GetString() ?? "left" : "left",
                     clicks);
-                var verb = clicks >= 2 ? "双击" : "点击";
                 return (true, $"已{verb} ({clickX},{clickY}) → {clickTarget}");
             }
 
@@ -627,8 +666,23 @@ internal static class AgentOps
             }
 
             case "type":
-                NativeInput.TypeText(arguments.GetProperty("text").GetString() ?? string.Empty);
-                return (true, "已输入文本");
+            {
+                var typed = arguments.GetProperty("text").GetString() ?? string.Empty;
+                var target = DescribeForegroundWindow();
+                NativeInput.TypeText(typed);
+
+                // 打字落在"当前有焦点的那个窗口"上，跟 click 不一样，没法按坐标找落点。
+                // 所以回执必须报清楚落到了谁身上：前台是桌面/没窗口时，字其实一个都没进去，
+                // 原来这里照回「已输入文本」，agent 以为写进去了，实际白写（验收时踩的就是这个）。
+                if (target is null)
+                {
+                    return (true,
+                        $"发了 {typed.Length} 个字符，但前台没有可用窗口（落在桌面上），大概率一个字都没进去。"
+                        + "先 window --action activate 把目标窗口切上来，或 click 一下输入框再打字。");
+                }
+
+                return (true, $"已输入 {typed.Length} 个字符 → {target}");
+            }
 
             case "key":
                 NativeInput.PressCombo(arguments.GetProperty("keys").GetString() ?? throw new ArgumentException("缺少 keys。"));
@@ -704,7 +758,6 @@ internal static class AgentOps
 
             case "clipboard-get":
                 return (true, ReadClipboard() ?? string.Empty);
-
             case "clipboard-set":
             {
                 var text = arguments.TryGetProperty("text", out var clipText) ? clipText.GetString() ?? string.Empty : string.Empty;
@@ -712,9 +765,49 @@ internal static class AgentOps
                 return (true, $"已写入剪贴板（{text.Length} 字符）");
             }
 
+            case "uia-click":
+            {
+                var (ok, message, _) = UiaClick(
+                    OptionalString(arguments, "name"),
+                    OptionalString(arguments, "automationId"),
+                    OptionalString(arguments, "window"),
+                    OptionalString(arguments, "type"),
+                    arguments.TryGetProperty("index", out var indexArg) ? indexArg.GetInt32() : 0,
+                    OptionalString(arguments, "action"));
+                return (ok, message);
+            }
+
+            case "window":
+                return ControlWindow(
+                    OptionalString(arguments, "title"),
+                    arguments.TryGetProperty("handle", out var handleArg) && handleArg.ValueKind == JsonValueKind.Number
+                        ? handleArg.GetInt64()
+                        : 0,
+                    OptionalString(arguments, "action") ?? "activate",
+                    arguments.TryGetProperty("x", out var windowX) ? windowX.GetInt32() : 0,
+                    arguments.TryGetProperty("y", out var windowY) ? windowY.GetInt32() : 0,
+                    arguments.TryGetProperty("width", out var windowW) ? windowW.GetInt32() : 0,
+                    arguments.TryGetProperty("height", out var windowH) ? windowH.GetInt32() : 0);
+
+            case "keep-awake":
+            {
+                var enabled = !(arguments.TryGetProperty("enabled", out var enabledArg) && enabledArg.ValueKind == JsonValueKind.False);
+                var seconds = arguments.TryGetProperty("seconds", out var secondsArg) ? secondsArg.GetInt32() : 0;
+                return KeepAwake(enabled, Math.Max(0, seconds));
+            }
+
             default:
                 return (false, "未知命令：" + command);
         }
+    }
+
+    private static string? OptionalString(JsonElement arguments, string name)
+    {
+        return arguments.ValueKind == JsonValueKind.Object
+               && arguments.TryGetProperty(name, out var value)
+               && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
     }
 
     private static int Require(JsonElement arguments, string name)

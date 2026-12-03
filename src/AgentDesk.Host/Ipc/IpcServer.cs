@@ -79,22 +79,11 @@ internal sealed class IpcServer
         Commands.AgentKey,
         Commands.AgentClipboardSet,
         Commands.PushFile,
+        Commands.PullFile,
         Commands.AgentShell,
-    };
-
-    /// <summary>
-    /// 只看不动的命令。外部 agent 干活时会穿插查状态、列窗口，这些不能把"谁在操作"改成它自己——
-    /// 否则控制台顶部会一直在真名和工具名之间来回跳。
-    /// </summary>
-    private static readonly HashSet<string> ReadOnlyCommands = new(StringComparer.Ordinal)
-    {
-        Commands.Status,
-        Commands.AgentStatus,
-        Commands.AgentWindows,
-        Commands.AgentUia,
-        Commands.Environment,
-        Commands.EnvironmentPlan,
-        Commands.EnvironmentCheck,
+        Commands.AgentUiaClick,
+        Commands.AgentWindow,
+        Commands.AgentKeepAwake,
     };
 
     private readonly object _activityGate = new();
@@ -103,9 +92,57 @@ internal sealed class IpcServer
     private string? _lastAction;
     private long _lastActionAt;
 
+    /// <summary>
+    /// 最近一条被危险动作准入拦下的命令。留着是为了让控制台顶栏说实话：
+    /// 只记 LastCommand 的话，一条被拒的 logoff 会让顶栏一直显示「正在注销会话」。
+    /// </summary>
+    private string? _lastRefusal;
+    private long _lastRefusalAt;
+    private string? _lastRefusalReason;
+
+    /// <summary>
+    /// agent 发过 <c>start</c>、但当时没有可用会话：控制台轮询看到这个时间戳就自己建会话。
+    /// 会话起来后清零。
+    /// </summary>
+    private long _startRequestedAt;
+
+    /// <summary>
+    /// 控制台最后一次来问话的时间。控制台每秒轮询一次 <c>status</c>，
+    /// 所以"几秒内没人问过"就等于控制台没开——<c>start</c> 靠它判断"这条请求有没有人接"。
+    /// </summary>
+    private long _consoleSeenAt;
+
     /// <summary>最近一个"不是控制台"的调用方（外部 agent 工具名）与时间。控制台轮询不算。</summary>
     private string? _lastClient;
     private long _lastClientAt;
+
+    /// <summary>最近一次 Forward 到 Agent 的往返耗时（毫秒），-1 表示还没连上过。</summary>
+    private int _lastAgentRttMs = -1;
+
+    /// <summary>最近一条命令的执行耗时（毫秒）。status 用它给性能信号。</summary>
+    private int _lastCommandMs;
+
+    /// <summary>
+    /// 看门狗：agent 静默但画面在动 → 说明有人（或别的程序）在动界面，把控制权交给人工。
+    /// 默认关，开了才起定时器。
+    /// </summary>
+    private System.Threading.Timer? _watchdogTimer;
+    private volatile bool _watchdogEnabled;
+    private int _watchdogIdleSeconds = 180;
+    private string? _watchdogNote;
+    private int _watchdogBusy;
+    // 刚交回过人：这段时间内不再重复判定，否则每 5 秒一次 tick 会反复交回、反复记审计。
+    private long _watchdogHoldUntilTicks;
+
+    // Agent 卡住后的自动恢复：0 空闲，1 进行中。只允许一个恢复任务，避免连环重启。
+    private int _agentRecovering;
+    private string? _agentRecoveryNote;
+
+    // 重拉失败后的冷却：不然控制台每秒轮询一次 status，会每秒都去重启一遍。
+    private long _agentRetryAfterTicks;
+
+    // 截图/OCR 写盘计数：攒够一批再检查目录大小，不必每张都扫一遍。
+    private int _shotWrites;
 
     public IpcServer(
         SessionController controller,
@@ -233,7 +270,19 @@ internal sealed class IpcServer
                                 ? cl.GetString()
                                 : null;
                             quiet = command is Commands.AgentMove or Commands.AgentWheel;
-                            RecordClient(ReadOnlyCommands.Contains(command) ? null : caller);
+
+                            // 只读命令（status / windows / ocr / capture…）也要记名字：
+                            // 原来这里传 null，等于"agent 只看不点就永远显示 AgentDesk Agent"，
+                            // 用户换成 DeepSeek 之后顶栏还挂着旧名字就是这么来的。控制台自己发的不记（RecordClient 里挡）。
+                            RecordClient(caller);
+
+                            // 控制台每秒都会来问一次 status：这里记个到访时间，
+                            // 用来回答"现在到底有没有控制台在跑"（start 挂号要看这个）。
+                            if (string.Equals(caller, IpcClient.ConsoleClient, StringComparison.Ordinal))
+                            {
+                                Volatile.Write(ref _consoleSeenAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                            }
+
                             response = Dispatch(command, arguments, caller);
                         }
                     }
@@ -333,7 +382,16 @@ internal sealed class IpcServer
     public string DispatchExternal(string command, JsonElement arguments, string? caller) =>
         Dispatch(command, arguments, caller);
 
-    private string Dispatch(string command, JsonElement arguments, string? caller = null)    {
+    private string Dispatch(string command, JsonElement arguments, string? caller = null)
+    {
+        // 不带参数的动手指令（start / logoff / shutdown）传过来是 JSON null，
+        // 不是 Undefined。不归一化的话，审计里一碰就抛
+        // "requires an element of type 'Object'"，命令本身也连带失败。
+        if (arguments.ValueKind == JsonValueKind.Null)
+        {
+            arguments = default;
+        }
+
         // 高频输入命令不逐条落日志：一次落盘就是一次同步文件写，几十次/秒会直接拖慢手感。
         if (!DangerPolicy.IsNoise(command))
         {
@@ -345,6 +403,7 @@ internal sealed class IpcServer
         var started = System.Diagnostics.Stopwatch.StartNew();
         var response = Invoke(command, arguments, caller);
         started.Stop();
+        Volatile.Write(ref _lastCommandMs, (int)started.ElapsedMilliseconds);
 
         // 审计只记会改状态的：查询和高频移动不写，否则日志一天就上百兆。
         if (!DangerPolicy.IsNoise(command) && !DangerPolicy.IsQuery(command))
@@ -365,11 +424,40 @@ internal sealed class IpcServer
                 // 解析不了就按成功记，审计不该因为格式问题丢行。
             }
 
-            _audit.Write(caller, command, arguments.ValueKind == JsonValueKind.Undefined ? null : arguments.GetRawText(),
+            _audit.Write(caller, command, SanitizedArguments(command, arguments),
                 ok, message, started.ElapsedMilliseconds);
         }
 
         return response;
+    }
+
+    /// <summary>
+    /// 审计里落什么参数。<c>type --secret</c> 的正文必须抹掉：密码、验证码、私钥
+    /// 一旦写进 audit.jsonl 就永久留在磁盘上了，谁都能翻。
+    /// </summary>
+    private static string? SanitizedArguments(string command, JsonElement arguments)
+    {
+        if (arguments.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        var secret = arguments.TryGetProperty("secret", out var secretArg) && secretArg.ValueKind == JsonValueKind.True;
+        if (!secret || !arguments.TryGetProperty("text", out var textArg))
+        {
+            return arguments.GetRawText();
+        }
+
+        var length = textArg.ValueKind == JsonValueKind.String ? textArg.GetString()?.Length ?? 0 : 0;
+        var copy = new Dictionary<string, object?>();
+        foreach (var property in arguments.EnumerateObject())
+        {
+            copy[property.Name] = property.NameEquals("text")
+                ? $"***（{length} 字符，未入日志）"
+                : JsonSerializer.Deserialize<object>(property.Value.GetRawText());
+        }
+
+        return JsonSerializer.Serialize(copy);
     }
 
     private string Invoke(string command, JsonElement arguments, string? caller)
@@ -378,7 +466,8 @@ internal sealed class IpcServer
         var humanUntil = Volatile.Read(ref _ownerUntilTicks);
         var humanOwned = humanUntil > DateTime.UtcNow.Ticks;
         if ((_watchMode || humanOwned) && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentDrag
-                or Commands.AgentType or Commands.AgentKey or Commands.AgentClipboardSet)
+                or Commands.AgentType or Commands.AgentKey or Commands.AgentClipboardSet
+                or Commands.AgentUiaClick or Commands.AgentWindow)
         {
             if (command is not Commands.AgentMove)
             {
@@ -402,6 +491,13 @@ internal sealed class IpcServer
         if (risk is not null)
         {
             _log("拒绝危险动作：" + command);
+            lock (_activityGate)
+            {
+                _lastRefusal = command;
+                _lastRefusalAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                _lastRefusalReason = risk;
+            }
+
             return JsonSerializer.Serialize(new ResponseDto(false,
                 risk + " 这是危险动作，确认要执行就加 --allow-dangerous（MCP / HTTP：allowDangerous=true）。两种方式都会记进审计日志。"), JsonOptions);
         }
@@ -418,7 +514,10 @@ internal sealed class IpcServer
         Commands.AgentKey,
         Commands.AgentClipboardSet,
         Commands.PushFile,
+        Commands.PullFile,
         Commands.AgentShell,
+        Commands.AgentUiaClick,
+        Commands.AgentWindow,
     };
 
     private string ExecuteSerialized(string command, JsonElement arguments)
@@ -459,12 +558,19 @@ internal sealed class IpcServer
         switch (command)
         {
             case Commands.Status:
+                // 会话还在、但 Agent 进程没了（被任务管理器结束、崩了）：命令会立刻失败而不是超时，
+                // 超时自愈根本轮不到。这里补一只手，谁先来看状态谁就把 Agent 拉回来。
+                EnsureAgentAlive();
+
                 string? lastCommand;
                 long lastCommandAt;
                 string? lastAction;
                 long lastActionAt;
                 string? clientName;
                 long clientAt;
+                string? refusal;
+                long refusalAt;
+                string? refusalReason;
                 lock (_activityGate)
                 {
                     lastCommand = _lastCommand;
@@ -473,10 +579,21 @@ internal sealed class IpcServer
                     lastActionAt = _lastActionAt;
                     clientName = _lastClient;
                     clientAt = _lastClientAt;
+                    refusal = _lastRefusal;
+                    refusalAt = _lastRefusalAt;
+                    refusalReason = _lastRefusalReason;
                 }
 
                 var ownerUntil = Volatile.Read(ref _ownerUntilTicks);
                 var humanOwned = ownerUntil > DateTime.UtcNow.Ticks;
+
+                // 会话已经跑起来了：agent 那条 start 请求算是办完了，别让控制台再建一次。
+                if (_controller.State is SessionState.Running && Volatile.Read(ref _startRequestedAt) != 0)
+                {
+                    Volatile.Write(ref _startRequestedAt, 0);
+                }
+
+                var startRequestedAt = Volatile.Read(ref _startRequestedAt);
                 var status = new StatusDto(
                     _controller.State.ToString(),
                     (int)_controller.ChildSessionId,
@@ -495,7 +612,18 @@ internal sealed class IpcServer
                         ? new DateTimeOffset(ownerUntil, TimeSpan.Zero).ToUnixTimeMilliseconds()
                         : 0,
                     OwnerReason: humanOwned ? _ownerReason : null,
-                    QueuedCommands: Volatile.Read(ref _queued));
+                    QueuedCommands: Volatile.Read(ref _queued),
+                    HostWorkingSetMb: (int)(Environment.WorkingSet / (1024 * 1024)),
+                    AgentRttMs: Volatile.Read(ref _lastAgentRttMs),
+                    LastCommandMs: Volatile.Read(ref _lastCommandMs),
+                    Watchdog: _watchdogEnabled
+                        ? (_watchdogNote ?? $"开着（静默 {_watchdogIdleSeconds} 秒且画面在动就交回人）")
+                        : "关",
+                    AgentRecovery: _agentRecoveryNote,
+                    LastRefusal: refusal,
+                    LastRefusalAtUnixMs: refusalAt,
+                    LastRefusalReason: refusalReason,
+                    StartRequestedAtUnixMs: startRequestedAt);
                 return JsonSerializer.Serialize(status, JsonOptions);
 
             case Commands.WatchMode:
@@ -585,18 +713,57 @@ internal sealed class IpcServer
                 return JsonSerializer.Serialize(new ResponseDto(true, "正在退出"), JsonOptions);
 
             case Commands.Start:
-                // 这里不假装能重建：RDP 对同一子会话只允许一条连接，重建必须
-                // 由控制台带着自己的画面控件走一遍，从 IPC 里偷偷开一条会把画面踢掉。
+                // 子会话只能由带 mstscax 的进程（控制台）用 ConnectToChildSession 建出来，
+                // Host 从 IPC 里偷偷开一条会把画面踢掉。所以这里不自己建，只"挂号"：
+                // 把请求写进 status，控制台轮询到就等价于点一次「启动并连接」。
                 if (_controller.State is SessionState.Running)
                 {
                     return JsonSerializer.Serialize(new ResponseDto(true,
                         $"会话已经在跑（子会话 {_controller.ChildSessionId}），直接用就行，不用重建。"), JsonOptions);
                 }
 
-                return JsonSerializer.Serialize(new ResponseDto(false,
-                    $"会话当前是 {_controller.State}，没法在这里重建。"
-                    + "已注销的会话要重开后台服务：agentdesk-cli shutdown，然后在控制台点「启动并连接」"
-                    + "（或「重新开一个分身」）。"), JsonOptions);
+                // 正在起的路上（Launching / Connecting / Preparing…）再来一条 start 只会让控制台
+                // 把 RDP 控件按 0 ms 重建一遍，重建完连不上，画面在「正在连接画面…」卡两分钟。
+                // 这里直接告诉调用方"别催，等着"，不写挂号字段。
+                if (_controller.State is SessionState.Enabling or SessionState.Connecting
+                    or SessionState.WaitingForSession or SessionState.Ready or SessionState.Launching)
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(true,
+                        $"会话正在启动中（{_controller.State}），别重复请求。用 status 看进度，"
+                        + "或者 agentdesk-cli ensure --timeout 40 等它起好。"), JsonOptions);
+                }
+
+                // 控制台不在（几秒内没来轮询过）：挂号没人接，别回一句"已请求"让人白等。
+                // 刚被控制台重启起来的 Host 还没被轮询过（_consoleSeenAt 是 0），
+                // 这时候给它两秒半等第一次轮询，别一口咬定"控制台没在跑"。
+                if (Volatile.Read(ref _consoleSeenAt) == 0)
+                {
+                    var waited = 0;
+                    while (waited < 2500 && Volatile.Read(ref _consoleSeenAt) == 0)
+                    {
+                        Thread.Sleep(100);
+                        waited += 100;
+                    }
+                }
+
+                var consoleAge = Volatile.Read(ref _consoleSeenAt) == 0
+                    ? long.MaxValue
+                    : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Volatile.Read(ref _consoleSeenAt);
+                if (consoleAge > 5000)
+                {
+                    _log("收到 start，但控制台已经 " + (consoleAge == long.MaxValue ? "从未" : consoleAge + " ms") + "没来轮询，拒绝挂号");
+                    return JsonSerializer.Serialize(new ResponseDto(false,
+                        "控制台没在跑，这条请求没人接。先把 AgentDesk 控制台打开（收在托盘里也算），再 start。"
+                        + "子会话只能由控制台建，后台服务自己起不来。"), JsonOptions);
+                }
+
+                Volatile.Write(ref _startRequestedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                _log($"收到 start：当前 {_controller.State}，已请求控制台建会话");
+
+                return JsonSerializer.Serialize(new ResponseDto(true,
+                    $"已请求控制台建一个分身（当前状态 {_controller.State}）。"
+                    + "控制台在跑，十秒左右就会建好；用 status 看状态，"
+                    + "或者 agentdesk-cli ensure --timeout 40 等它起好。"), JsonOptions);
 
             case Commands.Environment:
                 return JsonSerializer.Serialize(_probe.Collect((int)_controller.ChildSessionId), JsonOptions);
@@ -637,7 +804,13 @@ internal sealed class IpcServer
                 var shotPath = OptionalString(arguments, "path")
                                ?? Path.Combine(_shotDirectory, $"agent-{DateTime.Now:HHmmssfff}.jpg");
                 var maxWidth = Int(arguments, "maxWidth");
-                return Forward(AgentCommands.Capture, new { path = shotPath, maxWidth });
+                // rect 是"只截这一块"；原样透传，Agent 自己裁。
+                var rect = arguments.ValueKind == JsonValueKind.Object
+                           && arguments.TryGetProperty("rect", out var rectArg)
+                           && rectArg.ValueKind == JsonValueKind.Object
+                    ? rectArg
+                    : (JsonElement?)null;
+                return Forward(AgentCommands.Capture, new { path = shotPath, maxWidth, rect });
 
             case Commands.AgentMove:
                 return Forward(AgentCommands.Move, new
@@ -653,6 +826,7 @@ internal sealed class IpcServer
                     y = Int(arguments, "y"),
                     button = arguments.TryGetProperty("button", out var button) ? button.GetString() : "left",
                     clicks = Int(arguments, "clicks") is 0 ? 1 : Int(arguments, "clicks"),
+                    verifyMs = Int(arguments, "verifyMs"),
                 });
 
             case Commands.AgentDrag:
@@ -697,7 +871,23 @@ internal sealed class IpcServer
                     Directory.CreateDirectory(directory);
                 }
 
-                File.Copy(from, to, overwrite: true);
+                // 用共享读打开：源文件常被记事本、预览器、别的编辑器一起拿着，
+                // File.Copy 遇到这种会直接 IOException，这里只要能读就行。
+                try
+                {
+                    using (var source = new FileStream(from, FileMode.Open, FileAccess.Read,
+                               FileShare.ReadWrite | FileShare.Delete))
+                    using (var target = new FileStream(to, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        source.CopyTo(target);
+                    }
+                }
+                catch (IOException exception)
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(false,
+                        $"复制失败：{exception.Message}。源文件可能被别的程序独占写，另存一份再试。"), JsonOptions);
+                }
+
                 return JsonSerializer.Serialize(
                     new ResponseDto(true, $"已投放 {new FileInfo(to).Length:N0} 字节 → {to}"), JsonOptions);
             }
@@ -741,6 +931,118 @@ internal sealed class IpcServer
                     wait = Int(arguments, "wait"),
                 });
 
+            case Commands.AgentUiaClick:
+                return Forward(AgentCommands.UiaClick, new
+                {
+                    name = OptionalString(arguments, "name"),
+                    automationId = OptionalString(arguments, "automationId") ?? OptionalString(arguments, "id"),
+                    window = OptionalString(arguments, "window"),
+                    type = OptionalString(arguments, "type"),
+                    index = Int(arguments, "index"),
+                    action = OptionalString(arguments, "action"),
+                });
+
+            case Commands.AgentWaitUia:
+                return Forward(AgentCommands.WaitUia, new
+                {
+                    name = OptionalString(arguments, "name"),
+                    automationId = OptionalString(arguments, "automationId") ?? OptionalString(arguments, "id"),
+                    window = OptionalString(arguments, "window"),
+                    type = OptionalString(arguments, "type"),
+                    timeoutMs = Int(arguments, "timeoutMs") is 0 ? 8000 : Int(arguments, "timeoutMs"),
+                    intervalMs = Int(arguments, "intervalMs") is 0 ? 250 : Int(arguments, "intervalMs"),
+                    disappear = arguments.TryGetProperty("disappear", out var disappear)
+                                && disappear.ValueKind == JsonValueKind.True,
+                });
+
+            case Commands.AgentCaptureAnnotated:
+            {
+                var annotatedPath = OptionalString(arguments, "path")
+                                    ?? Path.Combine(_shotDirectory, $"annotated-{DateTime.Now:HHmmssfff}.png");
+                return Forward(AgentCommands.CaptureAnnotated, new
+                {
+                    path = annotatedPath,
+                    maxWidth = Int(arguments, "maxWidth") is 0 ? 1280 : Int(arguments, "maxWidth"),
+                    window = OptionalString(arguments, "window"),
+                    limit = Int(arguments, "limit") is 0 ? 24 : Int(arguments, "limit"),
+                });
+            }
+
+            case Commands.AgentOcr:
+                return Forward(AgentCommands.Ocr, new
+                {
+                    path = OptionalString(arguments, "path")
+                           ?? Path.Combine(_shotDirectory, $"ocr-{DateTime.Now:HHmmssfff}.png"),
+                    find = OptionalString(arguments, "find"),
+                    window = OptionalString(arguments, "window"),
+                    pid = Int(arguments, "pid"),
+                    maxWidth = Int(arguments, "maxWidth") is 0 ? 1600 : Int(arguments, "maxWidth"),
+                    annotate = !(arguments.TryGetProperty("annotate", out var ocrAnnotate)
+                                 && ocrAnnotate.ValueKind == JsonValueKind.False),
+                });
+
+            case Commands.AgentWindow:
+                return Forward(AgentCommands.Window, new
+                {
+                    title = OptionalString(arguments, "title"),
+                    handle = arguments.TryGetProperty("handle", out var handle) ? handle.GetInt64() : 0,
+                    action = OptionalString(arguments, "action") ?? "activate",
+                    x = Int(arguments, "x"),
+                    y = Int(arguments, "y"),
+                    width = Int(arguments, "width"),
+                    height = Int(arguments, "height"),
+                });
+
+            case Commands.AgentKeepAwake:
+                return Forward(AgentCommands.KeepAwake, new
+                {
+                    enabled = !(arguments.TryGetProperty("enabled", out var awakeEnabled)
+                                && awakeEnabled.ValueKind == JsonValueKind.False),
+                    seconds = Int(arguments, "seconds"),
+                });
+
+            case Commands.PullFile:
+            {
+                // 子会话和主会话共用同一个文件系统，取文件就是复制回去；顺便核对确实取到了。
+                var from = OptionalString(arguments, "from");
+                if (string.IsNullOrWhiteSpace(from) || !File.Exists(from))
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(false, "子会话里的源文件不存在：" + from), JsonOptions);
+                }
+
+                var to = OptionalString(arguments, "to");
+                if (string.IsNullOrWhiteSpace(to))
+                {
+                    to = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                        "Downloads",
+                        Path.GetFileName(from));
+                }
+
+                var folder = Path.GetDirectoryName(to);
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    Directory.CreateDirectory(folder);
+                }
+
+                File.Copy(from, to, overwrite: true);
+                var info = new FileInfo(to);
+                return JsonSerializer.Serialize(new ResponseDto(true,
+                    $"已取回 {info.Length:N0} 字节 → {info.FullName}"), JsonOptions);
+            }
+
+            case Commands.Watchdog:
+            {
+                var watchdogOn = arguments.TryGetProperty("enabled", out var watchdogEnabled)
+                                 && watchdogEnabled.ValueKind == JsonValueKind.True;
+                var idle = Int(arguments, "idleSeconds");
+                ApplyWatchdog(watchdogOn, idle is 0 ? _watchdogIdleSeconds : idle);
+                return JsonSerializer.Serialize(new ResponseDto(true,
+                    watchdogOn
+                        ? $"看门狗已开：agent 静默 {_watchdogIdleSeconds} 秒且画面还在动，就把控制权交回人（并记审计）。"
+                        : "看门狗已关。"), JsonOptions);
+            }
+
             default:
                 return JsonSerializer.Serialize(new ResponseDto(false, "未知命令：" + command), JsonOptions);
         }
@@ -748,18 +1050,479 @@ internal sealed class IpcServer
 
     private string Forward(string agentCommand, object? arguments)
     {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            return _agent.Send(agentCommand, arguments);
+            var reply = _agent.Send(agentCommand, arguments, TimeoutFor(agentCommand, arguments));
+            watch.Stop();
+            Volatile.Write(ref _lastAgentRttMs, (int)watch.ElapsedMilliseconds);
+
+            if (agentCommand is AgentCommands.Capture or AgentCommands.CaptureAnnotated or AgentCommands.Ocr)
+            {
+                PruneShots();
+            }
+
+            return reply;
+        }
+        catch (AgentTimeoutException timeout)
+        {
+            watch.Stop();
+            _log($"转发 {agentCommand} 超时：{timeout.Message}");
+            BeginAgentRecovery(timeout);
+            return JsonSerializer.Serialize(new ResponseDto(false,
+                $"{CommandText.Describe(agentCommand)}（{agentCommand}）超过 {timeout.TimeoutMs / 1000.0:0.#} 秒没回，"
+                + "Agent 卡住了。已断开这条连接并在会话里重新拉起 Agent，大约 5 秒。"
+                + "先跑 status 看到「Agent 运行中」再继续；这条命令的结果拿不到了。"), JsonOptions);
         }
         catch (Exception ex)
         {
             _log($"转发 {agentCommand} 失败：{ex}");
+
+            // Agent 进程没了：连接是断的，命令会立刻失败，等不到超时。就地补一次重拉。
+            if (_controller.State == SessionState.Running
+                && ex is InvalidOperationException
+                && (ex.Message.Contains("没连进来", StringComparison.Ordinal)
+                    || ex.Message.Contains("连接已断开", StringComparison.Ordinal)))
+            {
+                BeginAgentRelaunch("Agent 掉线了（进程不在），正在会话里重新拉起");
+                return JsonSerializer.Serialize(new ResponseDto(false,
+                    "Agent 掉线了（进程不在），已经在会话里重新拉起，大约 5 秒。"
+                    + "过几秒再试；这条命令没有执行，别当成已经做完了。"), JsonOptions);
+            }
+
             // 参数错、状态不对这类，消息本身就是给人看的说明，别在前面糊一个异常类名。
             var text = ex is ArgumentException or InvalidOperationException or TimeoutException
                 ? ex.Message
                 : ex.GetType().Name + ": " + ex.Message;
             return JsonSerializer.Serialize(new ResponseDto(false, text), JsonOptions);
+        }
+    }
+
+    /// <summary>
+    /// 会话还活着、Agent 进程却没了：直接在这个会话里把 Agent 补回来。
+    /// 跟"卡住"不是一条路——卡住是命令超时才发现，掉线是连接直接断，必须单独兜住。
+    /// </summary>
+    private void EnsureAgentAlive()
+    {
+        if (_controller.State != SessionState.Running || _agent.Status().Connected)
+        {
+            return;
+        }
+
+        if (DateTime.UtcNow.Ticks < Volatile.Read(ref _agentRetryAfterTicks))
+        {
+            return;
+        }
+
+        BeginAgentRelaunch("Agent 掉线了（进程不在），正在会话里重新拉起");
+    }
+
+    /// <summary>重拉 Agent：只跑一份，成功后在状态里挂 4 秒"刚自动恢复"。</summary>
+    private void BeginAgentRelaunch(string note)
+    {
+        if (Interlocked.CompareExchange(ref _agentRecovering, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _agentRecoveryNote = note;
+        _log(note);
+
+        _ = Task.Run(async () =>
+        {
+            var recovered = false;
+            try
+            {
+                var relaunched = await _controller.RelaunchAgentAsync().ConfigureAwait(false);
+                _log(relaunched ? "已重新拉起 Agent，等它连回来" : "重新拉起 Agent 失败（会话可能已经不在了）");
+
+                for (var i = 0; i < 40; i++)
+                {
+                    await Task.Delay(500).ConfigureAwait(false);
+                    if (_agent.Status().Connected)
+                    {
+                        recovered = true;
+                        _log("Agent 已重新连入，恢复完成");
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log("自动重新拉起 Agent 失败：" + ex.Message);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _agentRecovering, 0);
+
+                if (recovered)
+                {
+                    _agentRecoveryNote = "刚自动恢复：Agent 掉线（进程不在），已重新拉起并连回";
+                    _ = Task.Delay(4000).ContinueWith(_ =>
+                    {
+                        if (_agentRecoveryNote?.StartsWith("刚自动恢复") == true)
+                        {
+                            _agentRecoveryNote = null;
+                        }
+                    }, TaskScheduler.Default);
+                }
+                else
+                {
+                    _agentRecoveryNote = null;
+                    // 没拉起来就别每次轮询都再撞一次，歇 30 秒。
+                    Volatile.Write(ref _agentRetryAfterTicks, DateTime.UtcNow.AddSeconds(30).Ticks);
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// 截图/OCR 每次都落一张 PNG，长期跑会无声吃满硬盘（实测 120 条命令涨 100 张、180 MB）。
+    /// 每写 20 张扫一次目录：只留最近 200 张、总量 300 MB 以内，多的从最旧的删。
+    /// </summary>
+    private void PruneShots()
+    {
+        if (Interlocked.Increment(ref _shotWrites) % 10 != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var dir = new DirectoryInfo(_shotDirectory);
+            if (!dir.Exists)
+            {
+                return;
+            }
+
+            var files = dir.GetFiles().OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+            var total = files.Sum(f => f.Length);
+            const long limit = 300L * 1024 * 1024;
+
+            // 每 10 张才清一次，所以要给下一批留出余量：收到 190，目录里任何时候都超不过 200。
+            const int keep = 190;
+
+            for (var i = files.Count - 1; i >= 0; i--)
+            {
+                // 删掉第 i 个之后，还剩 i 个：两个条件都不超了就收手。
+                if (i < keep && total <= limit)
+                {
+                    break;
+                }
+
+                total -= files[i].Length;
+                try
+                {
+                    files[i].Delete();
+                }
+                catch (Exception)
+                {
+                    // 正被别的程序读着（agent 在看图），下一轮再删。
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log("清理截图目录失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 单条命令等多久算卡住。默认 8 秒，shell --wait N 按 N+5 秒算（它本来就要等进程退出）。
+    /// AGENTDESK_CMD_TIMEOUT_MS 可以整体调小，排障和压测时用。
+    /// </summary>
+    private static int TimeoutFor(string agentCommand, object? arguments)
+    {
+        var configured = Environment.GetEnvironmentVariable("AGENTDESK_CMD_TIMEOUT_MS");
+        var fallback = int.TryParse(configured, out var custom) && custom >= 200 ? custom : 8000;
+
+        if (agentCommand == AgentCommands.Shell && arguments is not null)
+        {
+            var wait = arguments.GetType().GetProperty("wait")?.GetValue(arguments) as int?;
+            if (wait is > 0)
+            {
+                return Math.Min(wait.Value + 5000, 180_000);
+            }
+        }
+
+        return fallback;
+    }
+
+    /// <summary>
+    /// Agent 卡死后的自愈：结束卡住的旧进程 → 在当前会话里重新拉起 Agent → 等它连回来。
+    /// 只跑一份，恢复期间其它命令会立刻拿到"Agent 没连入"，不会再各等 8 秒。
+    /// </summary>
+    private void BeginAgentRecovery(AgentTimeoutException timeout)
+    {
+        if (Interlocked.CompareExchange(ref _agentRecovering, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _agentRecoveryNote = $"Agent 卡在「{timeout.Command}」（{timeout.TimeoutMs / 1000.0:0.#} 秒没回），"
+                             + "已断开连接，正在重新拉起";
+        _log(_agentRecoveryNote);
+
+        _ = Task.Run(async () =>
+        {
+            var recovered = false;
+            try
+            {
+                // 卡死的旧进程先结束：它多半还在 UIA 里死等，留着会一直占着子会话的输入队列。
+                if (timeout.AgentPid > 0)
+                {
+                    try
+                    {
+                        using var stuck = System.Diagnostics.Process.GetProcessById(timeout.AgentPid);
+                        stuck.Kill();
+                        _log($"已结束卡住的 Agent 进程 pid={timeout.AgentPid}");
+                    }
+                    catch (Exception ex)
+                    {
+                        _log($"结束旧 Agent 进程失败（可能已退出）：{ex.Message}");
+                    }
+                }
+
+                var relaunched = await _controller.RelaunchAgentAsync().ConfigureAwait(false);
+                _log(relaunched ? "已重新拉起 Agent，等它连回来" : "重新拉起 Agent 失败（会话可能已经不在了）");
+
+                for (var i = 0; i < 40; i++)
+                {
+                    await Task.Delay(500).ConfigureAwait(false);
+                    if (_agent.Status().Connected)
+                    {
+                        recovered = true;
+                        _log("Agent 已重新连入，恢复完成");
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log("自动恢复 Agent 失败：" + ex.Message);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _agentRecovering, 0);
+
+                // 重拉一个进程通常只要半秒，而控制台一秒才轮询一次：note 立刻清掉，
+                // 界面上一闪都看不见，人只会觉得"刚才怎么没反应"。成功时把结果多挂 4 秒。
+                if (recovered)
+                {
+                    _agentRecoveryNote = $"刚自动恢复：Agent 卡在「{timeout.Command}」"
+                                         + $"（{timeout.TimeoutMs / 1000.0:0.#} 秒没回），已重新拉起并连回";
+                    _ = Task.Delay(4000).ContinueWith(_ =>
+                    {
+                        if (_agentRecoveryNote?.StartsWith("刚自动恢复") == true)
+                        {
+                            _agentRecoveryNote = null;
+                        }
+                    }, TaskScheduler.Default);
+                }
+                else
+                {
+                    _agentRecoveryNote = null;
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// 看门狗：agent 静默但画面在被改，说明有人在动界面。每隔几秒比一次画面指纹，
+    /// 连续两次不一样就认为"有人在操作"，把控制权交回人 120 秒并记一条审计。
+    /// <para>
+    /// 关的时候完全不起定时器，不占 CPU、不抓帧。
+    /// </para>
+    /// </summary>
+    private void ApplyWatchdog(bool enabled, int idleSeconds)
+    {
+        _watchdogIdleSeconds = Math.Clamp(idleSeconds, 15, 3600);
+        _watchdogEnabled = enabled;
+
+        _watchdogTimer?.Dispose();
+        _watchdogTimer = null;
+
+        if (!enabled)
+        {
+            _watchdogNote = null;
+            Volatile.Write(ref _watchdogHoldUntilTicks, 0);
+            _log("看门狗已关");
+            return;
+        }
+
+        _watchdogNote = null;
+        Volatile.Write(ref _watchdogHoldUntilTicks, 0);
+        _log($"看门狗已开：静默 {_watchdogIdleSeconds} 秒后开始比对画面");
+        _watchdogTimer = new System.Threading.Timer(_ => WatchdogTick(), null,
+            TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    private void WatchdogTick()
+    {
+        if (!_watchdogEnabled || Interlocked.Exchange(ref _watchdogBusy, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            // 刚交回过人，人正在操作，画面当然在动。冷却期内不再判定，
+            // 否则 5 秒一个 tick 会把接管时间无限续下去，审计也被刷满。
+            if (Volatile.Read(ref _watchdogHoldUntilTicks) > DateTime.UtcNow.Ticks)
+            {
+                return;
+            }
+
+            // 最近有命令在跑，说明 agent 还在干活，不用管。
+            long lastCommandAt;
+            lock (_activityGate)
+            {
+                lastCommandAt = _lastCommandAt;
+            }
+
+            var idleMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - lastCommandAt;
+            if (idleMs < _watchdogIdleSeconds * 1000L)
+            {
+                return;
+            }
+
+            if (!_agent.Status().Connected)
+            {
+                return;
+            }
+
+            var shot = Path.Combine(_shotDirectory, "watchdog.jpg");
+            // 抓帧只等 1.5 秒：看门狗是背景任务，不能为了比两帧把命令通道占住 8 秒。
+            try
+            {
+                _ = _agent.Send(AgentCommands.Capture, new { path = shot, maxWidth = 480 }, 1500);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            var firstHash = File.Exists(shot) ? Hash(shot) : null;
+            Thread.Sleep(1200);
+
+            try
+            {
+                _ = _agent.Send(AgentCommands.Capture, new { path = shot, maxWidth = 480 }, 1500);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            var secondHash = File.Exists(shot) ? Hash(shot) : null;
+            if (firstHash is null || secondHash is null || firstHash == secondHash)
+            {
+                return;
+            }
+
+            // 画面在自己动，而 agent 没在下命令：交回给站在屏幕前的人。
+            Volatile.Write(ref _ownerUntilTicks, DateTime.UtcNow.AddSeconds(120).Ticks);
+            Volatile.Write(ref _watchdogHoldUntilTicks, DateTime.UtcNow.AddSeconds(120).Ticks);
+            _ownerReason = "看门狗：agent 静默但画面在变";
+            var raised = BringConsoleToFront();
+            _watchdogNote = $"刚触发（{DateTime.Now:HH:mm:ss}）：agent 静默 {idleMs / 1000} 秒，画面仍在变，已交回人 120 秒"
+                            + (raised ? "，已把控制台叫到前台" : "，但没能把控制台叫到前台（可能被别的窗口占着焦点）");
+            _log(_watchdogNote);
+            _audit.Write("看门狗", Commands.Watchdog, "{\"reason\":\"agent 静默但画面在变\"}", true, _watchdogNote, 0);
+        }
+        catch (Exception ex)
+        {
+            _log("看门狗检查失败：" + ex.Message);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _watchdogBusy, 0);
+        }
+    }
+
+    private static string? Hash(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(stream));
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------ 把控制台叫到前台
+
+    private const int SwShow = 5;
+    private const int SwRestore = 9;
+
+    private delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder text, int maxCount);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int maxCount);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr window, int command);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    /// <summary>
+    /// 控制台窗口是 WPF 的 <c>HwndWrapper[…]</c>、标题固定叫 AgentDesk。
+    /// 不能用 Process.MainWindowHandle：窗口收进托盘后它是 0。
+    /// </summary>
+    private static bool BringConsoleToFront()
+    {
+        try
+        {
+            var found = IntPtr.Zero;
+            EnumWindows((window, _) =>
+            {
+                var className = new StringBuilder(256);
+                GetClassName(window, className, className.Capacity);
+                if (!className.ToString().StartsWith("HwndWrapper", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                var title = new StringBuilder(256);
+                GetWindowText(window, title, title.Capacity);
+                if (title.ToString() != "AgentDesk")
+                {
+                    return true;
+                }
+
+                found = window;
+                return false;
+            }, IntPtr.Zero);
+
+            if (found == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (IsIconic(found))
+            {
+                ShowWindow(found, SwRestore);
+            }
+
+            ShowWindow(found, SwShow);
+            return SetForegroundWindow(found);
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 

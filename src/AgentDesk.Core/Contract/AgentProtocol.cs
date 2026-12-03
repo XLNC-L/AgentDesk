@@ -46,6 +46,22 @@ public static class AgentCommands
 
     /// <summary>在子会话里启动一个程序。参数：<c>{"path":"notepad.exe","arguments":""}</c></summary>
     public const string Shell = "shell";
+
+    /// <summary>按控件点击（UIA invoke/toggle/select，退回坐标）。参数：<c>{"name":"保存","automationId":"","window":"","type":"","index":0,"action":"auto"}</c></summary>
+    public const string UiaClick = "uia-click";
+
+    /// <summary>等控件出现/消失。参数：<c>{"name":"保存","automationId":"","window":"","timeoutMs":8000,"intervalMs":200,"disappear":false}</c></summary>
+    public const string WaitUia = "wait-uia";
+
+    /// <summary>截图并在图上给可操作控件编号。参数：<c>{"path":"...","maxWidth":1280,"window":"","limit":24}</c></summary>
+    public const string CaptureAnnotated = "capture-annotated";
+    public const string Ocr = "ocr";
+
+    /// <summary>管窗口。参数：<c>{"title":"记事本","action":"activate|maximize|minimize|restore|close|move","x":0,"y":0,"width":0,"height":0}</c></summary>
+    public const string Window = "window";
+
+    /// <summary>保持唤醒。参数：<c>{"enabled":true,"seconds":0}</c>，seconds=0 表示一直保持。</summary>
+    public const string KeepAwake = "keep-awake";
 }
 
 /// <summary>Agent 通道端点（端口 + 令牌），写入 <c>%LOCALAPPDATA%\AgentDesk\agent.endpoint</c>。</summary>

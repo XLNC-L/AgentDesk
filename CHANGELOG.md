@@ -6,6 +6,17 @@
 
 ### Added
 
+- 单实例：`Local\AgentDesk.Console.Single` 互斥 + `Activate`/`Ack` 一对命名事件。第二个控制台起来时先敲门，老实例回话并把自己（最小化 / 收在托盘 / 被 Win32 藏起来都算）亮到前台，敲门的人立刻退出。互斥由独立的 `SingleOwner` 线程持有，不归 UI 线程——界面卡死时还要能把它交出去
+- 界面心跳看门狗：轮询每转一圈给 `_uiBeat` 加一，后台线程每 2 秒只看这个数动没动。**不用 `Dispatcher.BeginInvoke` 探针**——实测界面线程挂起时它正握着 Dispatcher 的锁，探针连投递都堵住，看门狗跟着一起僵（第一版就栽在这）。心跳停 5 秒记一条警告，停满 60 秒自动重开一个自己；重开前先 `ReleaseForRestart` 让出互斥，重开后用 `TerminateProcess` 收掉自己（`Environment.Exit` 在界面线程被挂起时会一直等，老进程能拖到线程恢复才消失）
+- 自动重开有防循环：`%LOCALAPPDATA%\AgentDesk\last-auto-restart.txt`，10 分钟内只重开一次，之后只记日志
+- 自动重开会去掉 `--manual`：回来了直接接上会话，不再要人点一次「启动并连接」
+- 画面体检：轮询里每秒检查「该显示画面但格子在 0 尺寸 / 被隐藏」的状态，连续 3 轮先重排（`InvalidateMeasure` + `UpdateSurfaceLayout` + `QueueSettle`），连续 8 轮还救不回来就把画面控件重建再连一次；另外每 60 秒落一条 `[体检] 状态/画面/窗口/格子/遮罩/内存/句柄` 快照，白屏再来时能对着时间点看
+- 自绘界面兜底 OCR：`ocr`（`--window` / `--find` / `--out` / `--no-annotate`）用系统自带 `Windows.Media.Ocr`（简体中文语言包）认屏幕上的字，返回每行文本与**桌面坐标**，另出画框标注图；`find --text "登录" [--click]` 一步定位并点击，全程不猜坐标。CLI、MCP（`agentdesk_ocr` / `agentdesk_find_click`）、HTTP 三面同源
+- Agent 项目 TFM 升到 `net8.0-windows10.0.19041.0` 以使用 WinRT OCR；`AgentDesk.Agent.exe` 输出目录随之带版本号，Host 的 `ResolveAgentPath` 改为按 `net8.0-windows*` 前缀取最新，避免改 TFM 后悄悄指向旧 exe（症状是新命令一直报"未知命令"）
+- OCR 结果清洗：小于 8×6 的框、竖排细条（滚动条纹理误识别）直接丢弃；两个汉字之间的空格合并（"查 看" → "查看"）
+- 同名窗口优先取前台那个；`find` 没命中且目标窗口不在前台时，回执直接提示"被挡住的地方认不到，先 window --action activate"
+- `ocr` / `find` 支持 `--pid N`：播放器、编辑器这类标题跟着内容变的窗口（歌名、文件名）按进程认，比标题可靠；MCP 的同名参数一并透出
+- OCR 近似匹配：一个字认错时（`免费` 认成 `免彗`、`文件` 认成 `文侔`）先精确找，找不到再逐字滑动比对退一步命中，回执明确写"没有一字不差的命中，认成「…」"，`matches[].approximate` / `confidence` 一并给调用方判断
 - `agentdesk-cli`：给外部 agent 用的命令行入口（`src/AgentDesk.Cli`，产物 `agentdesk-cli.exe`）。子命令 `status` / `capture` / `click` / `move` / `wheel` / `type` / `key` / `windows` / `shell` / `start` / `logoff` / `shutdown` / `watch` / `block` / `env`，参数名与 IPC 命令一一对应
 - CLI 的 `--client "名字"`（或环境变量 `AGENTDESK_CLIENT`）：外部 agent 自报家门，控制台顶部显示"谁在操作"
 - 调用方自动识别（`ClientDetector`）：显式参数 → `AGENTDESK_CLIENT` → 环境变量指纹（`CLAUDECODE` / `CLAUDE_CODE_*` / `CODEX_*` / `CURSOR_*` / `CLINE_*` / `WINDSURF_*` / `TRAE_*` / `CODEBUDDY_*` / `AIDER_*` / `GEMINI_CLI` / `OPENCODE` / `KIRO_*`）→ 父进程链进程名（`claude` / `codex` / `Cursor` / `Windsurf` / `Trae` / `Qoder` / `Antigravity` / `CodeBuddy` / `Kiro` / `Aider` / `gemini` / `opencode` / `copilot`，`node`、`python`、`pwsh`、`Code.exe` 这类壳子跳过往上找）
@@ -60,10 +71,34 @@
 - 托盘菜单位置按光标自己算（`AbsolutePoint` + 越界上翻），不再依赖主窗口做参照——主窗口收进托盘后 `MousePoint` 会偶尔把菜单甩到屏幕左上角
 - 菜单里的状态行不再把抓帧（`agentCapture` / `capture`）说成「正在截屏」，按空闲显示
 - `capture` 返回里带尺寸：`图 1280x720，桌面 2560x1440（缩放 0.5）`，并明说"图上坐标 ×2 才是 `--x/--y`"；`--json` 额外给 `width` / `height` / `desktopWidth` / `desktopHeight` / `scale`，MCP / HTTP 调用方不必自己猜缩放关系
+- 点击/拖拽前先保焦点（`NativeInput.EnsureForegroundAt`）：`WindowFromPoint` + `GetAncestor(GA_ROOT)` 认出落点窗口，和前台不是同一个就 `AttachThreadInput` 后 `BringWindowToTop` + `SetForegroundWindow`，停 120 ms 再发键鼠。mmc 这类程序第一次点在非前台窗口上只会"激活窗口"，那次点击被吃掉，点菜单得点两次——现在一次就中
+- **agent 自己拉起分身**：`start` 在没有可用会话时不再一口回绝，而是把请求挂进 `status.startRequestedAtUnixMs`；控制台轮询看到就等价于点一次「启动并连接」（注销过的状态会先重启 Host 再建会话），建好后自动清零。实测注销后 `agentdesk-cli start` → `ensure` 8.5 秒拿到就绪。子会话只能由带 mstscax 的控制台用 `ConnectToChildSession` 建，所以前提是控制台在跑（收在托盘里也算）；控制台完全没开时请求没人接，`status` 会一直停在旧状态
+- `agentdesk-cli status` 的会话行改成「分身会话 32（Windows 会话号：…）」，先说清这是"这台机器上给分身单独开的那个登录会话"，不是进程号
+- **永久管理员权限（设置 → 权限，默认关）**：勾上并保存会建一个登录触发的计划任务 `AgentDesk-Elevated`（`LogonTrigger` + `RunLevel=HighestAvailable` + `InteractiveToken`，动作是 `AgentDesk.exe --from-task`），之后开机登录即管理员，双击 exe、从托盘还原也走这条任务静默换成管理员身份重开（新进程带 `--from-task` 标记，旧进程退出），一次 UAC 都不弹；取消勾选并保存会把任务删掉。没管理员权限时勾选不硬来——弹「要先有管理员权限」，勾选退回关闭，绝不留"设置写着开、系统里没任务"的半开状态；建/删任务失败也一样退回并说明原因。不做 manifest `requireAdministrator`，那个是每次启动都弹 UAC
+- 关机重启前无法直接验证"登录触发"，但任务定义可从 `schtasks /Query /TN AgentDesk-Elevated /XML` 直接核对；实测手动 `Run` 与双击启动两条路径都能静默提权（新进程拒绝普通权限结束，`desktop.log` 无"未提权"记录）
 
 ### Changed
 
+- **设置里的解释全挪到悬停提示**：「省内存」「权限」「AI 接入」三节下面原来是常驻的说明段落，把抽屉撑得要滚好几屏。现在标题和选项上都挂悬停提示，一屏就能看完所有开关；文字一句没丢，只是要鼠标放上去才显示
+
 - 标题栏左上角的应用图标放大到 30 px（原 16），标题字号 15，并按字形中线把标题上提 4 px，图标与文字的视觉中线对齐（TextBlock 按文本框居中会比图标低 4 px）
+
+### Fixed
+
+- **控制台没开时 `start` 假装成功**：`start` 原来不管有没有人接单都回"已请求控制台建一个分身"并写 `startRequestedAtUnixMs`，`ensure` 于是白等十几秒才失败。现在 Host 记住控制台最后一次轮询的时间（控制台每秒问一次 `status`），超过 5 秒没人问就回「控制台没在跑，这条请求没人接」并**不写**挂号字段，CLI 退出码 1；`ensure` 遇到这条直接收手，从 12 秒空转变成 0.1 秒报错。刚被控制台重启起来的 Host 还没被轮询过（时间戳是 0）时给 2.5 秒等第一轮，不会误报
+- **在启动态重复 `start` 把 RDP 控件按 0 ms 重建，画面卡两分钟**：Host 侧遇到 `Enabling` / `Connecting` / `WaitingForSession` / `Ready` / `Launching` 直接回「会话正在启动中，别重复请求」，不再挂号；控制台侧再加两道闸——这些状态不接管、距上次建会话不到 5 秒不接管。实测连发 3 次 `start` 只建一次会话，`ensure` 8.5 秒就绪，`RDP 连接失败` 0 条（原来 20+ 条）
+- **建会话时 `ensure` 误报「后台服务没在运行」**：重建会重启 Host，端点文件有一两秒空档，原来这一瞬间的连接失败直接算失败退出。现在 CLI 发命令前先等 1.6 秒（`ensure` 等 2.5 秒），`ensure` 循环里把"端点文件不在 / Host 未运行"当成"正在重启"继续等，连续 10 秒才判死
+- **`--anonymous` 被父进程链指纹盖掉**：显式说了不署名、结果还是被认成 DeepSeek。现在 `--anonymous` 优先级最高（压过 `--client` 以外的一切自动识别），`whoami` 也照这个口径回答
+- **`type` 在窗口不在前台时"静默成功"**：原来不管字落到哪儿都回「已输入文本」。现在回执带落点——正常是「已输入 4 个字符 → 「控制面板」」，前台是桌面/没有焦点窗口时明说「大概率一个字都没进去，先 `window --action activate`」，不再让 agent 以为自己写进去了
+- **顶栏那行字太长，把右边五个按钮挤到窗口外**：标题栏中间原本是一条不限宽的文字，碰上「被拒：注销会话（19 秒前，注销会把子会话立刻关掉：里面所有窗口、没保存的文件、agent 手上的上下文全没了。）」这种长句，会一路顶到窗口右侧，按钮被压住甚至挤出窗口。现在拆成两层：顶栏只留「DeepSeek · 被拒：注销会话（1 秒前）」，被拒的完整原因挪到悬停提示里；文字加 `MaxWidth` + 省略号，并按窗口宽度实时收放（1300 宽给 340 px，900 宽收到 96 px），按钮区宽度不再被文字抢走
+- **计划任务建不起来（做「永久管理员权限」时踩的三个连环坑）**：① `Triggers.Create(1)` 是 `TASK_TRIGGER_TIME`（只在某天某时跑一次），登录触发是 `9`，写错就成了"一次性任务"，开机根本不触发；② 登录触发器不给 `StartBoundary` 会报 `(10,8):StartBoundary` 注册失败，补今天零点；③ `ILogonTrigger.UserId` 在 23H2 上晚绑定写不进去（`'System.__ComObject' does not contain a definition for 'UserId'`），改成写不进去就放过（任务主体仍是当前用户，功能不受影响）并记一行日志，不再让整次安装失败
+- **控制中心点了「注销会话」就一直转圈**：两个叠在一起的原因。① `logoff` 被危险动作准入拦下（`DangerPolicy` 把掀会话归在危险档），控制台发请求时没带 `allowDangerous`，于是 Host 每次都回「拒绝」，一段代码都没执行；② 顶栏那句「正在注销会话」读的是"最近一条命令名"，被拒之后这条命令还挂在那儿，看上去就像永远不会结束。现在确认框里点过「注销」就等于显式同意，控制台带上 `allowDangerous` 发请求；`Logoff()` 只发注销请求、自己 200 ms 轮询最多 15 秒（`WTSLogoffSession(wait:true)` 碰上不肯退的程序要等几十秒，期间状态不翻转，画面就一直"正在连接"），超时也按已注销处理并在日志写明；注销期间控制台不再抢连画面。实测点完 1 秒内翻成「已注销」，卡片当场换成「桌面分身已注销」，会话号显示「无」
+- **被拒的命令仍显示「正在注销会话」（顶栏说实话）**：`status` 新增 `lastRefusal` / `lastRefusalAtUnixMs` / `lastRefusalReason`，顶栏对更新的拒绝记录改说「被拒：注销会话（3 秒前，注销会把子会话立刻关掉…）」，不再假装后台正忙
+- **换成 DeepSeek 之后控制台顶部还挂着旧名字**：① `ClientDetector` 原来把环境变量 `AGENTDESK_CLIENT` 放在最高优先级，测试时写死的「验证Agent」把真实调用方盖掉了——现在改成 `--client` > 环境变量指纹 > 父进程链 > `AGENTDESK_CLIENT`（只作兜底，`Source` 里会写明"没采用环境变量 AGENTDESK_CLIENT=「X」"），并补 `DEEPSEEK_*` / `CODEX_CLI` / `QWEN_CODE` / `IFLOW_*` 指纹与 `deepseek*` / `qwen` 进程名；② Host 原来对只读命令（`status` / `windows` / `ocr` / `capture` / `uia`…）**不记调用方名字**，agent 只看不点就永远显示「AgentDesk Agent」——现在只读命令也记（控制台自己发的不记）。实测 `DEEPSEEK_CLI_ROOT` 在场时顶栏显示「DeepSeek · 正在查窗口」
+- **Agent 进程被结束/崩溃后不会自愈**：原来只有"命令超时"会触发重拉，掉线时命令是立刻失败，永远等不到超时，`status` 还照旧显示"Agent 运行中"。现在 `status` 轮询时发现"会话 Running 但 Agent 没连上"就在会话里补拉一次（失败歇 30 秒再试，不连环重启），转发命令遇到"没连进来 / 连接已断开"也会顺手重拉并在回执里说明"这条命令没有执行"。实测强杀 Agent 三次，1.4 秒内自动连回、随后 `windows` 正常
+- **截图目录无限增长**：截图/OCR 每次落一张 PNG 且从不清理（实测 120 条命令涨 100 张、190 MB）。现在每写 10 张扫一次目录，收到最近 190 张（给下一批留余量，目录里任何时候不超过 200 张）且总量 300 MB 内，超出从最旧的删；实测 543 个 / 190 MB → 206 个 / 8 MB
+- **`find --click` 点错位置（点「文件」却点开「编辑」）**：菜单栏「文件 编辑 查看」常被 OCR 并成一行，原来取整行中点，落在第二个菜单项上。命中粒度下沉到词：`OcrText` 带上 `line.Words` 的逐词矩形，按去空格后的字符序列定位子串，取命中字符覆盖的词框并集当点击框；回执新增 `matched`（真正对上的那几个字，`text` 仍是整行），命中的坐标/宽高也改成子框。实测控制台菜单「文件」：整行 x=2 宽 173，命中框 x=26 宽 24，点下去弹出的是「文件」菜单
+- **目标窗口不在前台时 `find` 只字不提、`find --click` 照样点**：抓到的像素其实属于压着它的窗口，点下去会落到别人身上。现在命中时也把「⚠ 目标窗口不在前台」放在回执**首行**；`find --click` 增加前台守卫——不在前台就拒点并给三条出路，`--auto-activate` 先 `window --action activate` 再重认一遍重点（MCP 的 `agentdesk_find_click` 对应 `autoActivate`），`--force` 才在当前位置硬点
 
 ### Added（历史阶段）
 - P0 骨架：`Core` / `Session` / `Host` / `Agent` / `App` 五层结构
@@ -108,18 +143,50 @@
 - 感知层三件套：`agentdesk-cli uia` 导出 UIA 控件树（类型/名字/矩形/可用动作，整桌面 123 ms、单窗口 54 ms）；`wait` 按窗口出现、窗口消失、会话状态或画面稳定等待，条件满足立刻返回；`diff` 抓图并和基准逐像素比较，给出变化比例与变化矩形
 - Agent 新增 `uia` 命令（`AgentOps.DumpUia`）：ControlView 遍历、深度/节点数上限、6 秒硬超时，控件中途消失按跳过处理；Agent 为拿 UIAutomationClient 打开 `UseWPF`（不建任何窗口）
 - Host 新增 `agentUia` 转发，并列入只读白名单（查控件树不会把"谁在操作"改成调用方）
+- 设置新增「省内存」分组：`ReleaseSurfaceOnTray`（收进托盘 60 秒后释放画面控件，默认关）。会话连着 Private 412 MB，托盘待满一分钟释放后 306 MB；从托盘回来自动重建重连，约 1 秒。同组注明「会话分辨率降到 1280×720 还能再省 70 MB」，不藏着调优办法
+- 关闭行为「退出并注销分身」：点 X 时如果选它，先注销子会话再关控制台，不留后台进程
+- 提权重启带 `--manual`：新进程起来先停在「等你点启动」，不自己接管会话；agent 自己动手了（Host 收到命令）才放行
+
+- 给 agent 用的一层"更准的手和眼"，一次补齐 12 项：
+  - `click --verify [--verify-ms 1500]`：点完盯住画面（64×36 灰度指纹比对），回"300 ms 内变了 2.7%，点生效了"或"1200 ms 没动，可能没点中/被挡/按钮是灰的"
+  - `wait --uia "保存" [--automation-id id] [--gone]`：等控件出现或消失，Agent 内部轮询，命中即返回（实测"新建"菜单 92 ms）
+  - `uia-click --name "文件" [--automation-id] [--window] [--type] [--index] [--action auto|invoke|toggle|select|expand|collapse|click]`：按控件自己的模式点，不依赖坐标；不支持模式才退回点中心
+  - `ensure [--timeout 40]`：幂等就绪检查（Host 在跑、会话在、Agent 已连），已就绪 0 秒返回
+  - `pull --from … --to …`：把子会话里的文件取回本机，默认落到「下载」，系统目录需要 `--allow-dangerous`
+  - `capture --rect "x,y,w,h"`：只截一块（实测 800×500 输出就是 800×500）；`annotated` / `capture --annotated`：在图上给可操作控件画红框编号，同时回一份带桌面坐标的清单（窄按钮的编号单双号上下错开，不再挤成一团）
+  - `type --secret`：正文不进 `audit.jsonl`/`host.log`，审计里只留 `***（13 字符，未入日志）`
+  - `window --title … --action activate|maximize|minimize|restore|close|move`：切前台、最大化、最小化、还原、关闭、移动
+  - `record --out task.json` / `replay --in task.json`：从标准输入录一串命令并逐条执行，回放时按序重跑（遇错停，`--continue-on-error` 跑完）
+  - `keep-awake [--for 600] | --off`：`SetThreadExecutionState` 保持唤醒，可定时自动恢复
+  - `watchdog [--idle 180] | --off`：agent 静默但画面仍在变 → 自动把控制权交回人 120 秒并记审计（实测静默 75 秒触发，状态行显示原因）
+  - `status` 增加性能行：Host 占用 MB、Agent 往返 ms、上一条命令 ms、看门狗状态
+  这 12 项同时挂到 IPC（`agentUiaClick` / `agentWaitUia` / `agentCaptureAnnotated` / `agentWindow` / `agentKeepAwake` / `pullFile` / `watchdog`）、HTTP `/api/<命令>` 与 MCP 工具（`agentdesk_uia_click` / `agentdesk_wait_uia` / `agentdesk_pull_file` / `agentdesk_window` / `agentdesk_keep_awake` / `agentdesk_watchdog` / `agentdesk_annotated` / `agentdesk_capture_rect`）
+
 ### Changed
 
 - 鼠标事件不再在窗口过程里同步建连：旧实现每条移动都 `new TcpClient()` + 等回执，把 RDP 绘制线程一起卡住
+- `IpcClient.IsHostRunning` 先查本机监听表再决定连不连：`TcpClient.Connect` 到没人监听的环回端口要等一次 SYN 超时（实测 2047 ms），而控制台一秒轮询一次、点启动时还要同步探一次。改成查表后同一次探测 2 ms
+- 点「启动并连接」全程不再阻塞 UI 线程：先 `UpdateLayout` + 让出一帧、等 140 ms 让转圈转起来，再建 RDP 控件（实测 49~52 ms）；`StartHostAsync` 里探端点、翻目录找 exe、Shell 拉起进程全部丢线程池（探测 2 ms / 找文件 0~1 ms / 拉起 35 ms）。点击到出首帧 145 ms，1.9 s 连上画面
+- 没提权时不再一打开就弹权限层、也不再整块换成「缺少管理员权限」的卡：界面照常显示空状态卡，点「启动并连接」才弹权限说明（连同 UAC 也推迟到用户点「以管理员身份启动」）
+- 卡片的诊断行读缓存的后台服务状态（`_hostOnline`），不在 UI 线程上再探一次端点
 - IPC 服务端从"一条连接一条命令"改为"一条连接连续多条命令"，并支持 `noReply`（高频输入不回执，省掉发送端读缓冲和一趟往返）
 - 高频输入命令（`agentMove` / `agentWheel`）不再逐条落 host.log，避免同步文件写成为瓶颈
 
 ### Removed
 
+- 「16 位色深」「关闭远端壁纸和主题」两个省内存开关：实测对本地子会话的 mstscax 画面缓冲几乎没影响（32 位 406.5 MB vs 16 位 401.8 MB；`PerformanceFlags=0x2F` 设上并读回 47，子会话壁纸照画），不做成按了没用的开关
 - 抓帧预览链路（`CaptureOnceAsync` / 交替覆盖两张图 / 帧号与帧耗时统计）——画面改由 RDP 原生渲染
 
 ### Fixed
 
+- 控制台显示的不是实际 agent 的名字（例如该显示 Trae 却显示"验证Agent"）：提示词里写死了 `--client "验证Agent"`，显式署名又优先于自动识别。提示词改成"先 whoami、认不出才署名"，并让 CLI / MCP 共用同一个识别器（MCP 不再一律显示"MCP 客户端"）；进程名支持品牌前缀匹配（Trae / Trae CN / TraeHelper 都算 Trae）
+- 不带参数的动手指令（`start` / `logoff` / `shutdown`）会抛 `InvalidOperationException: requires an element of type 'Object'`：IPC 把"没有参数"传成 JSON `null`，审计序列化时在 `null` 上调 `TryGetProperty`。Dispatch 入口统一把 `null` 归一化成 `Undefined`，`SanitizedArguments` 同步兜底
+- `ensure` 在会话未就绪时连带报同一个异常：根因同上，现在回执是"会话当前是 LoggedOff，没法在这里重建 + 下一步怎么做"
+- `push` 在源文件被记事本/预览器占用时直接 `IOException`：改为 `FileShare.ReadWrite | Delete` 共享读复制，失败时给出可操作的说明
+- `window` 按标题找到多个同名窗口时动错对象：现在优先当前前台那个，回执带上 `handle=0x…` 与"同标题有 N 个"，要精确就 `--handle`
+- `watchdog` 触发后每 5 秒重复交回、重复写审计（`--idle 15` 却在 35 秒才开始、之后一直续期）：触发后加 120 秒冷却，实测 15 秒命中且只记 1 条
+- 标注图拍完却没有红框：`new Bitmap(路径)` 会锁住文件，再 `Save` 回同一路径必失败。改成先读进内存再画
+- `click --verify` 的 `verifyMs` 和 `capture --rect` 的 `rect` 在 Host 转发时被丢掉（命令收不到参数，看起来像"开关没生效"）
 - 子会话在 Host 不知情时被注销，状态却一直显示 Running：Host 每 3 s 健康检查，失联即回落 `Failed`
 - 点了「启动后台服务」后卡片一直停在"后台服务未运行"：改为每 2 s 轮询，`Running` + Agent 已连入才开预览
 - 会话刚建、Agent 还没连入时抓帧失败会把预览直接停掉：改为连续失败 8 次才收手

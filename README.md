@@ -1,12 +1,53 @@
-# AgentDesk
+<p align="center">
+  <img src="docs/images/logo.png" width="96" alt="AgentDesk">
+</p>
 
-让 AI agent 在后台操作 Windows，**不抢前台焦点、不抢鼠标键盘，同时可实时观察**。
+<h1 align="center">AgentDesk</h1>
 
-Windows 只有一个交互桌面（一个输入队列），所以"让路"在应用层是做不到的。AgentDesk 走的是系统层隔离：给 agent 一个**真正的 Windows 子会话**（child session），它有自己的屏幕、指针和焦点队列，agent 在里面用真实的 `SendInput` 操作，主桌面完全不受影响。
+<p align="center">
+  <b>给 AI 一个单独的 Windows 桌面：它在那里点鼠标、打字、看屏幕，你的桌面照常干活。</b><br>
+  不抢焦点，不抢键鼠，不占剪贴板，也不偷偷把你的鼠标挪走。
+</p>
 
-> 状态：P0–P5 已完成并逐项验收；画面为 RDP 原生渲染（不再抓帧传输），控制台是 WPF + Fluent 2，画面真嵌在窗口布局里，支持人工接管。先读 [已知限制](docs/limitations.md)，那里写着这条路绕不开的三件事。
+<p align="center">
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.2-2ea44f?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20Pro-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"></a>
+  <img src="https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET 8">
+  <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="MIT">
+</p>
+
+<p align="center">
+  <a href="#下载">下载</a> ·
+  <a href="docs/architecture.md">架构</a> ·
+  <a href="docs/CLI.md">命令行</a> ·
+  <a href="docs/MCP.md">MCP</a> ·
+  <a href="docs/limitations.md">已知限制</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/console.png" width="860" alt="AgentDesk 控制台：子会话桌面就嵌在窗口里">
+</p>
+
+<p align="center"><sub>控制台窗口：agent 的桌面就嵌在中间那块画面里，你可以在自己的屏幕上看着它干活，也可以随时接手。</sub></p>
+
+## 下载
+
+两种装法，选一个就行，装完点窗口里的「启动并连接」：
+
+| | 单 exe 安装器（推荐） | zip 便携版 |
+| --- | --- | --- |
+| 文件 | `AgentDesk-0.1.2-setup.exe` | `AgentDesk-0.1.2-win-x64.zip` |
+| 怎么装 | 双击 → UAC 点「是」→ 确认目录 → 下一步 | 解压 → 双击「安装.cmd」→ 回答几个问题 |
+| 怎么卸 | 控制面板「程序和功能」→ AgentDesk | 双击「卸载.cmd」 |
+| 适合 | 大多数人 | 想看清每一步、或要自定义目录 |
+
+都去 [Releases](https://github.com/XLNC-L/AgentDesk/releases/latest) 下载。两个包装的是同一份程序（492 个文件），都装到 `%LOCALAPPDATA%\AgentDesk`，都会把 `agentdesk-cli` / `agentdesk-mcp` 放进用户 PATH。
+
+> 安装包目前**没有代码签名**，第一次运行会触发 SmartScreen：点「更多信息」→「仍要运行」。装这一步需要管理员账户。
 
 ## 为什么需要它
+
+Windows 只有一个交互桌面（一个输入队列），所以"让路"在应用层是做不到的。AgentDesk 走系统层隔离：给 agent 一个**真正的 Windows 子会话**（child session），它有自己的屏幕、指针和焦点队列，agent 在里面用真实的 `SendInput` 操作，主桌面完全不受影响。
 
 主流"后台自动化"方案都有硬伤：
 

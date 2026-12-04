@@ -41,7 +41,7 @@
 | 怎么卸 | 控制面板「程序和功能」→ AgentDesk | 双击「卸载.cmd」 |
 | 适合 | 大多数人 | 想看清每一步、或要自定义目录 |
 
-都去 [Releases](https://github.com/XLNC-L/AgentDesk/releases/latest) 下载。两个包装的是同一份程序（492 个文件），都装到 `%LOCALAPPDATA%\AgentDesk`，都会把 `agentdesk-cli` / `agentdesk-mcp` 放进用户 PATH。
+都去 [Releases](https://github.com/XLNC-L/AgentDesk/releases/latest) 下载。两个包装的是同一份程序（492 个文件）。安装器会先问装给谁：默认高亮「为所有用户」，装到 `C:\Program Files\AgentDesk`；选「仅为我」装到 `%LOCALAPPDATA%\AgentDesk`；zip 版就装在解压目录。三种装法都会把 `agentdesk-cli` / `agentdesk-mcp` 放进用户 PATH。
 
 > 安装包目前**没有代码签名**，第一次运行会触发 SmartScreen：点「更多信息」→「仍要运行」。装这一步需要管理员账户。
 
@@ -62,7 +62,7 @@ Windows 只有一个交互桌面（一个输入队列），所以"让路"在应�
 
 ```
 ┌──────────────────────── 主会话 (console) ────────────────────────┐
-│  AgentDesk.exe   WPF 控制台（requireAdministrator，Fluent 2）      │
+│  AgentDesk.exe   WPF 控制台（asInvoker，窗口内提权，Fluent 2）     │
 │    └ WindowsFormsHost + MsRdpClient10：子会话画面真嵌进窗口布局     │
 │        │  环回 TCP + 令牌 JSON（IPC）                             │
 │  AgentDesk.Host  提权常驻：开子会话 / 拉起 / 屏蔽输入 / 注销        │
@@ -158,7 +158,7 @@ $env:AGENTDESK_CLIENT = "Claude Code"
 
 装到 PATH：`.\tools\install-cli.ps1`（打成单文件扔进 `%LOCALAPPDATA%\AgentDesk\bin`，只改当前用户的 PATH）。完整参数见 [docs/CLI.md](docs/CLI.md)，给外部 agent 直接用的技能描述在 [docs/agent-skills/claude-code/SKILL.md](docs/agent-skills/claude-code/SKILL.md)，复制到 `~/.claude/skills/agentdesk/` 即可。
 
-### P0 实测记录（本机 Windows 10 Pro 26300）
+### P0 实测记录（本机 Windows 11 26H2 build 26300）
 
 一次完整启动的日志顺序：
 
@@ -223,7 +223,7 @@ $env:AGENTDESK_CLIENT = "Claude Code"
 | --- | --- | --- |
 | Host 没起来时只有一句"请先以管理员身份启动" | 状态卡换成"后台服务未运行"，主按钮变「启动后台服务（管理员）」，副标题明说"会弹一次 UAC，控制台本身不提权" | 截图 `p3-2-no-host.png`；点按钮 → UAC → 约 24 秒后自动出画面，提示行 `后台服务已就绪` |
 | 拉起后再也没有自动刷新，卡片一直停在"未运行" | 每 2 秒轮询，必须 `Running` + Agent 已连入才开预览；建会话期间显示"正在建会话（Connecting）" | 复测：点按钮后不碰界面，画面自己出来（`p3-2-auto-ready.png`，帧 127 / 158 ms） |
-| 出问题时要自己翻文档找原因 | 控制中心加「环境自检」，8 项检查一屏列完，`blocking` / `warning` / `notice` 三档颜色 | `environment` 返回 `Windows 10 Pro（Professional）build 26300`、`fDenyTSConnections=0`、`TermService 正在运行`、子会话 31 被识别为"Host 自己正在用的" |
+| 出问题时要自己翻文档找原因 | 控制中心加「环境自检」，8 项检查一屏列完，`blocking` / `warning` / `notice` 三档颜色 | `environment` 返回 `Windows 11 26H2 build 26300`（`ProductName` 字段还写着历史遗留的 Windows 10 Pro）、`fDenyTSConnections=0`、`TermService 正在运行`、子会话 31 被识别为"Host 自己正在用的" |
 | 关掉子会话能力后能不能自助修 | 该项标 `fixable`，点「修复」调 `environmentFix` 重新开启，再自动重拉报告 | 提权关掉开关 → 面板出现告警「子会话能力 未开启：建不出子会话」+ 修复链接（`p3-2-env-warning.png`）；点修复后该行变绿、`status.childSessionsEnabled=true`（`p3-2-env-fixed.png`） |
 
 ### P4 实测记录：原生画面与画中画（历史记录，P5 收口为内嵌画面）
@@ -237,7 +237,9 @@ $env:AGENTDESK_CLIENT = "Claude Code"
 | 画面是独立窗口，鼠标落在它身上 | 画面进程给控件及所有子窗口挂 `WNDPROC`，换算坐标后经 IPC 让 Agent 注入；抬起时把焦点还回控制台 | 点画面 → 子会话桌面真的弹出右键菜单（`native-rightclick.jpg`，`pip-click-child.jpg`） |
 | 小窗模式把 500×281 的窗口挤爆（按钮重叠、画面盖满） | 画中画：控制台整个收起来，画面变成独立的置顶小窗；鼠标移上去压一层暗色遮罩并浮出右上角「恢复原样」（自绘，去掉系统按钮的白边高光），拖画面换位置、贴边拖改大小（480–1600 宽，恒定 16:9，光标会变成双箭头），窗内输入完全不转发 | 遮罩开/关的平均亮度 36.8 → 89.4（压暗 58.8%）；贴边光标 `SizeWE`/`SizeNS`/`SizeNWSE`；拖左边缘 −160 → `1872,998 672×378`，右边缘与下边缘都钉住不动；拖到极限卡在 `1600×900`、`480×270`；小窗内单击/拖动期间 `host.log` 新增 0 条；点「恢复原样」控制台回来、右键立刻出现 `agentClick` |
 | 拖边框把窗口拖到很窄，标题栏按钮互相压住 | 处理 `WM_GETMINMAXINFO`，下限 900×620 DIP（按 `GetDpiForWindow` 换算） | 抓右边框往左拖 600 px，窗口停在 `宽 900`（`pip-5-min900.png` 排版完整） |
-| 鼠标"不太跟手" | ① 不再在窗口过程里同步 `new TcpClient()`（把 RDP 绘制线程一起卡住）② IPC 一条连接跑多条命令 + `noReply` 不回执 ③ 移动指令只保留最新坐标 ④ 高频命令不落日志 | 同机 300 条 `agentMove` 往返：老路子 1.81 ms/条（554 条/秒）→ 新路子 0.80 ms/条（1256 条/秒），约 2.3×；画面进程 UI 线程不再被输入链路阻塞 |`tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
+| 鼠标"不太跟手" | ① 不再在窗口过程里同步 `new TcpClient()`（把 RDP 绘制线程一起卡住）② IPC 一条连接跑多条命令 + `noReply` 不回执 ③ 移动指令只保留最新坐标 ④ 高频命令不落日志 | 同机 300 条 `agentMove` 往返：老路子 1.81 ms/条（554 条/秒）→ 新路子 0.80 ms/条（1256 条/秒），约 2.3×；画面进程 UI 线程不再被输入链路阻塞 |
+
+`tools/Invoke-AgentDesk.ps1` 是配套的 IPC 手工客户端，普通权限即可用，调试和验收都靠它：
 
 ```powershell
 .\tools\Invoke-AgentDesk.ps1 -Command status
@@ -261,7 +263,8 @@ $env:AGENTDESK_CLIENT = "Claude Code"
 - [x] **P3** 稳定性：环境自检自愈、孤儿会话清理、Failed 后自动重走启动流程
 - [x] **P4** 原生画面：RDP 控件独立窗口渲染、鼠标自接再注入、画中画、拖边框尺寸下限、输入链路降延迟
 - [x] **P5** 控制台收口：WPF + `WindowsFormsHost` 把画面真嵌进布局；设置改右侧浮层抽屉（被盖住那条用 `SetWindowRgn` 裁掉）；画面自适应缩放（会话分辨率钉住，缩放交给 RDP 客户端）；铺满裁切；会话分辨率档位；只显示图标；状态层徽标落到状态栏
-- [ ] **P6** 扩展：给外部 agent 的命令行入口（`capture` / `click` / `type` / `key` / `shell`）、WGC 增量帧、多实例（受"每用户一子会话"限制）、录制回放
+- [x] **P6** 给外部 agent 的命令行入口：`status` / `capture` / `click` / `type` / `key` / `windows` / `shell`，署名（`--client` / `AGENTDESK_CLIENT`）与 `--json`、退出码约定，配 `docs/CLI.md` 与 Claude Code 技能描述
+- [ ] **P7** 扩展：WGC 增量帧、多实例（受"每用户一子会话"限制）、录制回放
 
 ## 许可与致谢
 

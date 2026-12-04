@@ -22,6 +22,7 @@
 ### Known
 
 - `display --width/--height` 在子会话里改不动：RDP 虚拟屏只枚举得到一个模式，`ChangeDisplaySettingsEx` 返回成功但回读不变。写路径已改成拒绝并列出可用模式，不再报假成功。见 `docs/limitations.md` 第 14 条
+- 多用户同时使用在客户端版 Windows 上做不到：从另一台机器 RDP 进来时认证能过（4624 type=10 + LSM 会话仲裁），但新会话进不了 Active，约 32 秒后被系统以原因代码 12 断开，console 用户不被接管。AgentDesk 自身是按用户隔离的，卡的是活动会话槽。见 `docs/limitations.md` 第 12 条
 
 ## [0.1.3] - 2026-12-04
 

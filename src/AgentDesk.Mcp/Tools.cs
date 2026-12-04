@@ -98,6 +98,21 @@ internal static class Tools
             Prop("toggle", "string", "开关：on / off / toggle（勾选框用）"),
             Prop("expand", "string", "expand 展开 / collapse 收起（树、折叠面板用）"),
             Prop("scrollIntoView", "boolean", "先滚进可视区再操作")),
+        Def("agentdesk_job_run", "起后台作业：编译、下载、渲染这类几分钟的活，起来立刻返回作业号，不堵命令通道。",
+            Prop("path", "string", "可执行文件路径或名字"),
+            Prop("args", "string", "命令行参数"),
+            Prop("timeout", "integer", "超时秒数，0 表示不限；到点连同子进程一起收掉")),
+        Def("agentdesk_job_list", "列后台作业：状态、pid、已经留了多少输出。Agent 重启过的话旧作业就没了。"),
+        Def("agentdesk_job_output", "取作业输出的一段。把上一次返回的 offset 带回来接着取，就不会重复，也不会漏。",
+            Prop("id", "integer", "作业号"),
+            Prop("offset", "integer", "从第几个字符开始，默认 0"),
+            Prop("tail", "integer", "最多取多少字符，默认 8000")),
+        Def("agentdesk_job_cancel", "取消作业，连同它的子进程一起收掉。",
+            Prop("id", "integer", "作业号")),
+        Def("agentdesk_display", "读子会话分辨率；给了 width/height 就是改，reset 改回 Agent 启动时的值。缩放（DPI）改不了，要注销才生效。",
+            Prop("width", "integer", "宽，像素"), Prop("height", "integer", "高，像素"),
+            Prop("bits", "integer", "色深，一般 32"), Prop("hz", "integer", "刷新率，RDP 虚拟屏用 60"),
+            Prop("reset", "boolean", "改回 Agent 启动时的分辨率")),
         Def("agentdesk_wait_uia", "等某个控件出现（或消失），条件满足立刻返回。比 wait stable 准：不用猜等几秒。",
             Prop("name", "string", "控件名字"), Prop("automationId", "string", "控件自动化 id"),
             Prop("window", "string", "限定窗口"), Prop("gone", "boolean", "true 表示等它消失"),
@@ -241,6 +256,31 @@ internal static class Tools
             expand = Str(arguments, "expand"),
             scrollIntoView = Bool(arguments, "scrollIntoView"),
         }),
+        "agentdesk_job_run" => Send(caller, Commands.AgentJobRun, new
+        {
+            path = Str(arguments, "path"),
+            args = Str(arguments, "args"),
+            timeout = Int(arguments, "timeout") ?? 0,
+        }),
+        "agentdesk_job_list" => Send(caller, Commands.AgentJobList, new { }),
+        "agentdesk_job_output" => Send(caller, Commands.AgentJobOutput, new
+        {
+            id = Int(arguments, "id") ?? 0,
+            offset = Int(arguments, "offset") ?? 0,
+            tail = Int(arguments, "tail") ?? 0,
+        }),
+        "agentdesk_job_cancel" => Send(caller, Commands.AgentJobCancel, new
+        {
+            id = Int(arguments, "id") ?? 0,
+        }),
+        "agentdesk_display" => Send(caller, Commands.AgentDisplay, new
+        {
+            width = Int(arguments, "width") ?? 0,
+            height = Int(arguments, "height") ?? 0,
+            bits = Int(arguments, "bits") ?? 0,
+            hz = Int(arguments, "hz") ?? 0,
+            reset = Bool(arguments, "reset"),
+        }),
         "agentdesk_wait_uia" => Send(caller, Commands.AgentWaitUia, new
         {
             name = Str(arguments, "name"),
@@ -299,7 +339,9 @@ internal static class Tools
               + "agentdesk_push_file / agentdesk_launch / agentdesk_wait / agentdesk_diff / "
               + "agentdesk_takeover / agentdesk_audit / agentdesk_watch / agentdesk_uia_click / "
               + "agentdesk_wait_uia / agentdesk_pull_file / agentdesk_window / agentdesk_keep_awake / "
-              + "agentdesk_watchdog / agentdesk_ps / agentdesk_kill / agentdesk_uia_set", true),
+              + "agentdesk_watchdog / agentdesk_ps / agentdesk_kill / agentdesk_uia_set"
+              + " / agentdesk_job_run / agentdesk_job_list / agentdesk_job_output / agentdesk_job_cancel"
+              + " / agentdesk_display", true),
     };
 
     private static (string Text, bool Failed) Wait(JsonElement arguments, string caller)

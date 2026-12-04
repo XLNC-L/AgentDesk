@@ -315,6 +315,72 @@ internal static class Program
                 }, null);
             }
 
+            case "job":
+            {
+                var sub = (line.SubCommand ?? "list").ToLowerInvariant();
+                if (sub is "list" or "ls" or "status")
+                {
+                    return (Commands.AgentJobList, new { }, null);
+                }
+
+                if (sub is "run" or "start")
+                {
+                    var jobPath = line.Get("path");
+                    if (string.IsNullOrWhiteSpace(jobPath))
+                    {
+                        return (null, null, "job run 需要 --path，比如 --path cmd.exe --args \"/c dir\"");
+                    }
+
+                    return (Commands.AgentJobRun, new
+                    {
+                        path = jobPath,
+                        args = line.Get("args") ?? line.Get("arguments"),
+                        timeout = line.GetInt("timeout", 0),
+                    }, null);
+                }
+
+                if (sub is "output" or "log" or "tail")
+                {
+                    var outputId = line.GetInt("id", 0);
+                    if (outputId <= 0)
+                    {
+                        return (null, null, "job output 需要 --id N（job list 里的第一列）");
+                    }
+
+                    return (Commands.AgentJobOutput, new
+                    {
+                        id = outputId,
+                        offset = line.GetInt("offset", 0),
+                        tail = line.GetInt("tail", 8000),
+                    }, null);
+                }
+
+                if (sub is "cancel" or "stop" or "kill")
+                {
+                    var cancelId = line.GetInt("id", 0);
+                    if (cancelId <= 0)
+                    {
+                        return (null, null, "job cancel 需要 --id N");
+                    }
+
+                    return (Commands.AgentJobCancel, new { id = cancelId }, null);
+                }
+
+                return (null, null, $"job 的子命令只有 run / list / output / cancel，收到的是「{sub}」");
+            }
+
+            case "display":
+            {
+                return (Commands.AgentDisplay, new
+                {
+                    width = line.GetInt("width", 0),
+                    height = line.GetInt("height", 0),
+                    bits = line.GetInt("bits", 0),
+                    hz = line.GetInt("hz", 0),
+                    reset = line.Has("reset"),
+                }, null);
+            }
+
             case "pull":
             {
                 var from = line.Get("from") ?? line.Get("file") ?? line.Get("path");
@@ -1583,6 +1649,21 @@ internal static class Program
             return ExitOk;
         }
 
+        if (command == Commands.AgentJobList)
+        {
+            return PrintJobs(root);
+        }
+
+        if (command == Commands.AgentJobOutput)
+        {
+            return PrintJobOutput(root);
+        }
+
+        if (command == Commands.AgentDisplay)
+        {
+            return PrintDisplay(root);
+        }
+
         if (command == Commands.AgentPs)
         {
             return PrintProcesses(root);
@@ -1654,6 +1735,110 @@ internal static class Program
 
         Console.Out.WriteLine($"共 {total} 个进程（内存从大到小；protected 标「是」的 kill 会被拒）");
         return ExitOk;
+    }
+
+    private static int PrintJobs(JsonElement root)
+    {
+        if (!root.TryGetProperty("data", out var rows) || rows.ValueKind != JsonValueKind.Array)
+        {
+            var reason = Text(root, "message");
+            Console.Out.WriteLine(string.IsNullOrWhiteSpace(reason) ? "（没拿到作业列表）" : reason);
+            return ExitOk;
+        }
+
+        var total = 0;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (total == 0)
+            {
+                Console.Out.WriteLine("id\t状态\tpid\t开始\t输出\t命令");
+            }
+
+            total++;
+            var status = Text(row, "status") ?? string.Empty;
+            var exitCode = Text(row, "exitCode");
+            var statusText = status switch
+            {
+                "running" => "还在跑",
+                "exited" => string.IsNullOrEmpty(exitCode) ? "已结束" : $"已结束({exitCode})",
+                "cancelled" => "已取消",
+                "timeout" => "超时",
+                _ => status,
+            };
+
+            var truncated = row.TryGetProperty("truncated", out var cut) && cut.ValueKind == JsonValueKind.True;
+            Console.Out.WriteLine(string.Join('\t',
+                Text(row, "id"),
+                statusText,
+                Text(row, "pid"),
+                Text(row, "startedAt"),
+                (Text(row, "outputChars") ?? "0") + "字" + (truncated ? "(截断)" : string.Empty),
+                (Text(row, "path") ?? string.Empty) + " " + (Text(row, "args") ?? string.Empty)));
+        }
+
+        if (total == 0)
+        {
+            Console.Out.WriteLine("（没有作业）");
+            return ExitOk;
+        }
+
+        Console.Out.WriteLine($"共 {total} 个作业（Agent 重启过的话，之前的作业号和输出就没了）");
+        return ExitOk;
+    }
+
+    private static int PrintJobOutput(JsonElement root)
+    {
+        var ok = root.TryGetProperty("ok", out var okValue) && okValue.ValueKind == JsonValueKind.True;
+        var message = Text(root, "message");
+
+        if (!ok)
+        {
+            Console.Error.WriteLine(string.IsNullOrWhiteSpace(message) ? "（没拿到输出）" : message);
+            return ExitFailed;
+        }
+
+        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+        {
+            var text = Text(data, "text") ?? string.Empty;
+            if (text.Length > 0)
+            {
+                Console.Out.Write(text.EndsWith('\n') ? text : text + "\n");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            Console.Error.WriteLine(message);
+        }
+
+        return ExitOk;
+    }
+
+    private static int PrintDisplay(JsonElement root)
+    {
+        var ok = root.TryGetProperty("ok", out var okValue) && okValue.ValueKind == JsonValueKind.True;
+        var message = Text(root, "message");
+
+        if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+        {
+            var width = Text(data, "width");
+            var height = Text(data, "height");
+            Console.Out.WriteLine(string.IsNullOrWhiteSpace(message)
+                ? $"当前 {width}×{height}"
+                : message);
+
+            var initialWidth = Text(data, "initialWidth");
+            var initialHeight = Text(data, "initialHeight");
+            if (!string.IsNullOrEmpty(initialWidth) && initialWidth != "0" && !string.IsNullOrEmpty(initialHeight))
+            {
+                Console.Out.WriteLine($"Agent 启动时 {initialWidth}×{initialHeight}（display --reset 可以改回来）");
+            }
+
+            return ok ? ExitOk : ExitFailed;
+        }
+
+        Console.Error.WriteLine(string.IsNullOrWhiteSpace(message) ? "（没拿到显示信息）" : message);
+        return ok ? ExitOk : ExitFailed;
     }
 
     private static int PrintAudit(JsonElement root)
@@ -1900,6 +2085,15 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
                                       [--range 42 | --toggle on|off | --expand | --collapse | --scroll-into-view]
                                       直接往控件里写值（不点坐标、不打字），写完回读校验；
                                       只读或不支持会明说，对手上开着别的窗口也不怕
+  job run --path cmd.exe --args "/c dir" [--timeout 60]
+                                      起后台作业，立刻返回作业号，不占命令通道
+  job list                           列作业（状态 / pid / 已留输出量）
+  job output --id 1 [--offset 0] [--tail 8000]
+                                      取输出；--offset 填上次返回的位置就只取新的
+  job cancel --id 1                  取消作业（连同子进程）
+  display [--width 1280 --height 720] [--bits 32] [--hz 60]
+                                      读/改子会话分辨率；--reset 改回 Agent 启动时的值
+                                      （改缩放不算：系统缩放要注销，去「设置 → 显示」）
   rightclick --x N --y N             等于 click --button right
   doubleclick --x N --y N            等于 click --clicks 2
   drag   --from "x,y" --to "x,y" [--button left] [--steps 24]
@@ -1969,6 +2163,9 @@ internal sealed class CommandLine
 
     public string? Command { get; private set; }
 
+    /// <summary>第二个位置参数：给 <c>job run</c> / <c>job output</c> 这种"命令 子命令"用。</summary>
+    public string? SubCommand { get; private set; }
+
     public static CommandLine Parse(string[] args)
     {
         var line = new CommandLine();
@@ -1977,7 +2174,15 @@ internal sealed class CommandLine
             var token = args[index];
             if (!token.StartsWith("--", StringComparison.Ordinal))
             {
-                line.Command ??= token;
+                if (line.Command is null)
+                {
+                    line.Command = token;
+                }
+                else if (line.SubCommand is null)
+                {
+                    line.SubCommand = token;
+                }
+
                 continue;
             }
 

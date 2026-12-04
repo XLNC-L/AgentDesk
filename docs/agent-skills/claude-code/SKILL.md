@@ -72,6 +72,30 @@ agentdesk-cli kill --name chrome --all
 
 只动子会话内的进程。系统关键进程和 Agent 自身会被拒，`explorer` 要 `--force`。不要用它去关用户正在用的程序。
 
+## 长任务放后台
+
+编译、下载、渲染这类几分钟的活别用 `shell --wait` 卡住通道，用 `job`：
+
+```powershell
+agentdesk-cli job run --path cmd.exe --args "/c dir /s /b C:\"   # 立刻回作业号
+agentdesk-cli job list                                           # 还在跑 / 已结束(退出码) / 已取消 / 超时
+agentdesk-cli job output --id 1                                  # 从头取
+agentdesk-cli job output --id 1 --offset 4096                    # 接着上次 offset 取，不重复
+agentdesk-cli job cancel --id 1                                  # 连同子进程一起收
+```
+
+- 作业在跑时其他命令照常走，不排队
+- 单作业最多留 1 MB 输出；要全量就在命令里重定向到文件，再 `pull-file`
+- **作业号和输出只在 Agent 内存里**，换分身或 Host 重启后就没了，别当持久日志用
+
+## 先问画面多大
+
+```powershell
+agentdesk-cli display     # 宽×高 @ 刷新率、色深、缩放百分比
+```
+
+量坐标前先知道桌面多大，`--max-width` 和缩放比才好算。**改分辨率改不了**：子会话是 RDP 虚拟屏，会话内只有一种模式，`display --width/--height` 会直接拒绝——不要反复重试，也不要去改注册表绕。
+
 ## 常见故障
 
 | 现象 | 原因 | 怎么办 |

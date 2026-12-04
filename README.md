@@ -142,6 +142,10 @@ agentdesk-cli uia-set --name "用户名" --value "admin"  # 直接往控件里�
 agentdesk-cli shell --path notepad.exe                # 在子会话里起程序
 agentdesk-cli ps                                      # 子会话里都有什么在跑
 agentdesk-cli kill --name notepad                     # 结束一个；同名多个只杀内存最大的，--all 才全清
+agentdesk-cli job run --path cmd.exe --args "/c dir /s"  # 后台跑长任务，立刻回作业号，不堵后面的命令
+agentdesk-cli job output --id 1 --offset 4096         # 接着上次的位置增量取输出
+agentdesk-cli job cancel --id 1                       # 连同子进程一起收
+agentdesk-cli display                                 # 画面多大、什么刷新率、缩放多少
 ```
 
 坐标是子会话桌面的像素坐标，左上角为 0,0：先 `capture` 抓一张，量好位置再点。

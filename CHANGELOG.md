@@ -9,11 +9,19 @@
 - `uia-set`：往控件里直接写值（`--value` / `--range` / `--toggle on|off` / `--expand` / `--collapse` / `--scroll-into-view`），走 UIA 模式，不抢焦点也不打字，写完 1.5 秒内回读校验；老式 Win32 对话框的「确定」只认 EN_CHANGE，写完会补一条通知把按钮点亮
 - `ps` / `kill`：列子会话里的进程（pid、名字、会话号、内存、启动时间、是否受保护、窗口标题），按 pid 或名字结束；同名多个默认只结束内存最大的那个，`--all` 才全清；系统关键进程与 Agent 自身一律拒绝，explorer 要 `--force`
 - CLI / MCP / HTTP 三处入口同步：`agentdesk_ps`、`agentdesk_kill`、`agentdesk_uia_set`；HTTP 短名 `/api/ps`、`/api/kill`、`/api/uia-set`
+- `job`：后台作业 `run` / `list` / `output` / `cancel`。起完立刻返回作业号，不占命令通道（实测作业在跑时 `status` 0.08 秒返回）；输出留 Agent 内存靠 `--offset` 游标增量取，单作业上限 1 MB；`--timeout` 到点连子进程一起收；状态 `running` / `exited(退出码)` / `cancelled` / `timeout`
+- `display`：读子会话分辨率、色深、刷新率、缩放百分比，`--reset` 回到 Agent 启动时的值
+- CLI / MCP / HTTP 三处入口同步：`agentdesk_job_run`、`agentdesk_job_list`、`agentdesk_job_output`、`agentdesk_job_cancel`、`agentdesk_display`；HTTP 短名 `/api/job-run` 等五个
 
 ### Fixed
 
 - `uia-click` 点「确定」这类按完就关窗口的按钮时，UIA 的 invoke 等不到回执会把 Agent 拖死（Host 8 秒后判定卡住并重启 Agent）：现在 2.5 秒没回执就返回，并说明「点击大概率已生效，别等回执」
 - `uia-set` 写多行输入框时，控件自己在末尾补换行会让回读误判为「没写进去」：现在剥掉尾随换行再比，并在回执里注明
+- `job` 的输出按系统 OEM 代码页解（`GetOEMCP()`，中文 Windows = 936）：之前按 UTF-8 解，`ping` / `ipconfig` 这类控制台程序的中文全是乱码
+
+### Known
+
+- `display --width/--height` 在子会话里改不动：RDP 虚拟屏只枚举得到一个模式，`ChangeDisplaySettingsEx` 返回成功但回读不变。写路径已改成拒绝并列出可用模式，不再报假成功。见 `docs/limitations.md` 第 14 条
 
 ## [0.1.3] - 2026-12-04
 

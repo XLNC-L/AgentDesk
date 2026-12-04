@@ -74,6 +74,24 @@ public static class AgentCommands
     /// 写完回读校验。
     /// </summary>
     public const string UiaSet = "uia-set";
+
+    /// <summary>起后台作业。参数：<c>{"path":"cmd.exe","args":"/c dir","timeout":60}</c>。立刻返回作业号。</summary>
+    public const string JobRun = "job-run";
+
+    /// <summary>列作业。</summary>
+    public const string JobList = "job-list";
+
+    /// <summary>取作业输出的一段。参数：<c>{"id":1,"offset":0,"tail":8000}</c>。</summary>
+    public const string JobOutput = "job-output";
+
+    /// <summary>取消作业。参数：<c>{"id":1}</c>。</summary>
+    public const string JobCancel = "job-cancel";
+
+    /// <summary>
+    /// 读/改子会话显示模式。参数：<c>{"width":1280,"height":720,"bits":32,"hz":60,"reset":false}</c>；
+    /// 不带参数就是读当前值。
+    /// </summary>
+    public const string Display = "display";
 }
 
 /// <summary>Agent 通道端点（端口 + 令牌），写入 <c>%LOCALAPPDATA%\AgentDesk\agent.endpoint</c>。</summary>

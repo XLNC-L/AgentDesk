@@ -158,3 +158,13 @@ session 1  : ShellExperienceHost 存在
 - **会关窗口的按钮没有回执**：`uia-click` 点「确定」这类按钮时，UIA 的 `Invoke()` 常常等不到返回（窗口已经销毁）。现在 2.5 秒就返回并说明「点击大概率已生效」，但调用方不能把"没回执"当成"没点到"。
 - **RangeValuePattern 没有真机验证**：本机没找到用滑块的经典 Win32 窗口，`--range` 只有编译期保证。
 - **`kill` 的 `--tree` 没单独验证**：按 pid 结束、按名字结束、`--all`、受保护进程拒绝都跑过；`--tree` 走的是 `Process.Kill(entireProcessTree: true)`，只有代码保证。
+
+
+## 14. `job` 与 `display` 的实测边界（2026-12-04 真机）
+
+- **作业号和输出只在 Agent 内存里**：`job run` 起来的作业、它的 pid 和已经收下的输出，全在 Agent 进程里，不落盘。Agent 重启（换分身、Host 重启、会话注销）之后旧作业号就查不到了，回执里每次 `job list` 末尾都会提一句。真要留档，让命令自己 `> log.txt`，或者用 `shell --wait`。
+- **单个作业最多留 1 MB 输出**：超了只置截断标记不再往里写，`job output` 里能看到「截断了」。跑 `dir /s` 这类超长输出时前 1 MB 是完整的，后面的拿不到——需要全量就重定向到文件再 `pull-file`。
+- **中文输出靠系统 OEM 代码页解**：`ping` / `ipconfig` / `tasklist` 这些控制台程序吐的是 OEM 码页（中文 Windows = 936），按 UTF-8 解全是乱码方块。现在用 `GetOEMCP()` 取码页解码，中文正常。**但**输出 UTF-8 的现代程序（python、node、git、部分 Rust 工具）会反过来变乱码，这类命令自己先 `chcp 65001` 或者在脚本里写文件再取。也别指望 `--args` 里塞复杂引号能原样传给目标——参数是原样拼给 `CreateProcess` 的，引号规则按目标程序自己那套来。
+- **子会话的分辨率改不动**：这不是实现问题，是两层硬限制叠在一起。① 子会话是 RDP 虚拟屏，会话内 `EnumDisplaySettingsEx` 只枚举到一个模式（本机是 `2560×1440 32bpp 32Hz`），`ChangeDisplaySettingsEx` 改成别的尺寸会返回成功（0）但回读不变——驱动静默忽略，尺寸在 `RdpHostWindow` 建立连接时由 `DesktopWidth/Height` 定死；② 就算能改，`SessionConstraints.EnsureMatchesPrimary` 也要求子会话尺寸必须等于主屏，否则两个 explorer 共用图标缓存对刷（本文第 1 条）。所以 `display --width/--height` 现在会直接拒绝并列出本会话可用模式，`display --reset` 只在尺寸真被改过时才有实际动作。
+- **缩放（DPI）只读**：`display` 会报当前缩放百分比，但没法改。系统缩放要写 `HKCU\Control Panel\Desktop\LogPixels` 再注销才生效，做不成"改完立刻看效果"，要改去「设置 → 显示」。虚拟机里改缩放别走注册表也别用 `ChangeDisplaySettings`（见第 12 节表格里 200% 那条）。
+- **改分辨率与别的命令并发没验证**：`display` 没进 `SerializedCommands`，理论上不跟键鼠命令互斥。本机改不动，所以这个并发场景实际没跑出来。

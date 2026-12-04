@@ -284,6 +284,46 @@ internal static class Program
                             Bool(arguments, "tree"));
                         reply = JsonSerializer.Serialize(new { ok, message }, Json);
                     }
+                    else if (command == AgentCommands.JobRun)
+                    {
+                        var (ok, message, data) = AgentOps.JobRun(
+                            Str(arguments, "path"),
+                            Str(arguments, "args") ?? Str(arguments, "arguments"),
+                            Int(arguments, "timeout"));
+                        reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
+                    }
+                    else if (command == AgentCommands.JobList)
+                    {
+                        reply = JsonSerializer.Serialize(new { ok = true, data = AgentOps.ListJobs() }, Json);
+                    }
+                    else if (command == AgentCommands.JobOutput)
+                    {
+                        var (ok, message, data) = AgentOps.JobOutput(
+                            Int(arguments, "id"),
+                            Int(arguments, "offset"),
+                            Int(arguments, "tail"));
+                        reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
+                    }
+                    else if (command == AgentCommands.JobCancel)
+                    {
+                        var (ok, message) = AgentOps.JobCancel(Int(arguments, "id"));
+                        reply = JsonSerializer.Serialize(new { ok, message }, Json);
+                    }
+                    else if (command == AgentCommands.Display)
+                    {
+                        var width = (uint)Math.Max(0, Int(arguments, "width"));
+                        var height = (uint)Math.Max(0, Int(arguments, "height"));
+                        var bits = (uint)Math.Max(0, Int(arguments, "bits"));
+                        var hz = (uint)Math.Max(0, Int(arguments, "hz"));
+
+                        var (ok, message, data) = Bool(arguments, "reset")
+                            ? AgentOps.ResetDisplay()
+                            : width == 0 && height == 0 && bits == 0 && hz == 0
+                                ? AgentOps.DisplayInfo()
+                                : AgentOps.SetDisplay(width, height, bits, hz);
+
+                        reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
+                    }
                     else
                     {
                         var (ok, message) = AgentOps.Execute(command, arguments);

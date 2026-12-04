@@ -64,6 +64,8 @@ internal sealed class IpcServer
         Commands.SetInputBlock,
         Commands.Audit,
         Commands.AgentPs,
+        Commands.AgentJobList,
+        Commands.AgentJobOutput,
     };
 
     /// <summary>会产生可见结果的动作：状态层优先显示这一条，而不是"又在移动鼠标"。</summary>
@@ -87,6 +89,9 @@ internal sealed class IpcServer
         Commands.AgentUiaClick,
         Commands.AgentWindow,
         Commands.AgentKeepAwake,
+        Commands.AgentJobRun,
+        Commands.AgentJobCancel,
+        Commands.AgentDisplay,
     };
 
     private readonly object _activityGate = new();
@@ -1077,6 +1082,40 @@ internal sealed class IpcServer
                     scrollIntoView = arguments.ValueKind == JsonValueKind.Object
                                      && arguments.TryGetProperty("scrollIntoView", out var scrollFlag)
                                      && scrollFlag.ValueKind == JsonValueKind.True,
+                });
+
+            case Commands.AgentJobRun:
+                return Forward(AgentCommands.JobRun, new
+                {
+                    path = OptionalString(arguments, "path"),
+                    args = OptionalString(arguments, "args") ?? OptionalString(arguments, "arguments"),
+                    timeout = Int(arguments, "timeout"),
+                });
+
+            case Commands.AgentJobList:
+                return Forward(AgentCommands.JobList, new { });
+
+            case Commands.AgentJobOutput:
+                return Forward(AgentCommands.JobOutput, new
+                {
+                    id = Int(arguments, "id"),
+                    offset = Int(arguments, "offset"),
+                    tail = Int(arguments, "tail"),
+                });
+
+            case Commands.AgentJobCancel:
+                return Forward(AgentCommands.JobCancel, new { id = Int(arguments, "id") });
+
+            case Commands.AgentDisplay:
+                return Forward(AgentCommands.Display, new
+                {
+                    width = Int(arguments, "width"),
+                    height = Int(arguments, "height"),
+                    bits = Int(arguments, "bits"),
+                    hz = Int(arguments, "hz"),
+                    reset = arguments.ValueKind == JsonValueKind.Object
+                            && arguments.TryGetProperty("reset", out var resetFlag)
+                            && resetFlag.ValueKind == JsonValueKind.True,
                 });
 
             case Commands.AgentPs:

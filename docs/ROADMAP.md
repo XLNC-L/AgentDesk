@@ -18,15 +18,21 @@
 
 ## P1 · 成本中等（P0 之后）
 
-### B3 命令作业 `job run / list / output / cancel`
-- 现状：`shell --wait` 同步阻塞，编译、下载、剪映那种几分钟任务没法边跑边看。
-- 要补：作业 id、增量输出、单独取消、超时。
-- 成本：中，要动 IPC 契约和 Agent 侧进程管理。
+### B3 命令作业 `job run / list / output / cancel` ✅ 2026-12-04
+- 已完成：`job run --path --args [--timeout]` 起完立刻返作业号；`job list`（状态/pid/输出量/命令行）；`job output --id [--offset] [--tail]` 游标增量取；`job cancel --id` 连子进程一起收。
+- 状态机：`running` / `exited(退出码)` / `cancelled` / `timeout`；输出留在 Agent 内存，单作业上限 1 MB，超了置截断标记停写。
+- 不进 `SerializedCommands`：作业不碰键鼠，不跟动作命令排队——实测作业在跑时 `status` 0.08 秒返回。
+- 编码坑：控制台程序（ping / ipconfig / tasklist）输出的是 OEM 代码页，按 UTF-8 解全是乱码；改用 `GetOEMCP()` 取码页（中文 Windows = 936）。**不能**用 `CurrentCulture.TextInfo.OEMCodePage`——这台机器区域格式是英文，它给出 437，中文照样花。
+- 真机结论：短任务拿退出码 7、`--offset` 续读返回「没有新输出」、`cancel` 与 `--timeout 4` 两个分支、多行中文输出全部正确。
+- 代价：作业号和输出不落盘，Agent 重启后全丢（回执里已写明）。
 
-### B4 `display` —— 改子会话分辨率/缩放
-- 别人拿它做多分辨率测试；对我们更是**白屏的验证手段**：改一次分辨率，看画面控件会不会丢表面。
-- 要补：`display --width --height --scale`，改完报告 Windows 实际生效的值，退出时恢复启动值。
-- 成本：中（ChangeDisplaySettingsEx + 恢复逻辑）。
+### B4 `display` —— 子会话显示信息（只读 + 拒改）✅ 2026-12-04
+- 已完成：`display` 读当前 `宽×高 @ 刷新率`、色深、缩放百分比，并记下 Agent 启动时的值；`display --reset` 回到启动值；`--width / --height / --bits / --hz` 改分辨率。
+- **改分辨率在子会话里做不成**，实测两条证据：会话内 `EnumDisplaySettingsEx` 只枚举到 `2560×1440 32bpp 32Hz` 一个模式；`ChangeDisplaySettingsEx` 改成 1280×720 返回成功（0）但回读还是 2560×1440——RDP 虚拟屏静默忽略，尺寸在 `RdpHostWindow` 建立连接时由 `DesktopWidth/Height` 定死。
+- 还有项目自身的硬约束：`SessionConstraints.EnsureMatchesPrimary` 要求子会话尺寸必须等于主屏，否则两个 explorer 共用图标缓存对刷（limitations 第 1 条）。
+- 所以写路径做成诚实拒绝：目标与当前一致就说「不用改」（不白写一次注册表），不一致就把本会话可用模式和原因摆出来。
+- 缩放（DPI）只读：要写 `HKCU\Control Panel\Desktop\LogPixels` 再注销才生效，做不成"改完立刻看效果"。
+- 真机结论：读值 `2560×1440 @ 32Hz / 32 位色 / 缩放 100%`；改 1280×720 → 拒并给模式清单；改当前尺寸、`--reset` → 都说「不用改」。
 
 ## 多 agent 并行 · 三个方案
 
@@ -54,8 +60,9 @@
 
 - **2026-12-03 13:10 之后**：等外部验收（v4 回执）跑完，先核 W4 那 2 小时的采样统计与内存/句柄曲线，确认没有遗漏的白屏窗口。
 - 核完**先发一版**（已定：程序包，不是提示词）。
-- B1–B4 与多 agent 方案本轮**只记录、不动手**，等发版之后再开工。
-- 打包发布至今未做，git 改动全部未提交（HEAD 仍 `e64d137`），发版前需要先提交一次。
+- B1–B4 已全部落地并真机验证（B4 的可写部分被平台限制挡住，已改为只读 + 明确拒绝）；剩下的是多 agent 方案与验证缺口，见下。
+- 验证缺口（都还没做）：`uia-set --range` 没有真机目标、`kill --tree` 没覆盖、多用户并发、真机 UEFI、宿主→子会话方向的剪贴板。
+- 打包发布至今未做；B1–B4 的代码已本地提交（`2404c92` 之后），未 push、未发版（版本仍 0.1.3）。
 
 ### 发版形态（已定）
 

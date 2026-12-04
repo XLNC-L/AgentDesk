@@ -50,6 +50,8 @@ agentdesk-cli status
 | `wait` | `--window "标题"` / `--gone "标题"` / `--state Running` / `--stable` `--timeout 30` `--interval 400` | 等条件成立，满足即返回 |
 | `diff` | `--since 基准.png` `--out 当前.png` `--threshold 8` | 抓图；给基准就比出变化比例和变化矩形 |
 | `shell` | `--path notepad.exe` `--args "…"` `--wait 3000` | 起程序；带 `--wait` 等它退出，回退出码和 stdout/stderr |
+| `job` | `run --path … --args "…" [--timeout N]` / `list` / `output --id N [--offset N] [--tail N]` / `cancel --id N` | 后台作业：起完立刻返回作业号，输出留在 Agent 内存里按 `--offset` 增量取，不占命令通道 |
+| `display` | `--width N` `--height N` `--bits N` `--hz N` `--reset` | 读子会话分辨率 / 色深 / 刷新率 / 缩放；改分辨率在 RDP 子会话里改不动，会直说原因 |
 | `start` | — | 让后台服务建会话 |
 | `logoff` | — | 注销当前会话 |
 | `shutdown` | — | 后台服务退出（先注销） |
@@ -133,6 +135,37 @@ agentdesk-cli kill --name explorer --force   # 桌面外壳默认不动
 ```
 
 只动子会话里的进程。`csrss` / `winlogon` / `dwm` 这类系统关键进程和 Agent 自己一律拒绝，理由写在回执里。
+
+## 长任务放后台，别堵着通道
+
+编译、下载、渲染这种几分钟的活，`shell --wait` 会把后面所有命令卡住，中途也看不到进度。用 `job`：
+
+```powershell
+agentdesk-cli job run --path cmd.exe --args "/c dir /s /b C:\Windows"   # 立刻回作业号
+agentdesk-cli job run --path ping.exe --args "-n 30 127.0.0.1" --timeout 10
+agentdesk-cli job list                                                 # 状态 / pid / 已留多少输出
+agentdesk-cli job output --id 1                                        # 从头取
+agentdesk-cli job output --id 1 --offset 4096                          # 接着上次的位置取
+agentdesk-cli job cancel --id 1                                        # 连同子进程一起收
+```
+
+- 起完立刻返回作业号，期间 `status`、`capture`、`click` 照常走，不排队
+- 输出走游标：把上一次返回的 offset 带回来接着取，既不重复也不漏；取完会说明「没有新输出」
+- 单个作业最多留 1 MB 输出，超了只标截断不再写；要全量就重定向到文件再 `pull-file`
+- 状态四种：`还在跑` / `已结束(退出码)` / `已取消` / `超时`
+- **输出只在 Agent 内存里**，Agent 重启（换分身、Host 重启、注销会话）之后旧作业号就查不到了
+- 输出按系统 OEM 代码页解（中文 Windows = 936），`ping` / `ipconfig` / `tasklist` 的中文正常；吐 UTF-8 的程序（python、node、git）反过来会乱，让它们自己 `chcp 65001`
+
+## 画面多大，先问一声
+
+```powershell
+agentdesk-cli display                    # 当前 2560×1440 @ 32Hz，32 位色，缩放 100%
+agentdesk-cli display --reset            # 回到 Agent 启动时的值
+```
+
+分辨率、色深、刷新率、缩放百分比都能读出来，坐标换算、`--max-width` 取多少、判断画面是不是被改过，都靠这个。
+
+改分辨率这块得说清楚：**子会话是 RDP 虚拟屏，会话内改不动**。会话里只枚举得到一个模式，`ChangeDisplaySettingsEx` 改别的尺寸会返回成功但回读不变（驱动静默忽略）；而且项目本身要求子会话尺寸等于主屏，否则两个 explorer 的图标缓存会互刷。所以 `display --width/--height` 现在会直接拒绝并列出本会话可用模式，不会假装改成功。缩放同理只读，要改去「设置 → 显示」。
 
 ## 等条件，别 sleep
 

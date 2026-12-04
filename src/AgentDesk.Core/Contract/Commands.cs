@@ -130,6 +130,26 @@ public static class Commands
     /// 参数：<c>{"name":"用户名","value":"admin","range":42,"toggle":"on","expand":"expand","scrollIntoView":true}</c>
     /// </summary>
     public const string AgentUiaSet = "agentUiaSet";
+
+    /// <summary>
+    /// 起后台作业（不占命令通道）。参数：<c>{"path":"cmd.exe","args":"/c dir","timeout":60}</c>。
+    /// </summary>
+    public const string AgentJobRun = "agentJobRun";
+
+    /// <summary>列后台作业。</summary>
+    public const string AgentJobList = "agentJobList";
+
+    /// <summary>取作业输出的一段。参数：<c>{"id":1,"offset":0,"tail":8000}</c>。</summary>
+    public const string AgentJobOutput = "agentJobOutput";
+
+    /// <summary>取消作业（连同子进程）。参数：<c>{"id":1}</c>。</summary>
+    public const string AgentJobCancel = "agentJobCancel";
+
+    /// <summary>
+    /// 读/改子会话显示模式。参数：<c>{"width":1280,"height":720,"bits":32,"hz":60,"reset":false}</c>；
+    /// 不带参数是读当前值，<c>reset</c> 是改回 Agent 启动时的值。
+    /// </summary>
+    public const string AgentDisplay = "agentDisplay";
 }
 
 /// <summary>

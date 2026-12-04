@@ -50,6 +50,28 @@ agentdesk-cli shell --path notepad.exe
 agentdesk-cli shell --path "C:\Program Files\X\X.exe" --args "--flag"
 ```
 
+## 按控件操作，别猜坐标
+
+```powershell
+agentdesk-cli uia --window "登录"                        # 先摊开控件树：名字、坐标、能做什么
+agentdesk-cli uia-click --name "登录"                    # 按名字点，走控件的 invoke / toggle / select
+agentdesk-cli uia-set --name "用户名" --value "admin"     # 直接写值，不用点进去再打字
+agentdesk-cli uia-set --name "记住我" --toggle on
+agentdesk-cli uia-set --name "高级" --expand
+```
+
+写值会回读校验。报「写了但没生效」就退回 `click` 点进去 + `type`；老式对话框写完按钮还是灰的，说明它不认 UIA 写值，同样退回 `click` + `type`。
+
+## 起了进程，能看见也能收回
+
+```powershell
+agentdesk-cli ps                      # 子会话里在跑什么（pid / 内存 / 是否受保护）
+agentdesk-cli kill --name chrome      # 结束一个；同名多个默认只杀内存最大的
+agentdesk-cli kill --name chrome --all
+```
+
+只动子会话内的进程。系统关键进程和 Agent 自身会被拒，`explorer` 要 `--force`。不要用它去关用户正在用的程序。
+
 ## 常见故障
 
 | 现象 | 原因 | 怎么办 |

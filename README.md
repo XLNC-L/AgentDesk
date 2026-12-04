@@ -137,7 +137,11 @@ agentdesk-cli click --x 800 --y 520                   # 在子会话里点一下
 agentdesk-cli type --text "hello"                     # 输入文本
 agentdesk-cli key --keys "Ctrl+S"                     # 组合键
 agentdesk-cli windows                                 # 列子会话的顶层窗口
+agentdesk-cli uia --window "Notepad"                  # 摊开控件树：类型、名字、坐标、能做什么
+agentdesk-cli uia-set --name "用户名" --value "admin"  # 直接往控件里写值，不点坐标也不打字
 agentdesk-cli shell --path notepad.exe                # 在子会话里起程序
+agentdesk-cli ps                                      # 子会话里都有什么在跑
+agentdesk-cli kill --name notepad                     # 结束一个；同名多个只杀内存最大的，--all 才全清
 ```
 
 坐标是子会话桌面的像素坐标，左上角为 0,0：先 `capture` 抓一张，量好位置再点。

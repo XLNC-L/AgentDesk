@@ -133,9 +133,9 @@ session 1  : ShellExperienceHost 存在
 | 非管理员账户 | **不支持** | 建子会话要写 HKLM、控制台要 `requireAdministrator`，标准用户双击只会停在 UAC 上。安装器也请求管理员，标准用户连装都装不进去。要么用管理员账户，要么让管理员装完再给这个账户用（仍会因为控制台提权失败而打不开） |
 | 150% DPI 缩放 | **已验（Win11 + Win10）** | 窗口基准尺寸 1300×830 DIP 在高缩放下会被顶出屏幕，`MainWindow.FitToWorkArea()` 以 `SystemParameters.WorkArea`（DIP）为上限只缩不放再居中。Win10 22H2 150%：窗口物理 1950×1218，正好落在 2358×1218 工作区，顶栏/状态栏完整。Win11 26H2 同一块 2358×1278 屏、150%：工作区 2358×1206，窗口 1950×1206 居中（左右各留 204），顶栏/状态栏完整、没有裁切 |
 | 200% DPI 缩放 | **已验（Win11 + Win10）** | 同一块 2358×1278 屏、同一份代码做了 A/B。Win11 200%（`AppliedDPI=192`、工作区 2358×1182）：官方 0.1.2（无 `FitToWorkArea`）窗口落在 -121,-239、2388×1308，左上角和边缘被裁；带 `FitToWorkArea` 的构建是 0,0 / 2358×1182，正好贴满工作区。Win10 22H2 200%：工作区 2358×1198，窗口 0,0 2358×1198 贴满。子会话仍是固定的 1920×1080（设计如此），抓图 1280×720、缩放比 0.67。注意：在虚拟机上改缩放别走注册表（`LogPixels`/`Win8DpiScaling` 写了会被忽略），也别用 `ChangeDisplaySettings`（SVGA 适配器直接返回 -1），要用「设置 → 显示 → 缩放」这个界面（AutomationId `SystemSettings_Display_Scaling_ItemSizeOverride_ComboBox`）；改完注销一次才彻底生效，Win11 上重启比注销更稳 |
-| 非 936 系统区域（非中文 Windows） | **部分已验** | en-US 系统上界面中文正常显示，没有方块字（客户机只装了 simsun，字体够用）。剪贴板：子会话里写剪贴板，十几秒后宿主能读到，子会话→控制台方向通；反方向（宿主→子会话）在 VMware 里测不出结论——VMware 的宿主到客户机剪贴板是按需下发，`Get-Clipboard` 不触发，要真机才能定。输入法没验：那台客户机只有 en-US 键盘、ACP 1252，没装中文输入法，中文文本只能走 `type` 的 Unicode 路径（这条是通的） |
-| 多用户同时使用 | 未测 | 系统限制是"每用户一个子会话"，不是"每机器一个"；两个管理员账户各开一个理论上互不干扰，但 Host 的环回端口、`%LOCALAPPDATA%` 下的 endpoint 文件、单实例互斥都是按用户隔离的，没做过多用户并发测试 |
-| UEFI + 安全启动 | **已验（VMware 虚拟 UEFI）** | Win10 22H2 在这套组合下安装、控制台、子会话、抓图全过。真机 UEFI 仍没记录，但启动链本身没被碰过 |
+| 非 936 系统区域（非中文 Windows） | **部分已验** | en-US 系统上界面中文正常显示，没有方块字（客户机只装了 simsun，字体够用）。剪贴板**双向都已验**：VMware 里只验出子会话→宿主；真机上补了反方向——宿主 `Set-Clipboard "agentdesk-clip-6447"` 后子会话 `clipboard` 能读到，子会话写入 `from-child-4479` 宿主也读得到。之前 VM 里测不出是 VMware 的按需下发，不是产品问题。输入法没验：那台客户机只有 en-US 键盘、ACP 1252，没装中文输入法，中文文本只能走 `type` 的 Unicode 路径（这条是通的） |
+| 多用户同时使用 | **未测，平台侧先卡住** | 系统限制是"每用户一个子会话"，不是"每机器一个"；端口有 8765..8774 的 fallback，endpoint 文件在 `%LOCALAPPDATA%`、单实例互斥用 `Local\` 前缀，都是按用户/按会话隔离的。真卡住的是远程会话槽：客户端版只允许一个远程会话，而子会话本身就是远程会话（`qwinsta` 里 `7a78...#0` 就是 rdp 类型）。2026-12-04 试过建第二个管理员账户 + `mstsc /v:localhost` 模拟第二个会话，被系统直接拒——「计算机无法连接到远程计算机上的另一个控制台会话，原因是您正在运行一个控制台会话」。要真验必须另一台机器 mstsc 进来，或真的切换用户再看第二个子会话能不能建 |
+| UEFI + 安全启动 | **已验（真机 + VMware 虚拟 UEFI）** | Win10 22H2 在这套组合下安装、控制台、子会话、抓图全过。真机补上了：本机是 UEFI + GPT + Secure Boot 开着（`BiosFirmwareType=Uefi`、`Confirm-SecureBootUEFI=True`、两块 NVMe 都是 GPT），B1–B4 全部在这台机器上真机跑过 |
 | Windows 10 | **已验（22H2 教育版 19045）** | 安装、控制台显示、子会话创建、会话抓图都正常。家庭版仍然在安装时直接拒绝 |
 | 小屏（1280×720，100%） | **已验** | 工作区 1280×680，窗口自动收到 1280×680 贴满，UI 不裁切 |
 | 卸载 | **已验（静默 + 交互，Win10 + Win11）** | 静默：`unins000.exe /VERYSILENT` 之后 `app`/`bin`/卸载键/桌面与开始菜单快捷方式全部清掉；`logs`、`agent\*.json`、`*.endpoint`、`child.session` 保留——安装器里"是否删除用户数据"在静默模式默认取否。交互（Win10 22H2、Win11 26H2 都跑过）：先出向导自带的「您确认要完全移除 AgentDesk 及其所有组件吗？」，点「是」进入「卸载状态」进度页之后才弹「是否同时删除运行数据（日志、抓屏、会话记录、界面配置）」，在 Win11 上选「否」走到底：`app`、`bin`、`unins000.*`、卸载注册键、桌面与开始菜单快捷方式、PATH 条目全清，`logs`（audit.jsonl / desktop.log / host.log）、`agent\`、三个 `.endpoint`、`child.session` 原样留着 |
@@ -156,8 +156,9 @@ session 1  : ShellExperienceHost 存在
 - **Win32 下拉列表的项不给滚**：`--scroll-into-view` 会让查找把屏外元素也算进来（默认跳过 `IsOffscreen`），但对 ComboBox 里的 ListItem 调 `ScrollItemPattern.ScrollIntoView()` 会报「Operation cannot be performed」。回执会提示先 `--expand` 再选。
 - **老对话框的按钮状态不跟着 UIA 写值刷新**：`ValuePattern` 底层走 `WM_SETTEXT`，不触发 `EN_CHANGE`，所以「运行」的「确定」在写完值之后还是灰的。产品侧补发了 `EN_CHANGE` / `CBN_EDITCHANGE`，对方若用别的机制判断（自定义绘制、异步校验）仍可能不认——这种情况只能 `click` 进去再 `type`。
 - **会关窗口的按钮没有回执**：`uia-click` 点「确定」这类按钮时，UIA 的 `Invoke()` 常常等不到返回（窗口已经销毁）。现在 2.5 秒就返回并说明「点击大概率已生效」，但调用方不能把"没回执"当成"没点到"。
-- **RangeValuePattern 没有真机验证**：本机没找到用滑块的经典 Win32 窗口，`--range` 只有编译期保证。
-- **`kill` 的 `--tree` 没单独验证**：按 pid 结束、按名字结束、`--all`、受保护进程拒绝都跑过；`--tree` 走的是 `Process.Kill(entireProcessTree: true)`，只有代码保证。
+- **RangeValuePattern 已验（2026-12-04 真机）**：目标是「鼠标属性」里的「双击速度」滑块（`msctls_trackbar32`，UIA 报 `Slider`），**实际范围是 0~10，不是 200~900**。`--range 3` / `--range 7` 写进去回读一致；`--range 400` 和 `--range 5000` 都夹到 10 并在回执里说明「超出 0~10，已夹到边界」。写完已恢复默认 5。
+- **`kill` 的 `--tree` 已验（带对照组）**：`cmd /c start /b ping -n 60 ...` 造父子两层（cmd 30052 + PING 23580），`kill --pid 30052 --tree` 之后两个都没了；对照组同样结构只杀 cmd（9892），PING 24848 还活着——`--tree` 确实是整棵树，不带时只收父进程。
+- **mstsc 连本机会被拒**：想在真机上模拟"第二个远程会话"，用第二个管理员账户 `mstsc /v:localhost`，系统直接弹「计算机无法连接到远程计算机上的另一个控制台会话，原因是您正在运行一个控制台会话」。这条不是 AgentDesk 的行为，是 Windows 客户端版的自我连接限制，也说明"多用户并发"不能靠 mstsc 在本机模拟。
 
 
 ## 14. `job` 与 `display` 的实测边界（2026-12-04 真机）

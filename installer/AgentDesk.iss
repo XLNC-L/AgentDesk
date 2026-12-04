@@ -181,20 +181,22 @@ var
 
 function InitializeUninstall(): Boolean;
 begin
-  Result := True;
   RemoveUserData := False;
-  if not UninstallSilent then
-  begin
-    if MsgBox('是否同时删除运行数据（日志、抓屏、会话记录、界面配置）？' + #13#10 +
-              '选择“否”只删程序，这些文件保留。', mbConfirmation, MB_YESNO) = IDYES then
-      RemoveUserData := True;
-  end;
+  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    // 顺序讲究：向导的"确定要卸载吗"在这一步之前已经问过了，
+    // 所以"要不要连运行数据一起删"放在这里问，不会抢在确认卸载前面。
+    if not UninstallSilent then
+    begin
+      if MsgBox('是否同时删除运行数据（日志、抓屏、会话记录、界面配置）？' + #13#10 +
+                '选择“否”只删程序，这些文件保留。', mbConfirmation, MB_YESNO) = IDYES then
+        RemoveUserData := True;
+    end;
     KillRunningProcesses;
     RemoveFromUserPath;
   end;

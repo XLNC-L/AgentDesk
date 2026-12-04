@@ -42,6 +42,9 @@ agentdesk-cli status
 | `key` | `--keys "Ctrl+S"` | 组合键 |
 | `windows` | — | 列子会话的顶层窗口（handle / pid / class / title） |
 | `uia` | `--window "标题"` `--depth 5` `--max 200` | 导出控件树：类型、名字、矩形、可用动作 |
+| `uia-set` | `--name` / `--automation-id` `--value` `--range` `--toggle on\|off` `--expand` `--collapse` `--scroll-into-view` | 往控件里写值（走 UIA 模式，不点坐标也不打字），写完回读 |
+| `ps` | `--name 过滤` | 列子会话里的进程：pid、名字、会话号、内存、启动时间、是否受保护、窗口标题 |
+| `kill` | `--pid N` 或 `--name 名` `--all` `--force` `--tree` | 结束子会话里的进程。同名多个时默认只结束内存最大的那个，`--all` 才全清 |
 | `ocr` | `--window "标题"` / `--pid N` `--find "字"` `--out 路径` `--no-annotate` | 认屏幕上的字：每行文本 + 桌面坐标 + 标注图（UIA 空的自绘界面用） |
 | `find` | `--text "字"` `--window "标题"` / `--pid N` `--click` `--auto-activate` `--force` `--button` `--double` | 按字定位，点这几个字自己的中心；目标不在前台时拒点，`--auto-activate` 先切前台重认，`--force` 硬点 |
 | `wait` | `--window "标题"` / `--gone "标题"` / `--state Running` / `--stable` `--timeout 30` `--interval 400` | 等条件成立，满足即返回 |
@@ -100,6 +103,36 @@ agentdesk-cli uia --window "Notepad" --depth 4
 ```
 
 一个按钮在这里约 120 字节，在截图里是几十 KB 像素。先 `uia` 找目标，再拿它的 `x+width/2, y+height/2` 去 `click`，就不用对着图量坐标了。找不到想要的名字就加大 `--depth`；列表太长用 `--window` 只导一个窗口。
+
+## 往控件里写值，别打字
+
+`uia-set` 走控件自己的 UIA 模式，不抢焦点、不按键，写完回读：
+
+```powershell
+agentdesk-cli uia-set --name "用户名" --value "admin"
+agentdesk-cli uia-set --name "字体(F):" --type ComboBox --expand
+agentdesk-cli uia-set --name "高级查看(V)" --type CheckBox --toggle on
+agentdesk-cli uia-set --name "缩放" --range 150
+agentdesk-cli uia-set --name "宋体" --type ListItem --scroll-into-view
+```
+
+- 写完 1.5 秒内回读控件值，没变就报「写了但没生效」，不假装成功
+- 只读、不支持这种模式、名字找不到，都直说是哪一条
+- 老式 Win32 对话框的「确定」只认 EN_CHANGE，UIA 写值不触发它，所以写完会补一条通知把按钮点亮
+- 滑块超界会夹到边界并在回执里说明
+- 会关窗口的按钮（确定 / 完成 / 退出）经常等不到 UIA 回执，`uia-click` 2.5 秒就返回，让你自己回来看现状
+
+## 起了进程，要能看见、能收回
+
+```powershell
+agentdesk-cli ps                       # 子会话里都有什么在跑
+agentdesk-cli ps --name chrome         # 只看 chrome
+agentdesk-cli kill --name chrome       # 同名多个时只结束内存最大的那个
+agentdesk-cli kill --name chrome --all # 一次全清
+agentdesk-cli kill --name explorer --force   # 桌面外壳默认不动
+```
+
+只动子会话里的进程。`csrss` / `winlogon` / `dwm` 这类系统关键进程和 Agent 自己一律拒绝，理由写在回执里。
 
 ## 等条件，别 sleep
 

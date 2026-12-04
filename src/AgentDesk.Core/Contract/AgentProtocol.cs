@@ -62,6 +62,18 @@ public static class AgentCommands
 
     /// <summary>保持唤醒。参数：<c>{"enabled":true,"seconds":0}</c>，seconds=0 表示一直保持。</summary>
     public const string KeepAwake = "keep-awake";
+
+    /// <summary>列子会话进程。参数：<c>{"name":"chrome"}</c>。返回 pid / 名字 / 会话号 / 窗口标题 / 内存。</summary>
+    public const string Ps = "ps";
+
+    /// <summary>结束子会话进程。参数：<c>{"pid":1234}</c> 或 <c>{"name":"chrome","all":false}</c>。</summary>
+    public const string Kill = "kill";
+
+    /// <summary>
+    /// 往控件里写值。参数：<c>{"name":"用户名","value":"admin","range":42,"toggle":"on","expand":"expand","scrollIntoView":true}</c>。
+    /// 写完回读校验。
+    /// </summary>
+    public const string UiaSet = "uia-set";
 }
 
 /// <summary>Agent 通道端点（端口 + 令牌），写入 <c>%LOCALAPPDATA%\AgentDesk\agent.endpoint</c>。</summary>

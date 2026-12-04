@@ -51,6 +51,14 @@ internal static class Tools
             Prop("arguments", "string", "命令行参数"),
             Prop("waitMs", "integer", "等多久（毫秒）；0 表示只启动不等"),
             Prop("allowDangerous", "boolean", "要跑 .ps1/.bat/.cmd 等脚本时必须显式传 true")),
+        Def("agentdesk_ps", "列子会话里的进程：pid、名字、窗口标题、内存、启动时间。挂机挂出一堆实例时先看一眼。",
+            Prop("name", "string", "只列名字包含这段的进程，例如 chrome")),
+        Def("agentdesk_kill", "结束子会话里的进程。只动子会话内的，系统关键进程和 Agent 自身会被拒。",
+            Prop("pid", "integer", "要结束的 pid；和 name 二选一"),
+            Prop("name", "string", "按进程名结束（包含匹配）；同名多个默认只结束最大的那个"),
+            Prop("all", "boolean", "同名的全部结束"),
+            Prop("tree", "boolean", "连子进程一起结束"),
+            Prop("force", "boolean", "允许结束 explorer（结束后子会话桌面会空掉）")),
         Def("agentdesk_wait", "等条件成立再继续：控件出现、窗口出现、窗口消失、会话状态、或画面不再变化。比 sleep 准。",
             Prop("uia", "string", "等这个控件出现（UIA 名字，比坐标稳）"),
             Prop("automationId", "string", "按自动化 id 等控件"),
@@ -79,6 +87,17 @@ internal static class Tools
             Prop("type", "string", "限定控件类型，例如 Button / Edit / MenuItem"),
             Prop("index", "integer", "同一个名字有多个时点第几个，从 0 开始"),
             Prop("action", "string", "auto（默认）/ invoke / toggle / select / click")),
+        Def("agentdesk_uia_set", "往控件里直接写值，不点坐标也不打字：走控件自己的 UIA 模式，写完回读校验。写不进去会明确说（只读 / 不支持 / 收下又忽略）。",
+            Prop("name", "string", "控件名字"),
+            Prop("automationId", "string", "控件自动化 id；名字重名时用它"),
+            Prop("window", "string", "限定在哪个窗口里找（标题包含即可）"),
+            Prop("type", "string", "限定控件类型，例如 Edit / Slider / CheckBox"),
+            Prop("index", "integer", "同名多个时操作第几个，从 0 开始"),
+            Prop("value", "string", "要写进输入框的文字（ValuePattern）"),
+            Prop("range", "number", "要设的数值，滑块/进度条用（RangeValuePattern，超界自动夹到边界）"),
+            Prop("toggle", "string", "开关：on / off / toggle（勾选框用）"),
+            Prop("expand", "string", "expand 展开 / collapse 收起（树、折叠面板用）"),
+            Prop("scrollIntoView", "boolean", "先滚进可视区再操作")),
         Def("agentdesk_wait_uia", "等某个控件出现（或消失），条件满足立刻返回。比 wait stable 准：不用猜等几秒。",
             Prop("name", "string", "控件名字"), Prop("automationId", "string", "控件自动化 id"),
             Prop("window", "string", "限定窗口"), Prop("gone", "boolean", "true 表示等它消失"),
@@ -185,6 +204,15 @@ internal static class Tools
             wait = Int(arguments, "waitMs") ?? 0,
             allowDangerous = Bool(arguments, "allowDangerous"),
         }),
+        "agentdesk_ps" => Send(caller, Commands.AgentPs, new { name = Str(arguments, "name") }),
+        "agentdesk_kill" => Send(caller, Commands.AgentKill, new
+        {
+            pid = Int(arguments, "pid") ?? 0,
+            name = Str(arguments, "name"),
+            all = Bool(arguments, "all"),
+            force = Bool(arguments, "force"),
+            tree = Bool(arguments, "tree"),
+        }),
         "agentdesk_wait" => Wait(arguments, caller),
         "agentdesk_diff" => Diff(arguments, caller),
         "agentdesk_takeover" => Send(caller, Commands.Takeover, Bool(arguments, "release")
@@ -199,6 +227,19 @@ internal static class Tools
             type = Str(arguments, "type"),
             index = Int(arguments, "index") ?? 0,
             action = Str(arguments, "action") ?? "auto",
+        }),
+        "agentdesk_uia_set" => Send(caller, Commands.AgentUiaSet, new
+        {
+            name = Str(arguments, "name"),
+            automationId = Str(arguments, "automationId"),
+            window = Str(arguments, "window"),
+            type = Str(arguments, "type"),
+            index = Int(arguments, "index") ?? 0,
+            value = Str(arguments, "value"),
+            range = Str(arguments, "range"),
+            toggle = Str(arguments, "toggle"),
+            expand = Str(arguments, "expand"),
+            scrollIntoView = Bool(arguments, "scrollIntoView"),
         }),
         "agentdesk_wait_uia" => Send(caller, Commands.AgentWaitUia, new
         {
@@ -258,7 +299,7 @@ internal static class Tools
               + "agentdesk_push_file / agentdesk_launch / agentdesk_wait / agentdesk_diff / "
               + "agentdesk_takeover / agentdesk_audit / agentdesk_watch / agentdesk_uia_click / "
               + "agentdesk_wait_uia / agentdesk_pull_file / agentdesk_window / agentdesk_keep_awake / "
-              + "agentdesk_watchdog", true),
+              + "agentdesk_watchdog / agentdesk_ps / agentdesk_kill / agentdesk_uia_set", true),
     };
 
     private static (string Text, bool Failed) Wait(JsonElement arguments, string caller)

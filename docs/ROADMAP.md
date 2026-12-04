@@ -4,16 +4,17 @@
 
 ## P0 · 低成本增量（下一批就做）
 
-### B1 `uia-set` —— 往控件里写值
-- 现状：`uia-click --action` 只有 invoke / toggle / select / click。填输入框只能 `type`，必须先保证焦点落在框里；多行文本、数字框、滑杆、下拉展开全废。
-- 要补：`set_value`（ValuePattern）、`set_range`（RangeValuePattern）、`expand` / `collapse`（ExpandCollapsePattern）、`scroll_into_view`（ScrollItemPattern）。
-- 判定：写完回读控件值；1.5 秒后仍是旧值就报失败（有些控件收下值再忽略，Anode 也是这么判的）。
-- 成本：低。Provider 引用已有，纯增量命令。
+### B1 `uia-set` —— 往控件里写值 ✅ 2026-12-04
+- 已完成：`--value`（ValuePattern）、`--range`（RangeValuePattern，超界夹到边界）、`--expand` / `--collapse`、`--toggle on|off`（TogglePattern，最多重试 3 次）、`--scroll-into-view`（ScrollItemPattern）。
+- 做完回读：value 写后 1.5 秒内比对（剥掉控件自己补的尾随换行），range 比对数值；只读、缺模式、找不到都直说原因。
+- 真机结论：字符映射表上 value / toggle on|off / expand / collapse 全通；`--scroll-into-view` 对 Win32 下拉列表里的项会报「嘴上支持实际不给滚」，回执会提示先 `--expand`。
+- 两项额外修复：老式对话框「确定」只认 EN_CHANGE（UIA 写值不触发），写完补一条通知点亮按钮；`uia-click` 点「确定」时 invoke 等不到回执，改成 2.5 秒超时返回，不再拖死 Agent。
+- 未覆盖：RangeValuePattern 没有真机目标（本机没找到一个用滑块的经典 Win32 窗口），代码路径只有编译期保证。
 
-### B2 `ps` + `kill` —— 列/杀子会话进程
-- 现状：能 `shell` 起进程，但看不见、收不回。挂机挂出几个浏览器实例只能注销整个会话。
-- 要补：`ps`（pid、进程名、会话号、窗口标题、启动时间、内存）、`kill --pid N | --name xxx`（只允许杀子会话内进程，系统进程和 Host/Agent 拒绝）。
-- 成本：低，半天量级。
+### B2 `ps` + `kill` —— 列/杀子会话进程 ✅ 2026-12-04
+- 已完成：`ps`（pid、进程名、会话号、窗口标题、启动时间、内存、是否受保护）、`kill --pid N | --name xxx [--all] [--force] [--tree]`。
+- 判定：只动当前子会话内的进程；system / csrss / winlogon / dwm 等白名单直接拒，Agent 自身拒，explorer 要 `--force`；按名匹配到多个时默认只杀内存最大的那个。
+- 真机结论：列 35 个进程、Session 列全对；`kill --name notepad` 只结束最大的一个并提示「同名还有 1 个没动」；`kill --name explorer` / `csrss` / Agent 自身都被拒且理由正确。
 
 ## P1 · 成本中等（P0 之后）
 

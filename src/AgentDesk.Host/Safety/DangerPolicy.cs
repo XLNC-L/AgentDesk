@@ -23,7 +23,7 @@ internal static class DangerPolicy
     public static bool IsQuery(string command) =>
         command is Commands.Status or Commands.AgentStatus or Commands.AgentWindows
             or Commands.AgentUia or Commands.AgentWaitUia or Commands.Environment or Commands.EnvironmentPlan
-            or Commands.EnvironmentCheck or Commands.Audit;
+            or Commands.EnvironmentCheck or Commands.Audit or Commands.AgentPs;
 
     /// <summary>返回拦下的理由；<c>null</c> 表示放行。</summary>
     public static string? Refuse(string command, JsonElement arguments, bool allowDangerous)

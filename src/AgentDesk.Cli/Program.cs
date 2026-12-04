@@ -29,7 +29,7 @@ internal static class Program
     /// </summary>
     private static readonly HashSet<string> ReadOnly = new(StringComparer.OrdinalIgnoreCase)
     {
-        "status", "windows", "uia", "wait", "env", "whoami", "help", "audit", "prompt",
+        "status", "windows", "uia", "wait", "env", "whoami", "help", "audit", "prompt", "ps",
         "capture", "annotated", "diff", "ensure",
     };
 
@@ -290,6 +290,31 @@ internal static class Program
                 }, null);
             }
 
+            case "uia-set":
+            {
+                var setName = line.Get("name") ?? line.Get("text");
+                var setId = line.Get("automation-id") ?? line.Get("automationId") ?? line.Get("id");
+                if (string.IsNullOrWhiteSpace(setName) && string.IsNullOrWhiteSpace(setId))
+                {
+                    return (null, null, "uia-set 至少要给 --name \"用户名\" 或 --automation-id \"id\"");
+                }
+
+                var collapse = line.Has("collapse");
+                return (Commands.AgentUiaSet, new
+                {
+                    name = setName,
+                    automationId = setId,
+                    window = line.Get("window"),
+                    type = line.Get("type"),
+                    index = line.GetInt("index", 0),
+                    value = line.Get("value"),
+                    range = line.Get("range"),
+                    toggle = line.Get("toggle"),
+                    expand = collapse ? "collapse" : line.Has("expand") ? "expand" : null,
+                    scrollIntoView = line.Has("scroll-into-view"),
+                }, null);
+            }
+
             case "pull":
             {
                 var from = line.Get("from") ?? line.Get("file") ?? line.Get("path");
@@ -477,6 +502,28 @@ internal static class Program
                             : 0,
                         allowDangerous = line.Has("allow-dangerous"),
                     }, null);
+            }
+
+            case "ps":
+                return (Commands.AgentPs, new { name = line.Get("name") }, null);
+
+            case "kill":
+            {
+                var killPid = line.Has("pid") ? line.GetInt("pid", 0) : 0;
+                var killName = line.Get("name");
+                if (killPid <= 0 && string.IsNullOrWhiteSpace(killName))
+                {
+                    return (null, null, "kill 需要 --pid N，或 --name 进程名（可加 --all 一次全结束）");
+                }
+
+                return (Commands.AgentKill, new
+                {
+                    pid = killPid,
+                    name = killName,
+                    all = line.Has("all"),
+                    force = line.Has("force"),
+                    tree = line.Has("tree"),
+                }, null);
             }
 
             case "start":
@@ -1536,6 +1583,11 @@ internal static class Program
             return ExitOk;
         }
 
+        if (command == Commands.AgentPs)
+        {
+            return PrintProcesses(root);
+        }
+
         if (command == Commands.AgentUia)
         {
             return PrintUia(root);
@@ -1564,6 +1616,44 @@ internal static class Program
 
         Console.Error.WriteLine(string.IsNullOrWhiteSpace(message) ? "失败" : message);
         return ExitFailed;
+    }
+
+    private static int PrintProcesses(JsonElement root)
+    {
+        if (!root.TryGetProperty("data", out var rows) || rows.ValueKind != JsonValueKind.Array)
+        {
+            var reason = Text(root, "message");
+            Console.Out.WriteLine(string.IsNullOrWhiteSpace(reason) ? "（没拿到进程列表）" : reason);
+            return ExitOk;
+        }
+
+        var total = 0;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (total == 0)
+            {
+                Console.Out.WriteLine("pid\tname\tsession\tmemMB\tstarted\tprotected\ttitle");
+            }
+
+            total++;
+            Console.Out.WriteLine(string.Join('\t',
+                Text(row, "pid"),
+                Text(row, "name"),
+                Text(row, "session"),
+                Text(row, "memoryMb"),
+                Text(row, "started"),
+                row.TryGetProperty("protected", out var prot) && prot.ValueKind == JsonValueKind.True ? "是" : "",
+                Text(row, "title")));
+        }
+
+        if (total == 0)
+        {
+            Console.Out.WriteLine("（子会话里没有匹配的进程）");
+            return ExitOk;
+        }
+
+        Console.Out.WriteLine($"共 {total} 个进程（内存从大到小；protected 标「是」的 kill 会被拒）");
+        return ExitOk;
     }
 
     private static int PrintAudit(JsonElement root)
@@ -1806,6 +1896,10 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   uia-click --name "保存" [--automation-id "saveButton"] [--window "标题"] [--type Button]
                                       [--index 0] [--action auto|invoke|toggle|select|click]
                                       按控件点（不靠坐标），优先用控件自己的模式
+  uia-set --name "用户名" --value "admin" [--window "标题"]
+                                      [--range 42 | --toggle on|off | --expand | --collapse | --scroll-into-view]
+                                      直接往控件里写值（不点坐标、不打字），写完回读校验；
+                                      只读或不支持会明说，对手上开着别的窗口也不怕
   rightclick --x N --y N             等于 click --button right
   doubleclick --x N --y N            等于 click --clicks 2
   drag   --from "x,y" --to "x,y" [--button left] [--steps 24]
@@ -1835,6 +1929,9 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   replay --in task.json               把录好的任务重跑一遍（遇错停，--continue-on-error 跑完）
   shell  --path notepad.exe [--args "…"] [--wait 3000]
                                       不带 --wait 只报 pid；带 --wait 等它退出，回退出码和输出
+  ps     [--name "chrome"]            列子会话里的进程（pid、名字、窗口标题、内存）
+  kill   --pid 1234 | --name chrome [--all] [--tree] [--force]
+                                      结束子会话里的进程；系统关键进程与 Agent 自身会被拒
   start                               让后台服务建一个新会话
   logoff                              注销当前会话
   shutdown                            让后台服务退出（会先注销）

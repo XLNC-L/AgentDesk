@@ -58,6 +58,9 @@ internal sealed class HttpGateway
         ["window"] = Commands.AgentWindow,
         ["keep-awake"] = Commands.AgentKeepAwake,
         ["watchdog"] = Commands.Watchdog,
+        ["ps"] = Commands.AgentPs,
+        ["kill"] = Commands.AgentKill,
+        ["uia-set"] = Commands.AgentUiaSet,
     };
 
     private static readonly HashSet<string> DirectCommands = new(StringComparer.OrdinalIgnoreCase)
@@ -69,6 +72,7 @@ internal sealed class HttpGateway
         Commands.AgentShell, Commands.AgentClipboardGet, Commands.AgentClipboardSet, Commands.PushFile,
         Commands.PullFile, Commands.AgentUiaClick, Commands.AgentWaitUia, Commands.AgentCaptureAnnotated,
         Commands.AgentWindow, Commands.AgentKeepAwake, Commands.Watchdog,
+        Commands.AgentPs, Commands.AgentKill, Commands.AgentUiaSet,
     };
 
     public HttpGateway(Func<string, JsonElement, string?, string> dispatch, Action<string> log)

@@ -63,6 +63,7 @@ internal sealed class IpcServer
         Commands.WatchMode,
         Commands.SetInputBlock,
         Commands.Audit,
+        Commands.AgentPs,
     };
 
     /// <summary>会产生可见结果的动作：状态层优先显示这一条，而不是"又在移动鼠标"。</summary>
@@ -81,6 +82,8 @@ internal sealed class IpcServer
         Commands.PushFile,
         Commands.PullFile,
         Commands.AgentShell,
+        Commands.AgentKill,
+        Commands.AgentUiaSet,
         Commands.AgentUiaClick,
         Commands.AgentWindow,
         Commands.AgentKeepAwake,
@@ -519,6 +522,8 @@ internal sealed class IpcServer
         Commands.PushFile,
         Commands.PullFile,
         Commands.AgentShell,
+        Commands.AgentKill,
+        Commands.AgentUiaSet,
         Commands.AgentUiaClick,
         Commands.AgentWindow,
     };
@@ -1052,6 +1057,49 @@ internal sealed class IpcServer
                         ? $"看门狗已开：agent 静默 {_watchdogIdleSeconds} 秒且画面还在动，就把控制权交回人（并记审计）。"
                         : "看门狗已关。"), JsonOptions);
             }
+
+            case Commands.AgentUiaSet:
+                return Forward(AgentCommands.UiaSet, new
+                {
+                    name = OptionalString(arguments, "name"),
+                    automationId = OptionalString(arguments, "automationId") ?? OptionalString(arguments, "id"),
+                    window = OptionalString(arguments, "window"),
+                    type = OptionalString(arguments, "type"),
+                    index = Int(arguments, "index"),
+                    value = OptionalString(arguments, "value"),
+                    range = OptionalString(arguments, "range"),
+                    toggle = OptionalString(arguments, "toggle"),
+                    expand = arguments.ValueKind == JsonValueKind.Object
+                             && arguments.TryGetProperty("collapse", out var collapseFlag)
+                             && collapseFlag.ValueKind == JsonValueKind.True
+                        ? "collapse"
+                        : OptionalString(arguments, "expand"),
+                    scrollIntoView = arguments.ValueKind == JsonValueKind.Object
+                                     && arguments.TryGetProperty("scrollIntoView", out var scrollFlag)
+                                     && scrollFlag.ValueKind == JsonValueKind.True,
+                });
+
+            case Commands.AgentPs:
+                return Forward(AgentCommands.Ps, new
+                {
+                    name = OptionalString(arguments, "name"),
+                });
+
+            case Commands.AgentKill:
+                return Forward(AgentCommands.Kill, new
+                {
+                    pid = Int(arguments, "pid"),
+                    name = OptionalString(arguments, "name"),
+                    all = arguments.ValueKind == JsonValueKind.Object
+                          && arguments.TryGetProperty("all", out var killAll)
+                          && killAll.ValueKind == JsonValueKind.True,
+                    force = arguments.ValueKind == JsonValueKind.Object
+                            && arguments.TryGetProperty("force", out var killForce)
+                            && killForce.ValueKind == JsonValueKind.True,
+                    tree = arguments.ValueKind == JsonValueKind.Object
+                           && arguments.TryGetProperty("tree", out var killTree)
+                           && killTree.ValueKind == JsonValueKind.True,
+                });
 
             default:
                 return JsonSerializer.Serialize(new ResponseDto(false, "未知命令：" + command), JsonOptions);

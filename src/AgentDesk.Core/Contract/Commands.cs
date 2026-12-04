@@ -115,6 +115,21 @@ public static class Commands
 
     /// <summary>看门狗开关。参数：<c>{"enabled":true,"idleSeconds":180}</c></summary>
     public const string Watchdog = "watchdog";
+
+    /// <summary>列子会话里的进程。参数：<c>{"name":"chrome"}</c>（可选，按名字包含匹配）。</summary>
+    public const string AgentPs = "agentPs";
+
+    /// <summary>
+    /// 结束子会话里的进程。参数：<c>{"pid":1234}</c> 或 <c>{"name":"chrome","all":false}</c>。
+    /// 只作用于子会话，系统关键进程与 Host / Agent 自身会被拒。
+    /// </summary>
+    public const string AgentKill = "agentKill";
+
+    /// <summary>
+    /// 往控件里写值（ValuePattern / RangeValuePattern / ExpandCollapse / Toggle / ScrollItem），写完回读校验。
+    /// 参数：<c>{"name":"用户名","value":"admin","range":42,"toggle":"on","expand":"expand","scrollIntoView":true}</c>
+    /// </summary>
+    public const string AgentUiaSet = "agentUiaSet";
 }
 
 /// <summary>

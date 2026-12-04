@@ -149,3 +149,12 @@ session 1  : ShellExperienceHost 存在
 
 第三个，不是环境问题而是产品自己的体验：安装器开了 `PrivilegesRequiredOverridesAllowed=dialog`，管理员双击时会先弹「Select install mode」，默认高亮的是「Install for all users (recommended)」，选它会把程序装进 `C:\Program Files\AgentDesk`；要按设计装到 `%LOCALAPPDATA%` 得手动选「Install for me only」。对一个只服务当前登录用户的产品，默认推荐「为所有用户安装」是反的，要么把默认改掉，要么在下载页把这一步写清楚。
 
+
+## 13. `uia-set` 与 `ps` / `kill` 的实测边界（2026-12-04 真机）
+
+- **子会话里 ShellExecute 会被拒**：在「运行」对话框里写值后点「确定」，对话框正常关闭、也确实去启动了目标，但走 explorer 的 shell 执行在子会话里失败，弹出「Windows 无法访问指定设备、路径或文件」。`shell --path xxx` 走的是 CreateProcess，同一台机器上正常。也就是说写值链路是通的，卡住的是"由 shell 拉进程"这一步。
+- **Win32 下拉列表的项不给滚**：`--scroll-into-view` 会让查找把屏外元素也算进来（默认跳过 `IsOffscreen`），但对 ComboBox 里的 ListItem 调 `ScrollItemPattern.ScrollIntoView()` 会报「Operation cannot be performed」。回执会提示先 `--expand` 再选。
+- **老对话框的按钮状态不跟着 UIA 写值刷新**：`ValuePattern` 底层走 `WM_SETTEXT`，不触发 `EN_CHANGE`，所以「运行」的「确定」在写完值之后还是灰的。产品侧补发了 `EN_CHANGE` / `CBN_EDITCHANGE`，对方若用别的机制判断（自定义绘制、异步校验）仍可能不认——这种情况只能 `click` 进去再 `type`。
+- **会关窗口的按钮没有回执**：`uia-click` 点「确定」这类按钮时，UIA 的 `Invoke()` 常常等不到返回（窗口已经销毁）。现在 2.5 秒就返回并说明「点击大概率已生效」，但调用方不能把"没回执"当成"没点到"。
+- **RangeValuePattern 没有真机验证**：本机没找到用滑块的经典 Win32 窗口，`--range` 只有编译期保证。
+- **`kill` 的 `--tree` 没单独验证**：按 pid 结束、按名字结束、`--all`、受保护进程拒绝都跑过；`--tree` 走的是 `Process.Kill(entireProcessTree: true)`，只有代码保证。

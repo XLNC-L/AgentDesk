@@ -254,6 +254,36 @@ internal static class Program
                             Bool(arguments, "disappear"));
                         reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
                     }
+                    else if (command == AgentCommands.UiaSet)
+                    {
+                        var (ok, message, data) = AgentOps.UiaSet(
+                            Str(arguments, "name"),
+                            Str(arguments, "automationId"),
+                            Str(arguments, "window"),
+                            Str(arguments, "type"),
+                            Int(arguments, "index"),
+                            Str(arguments, "value"),
+                            Str(arguments, "range"),
+                            Str(arguments, "toggle"),
+                            Str(arguments, "expand"),
+                            Bool(arguments, "scrollIntoView"));
+                        reply = JsonSerializer.Serialize(new { ok, message, data }, Json);
+                    }
+                    else if (command == AgentCommands.Ps)
+                    {
+                        var rows = AgentOps.ListProcesses(Str(arguments, "name"));
+                        reply = JsonSerializer.Serialize(new { ok = true, data = rows }, Json);
+                    }
+                    else if (command == AgentCommands.Kill)
+                    {
+                        var (ok, message) = AgentOps.KillProcess(
+                            Int(arguments, "pid"),
+                            Str(arguments, "name"),
+                            Bool(arguments, "all"),
+                            Bool(arguments, "force"),
+                            Bool(arguments, "tree"));
+                        reply = JsonSerializer.Serialize(new { ok, message }, Json);
+                    }
                     else
                     {
                         var (ok, message) = AgentOps.Execute(command, arguments);

@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- `uia-set`：往控件里直接写值（`--value` / `--range` / `--toggle on|off` / `--expand` / `--collapse` / `--scroll-into-view`），走 UIA 模式，不抢焦点也不打字，写完 1.5 秒内回读校验；老式 Win32 对话框的「确定」只认 EN_CHANGE，写完会补一条通知把按钮点亮
+- `ps` / `kill`：列子会话里的进程（pid、名字、会话号、内存、启动时间、是否受保护、窗口标题），按 pid 或名字结束；同名多个默认只结束内存最大的那个，`--all` 才全清；系统关键进程与 Agent 自身一律拒绝，explorer 要 `--force`
+- CLI / MCP / HTTP 三处入口同步：`agentdesk_ps`、`agentdesk_kill`、`agentdesk_uia_set`；HTTP 短名 `/api/ps`、`/api/kill`、`/api/uia-set`
+
+### Fixed
+
+- `uia-click` 点「确定」这类按完就关窗口的按钮时，UIA 的 invoke 等不到回执会把 Agent 拖死（Host 8 秒后判定卡住并重启 Agent）：现在 2.5 秒没回执就返回，并说明「点击大概率已生效，别等回执」
+- `uia-set` 写多行输入框时，控件自己在末尾补换行会让回读误判为「没写进去」：现在剥掉尾随换行再比，并在回执里注明
+
 ## [0.1.3] - 2026-12-04
 
 ### Fixed

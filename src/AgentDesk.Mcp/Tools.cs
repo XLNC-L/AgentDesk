@@ -77,6 +77,10 @@ internal static class Tools
             Prop("seconds", "integer", "接管多少秒，默认 120"),
             Prop("reason", "string", "告诉对方为什么接管"),
             Prop("release", "boolean", "true 表示立刻交回")),
+        Def("agentdesk_lease", "座位租约：多个 agent 共用一个子会话时，先租到的才许动手，其余会收到 seat_busy。一个人用可以不管；和别人抢的时候每次动手前 acquire，干久了续 renew，干完 release。",
+            Prop("action", "string", "acquire（默认）/ renew / release / status"),
+            Prop("ttl", "integer", "租多少秒，默认 120，最长 3600"),
+            Prop("reason", "string", "干什么用，写进日志方便事后看")),
         Def("agentdesk_audit", "看最近谁做了什么：调用方、命令、成功与否、耗时。排查“刚才那步到底谁干的”时用。",
             Prop("tail", "integer", "最近多少条，默认 20")),
         Def("agentdesk_watch", "开关观看模式。开着的时候所有输入命令都会被拒（只看不动）。", Prop("enabled", "boolean", "true 开，false 关")),
@@ -233,6 +237,12 @@ internal static class Tools
         "agentdesk_takeover" => Send(caller, Commands.Takeover, Bool(arguments, "release")
             ? new { released = true }
             : new { released = false, seconds = Int(arguments, "seconds") ?? 120, reason = Str(arguments, "reason") }),
+        "agentdesk_lease" => Send(caller, Commands.Lease, new
+        {
+            action = Str(arguments, "action") ?? "acquire",
+            ttl = Int(arguments, "ttl") ?? 120,
+            reason = Str(arguments, "reason"),
+        }),
         "agentdesk_audit" => Audit(arguments, caller),
         "agentdesk_uia_click" => Send(caller, Commands.AgentUiaClick, new
         {

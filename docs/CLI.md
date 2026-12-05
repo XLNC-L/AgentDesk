@@ -56,7 +56,8 @@ agentdesk-cli status
 | `logoff` | — | 注销当前会话 |
 | `shutdown` | — | 后台服务退出（先注销） |
 | `watch` | `--off` | 观看模式：只读，键鼠进不去 |
-| `takeover` | `--for 120` `--reason "…"` / `--release` | 把控制权交给人工 N 秒（到点自动交回），或立刻交回 |
+| `takeover` | `--for 120` `--reason "…"` / `--release` | 把控制权交给人工 N 秒（到点自动交回），或立刻交回；交还时回执给出人工操作了几秒、开了/关了哪些窗口 |
+| `lease` | `--ttl 120` `--reason "…"` / `--renew` / `--release` / `--status` | 座位租约：多个 agent 抢同一个子会话时，先租到的才许动手，其余的拿 `seat_busy` |
 | `audit` | `--tail 20` | 最近谁做了什么，按人话打印 |
 | `prompt` | — | 打印整段接入说明（三种调用方式 + 坐标规则 + 常用命令），贴给别人用 |
 | `block` | `--off` | 输入屏蔽：挡本机键鼠进子会话 |
@@ -245,6 +246,35 @@ agentdesk-cli shell --path cmd.exe --args "/c dir" --wait 3000   # 退出码 + s
 ```
 控制权    人在操作，还剩 59 秒自动交回（我来调一下窗口）
 ```
+
+交还的时候不只说"交回了"，会把人干了什么带给你：
+
+```
+已交回给 agent，输入命令恢复。人工这次一共操作了 42 秒；新开 2 个窗口（无标题 - 记事本、设置）；关掉 1 个（计算器）。接手前先用 agentdesk-cli windows 看一眼现在的状态，别按交接前的旧画面继续点。
+```
+
+窗口增删是交接前后各抓一次标题做的差集；没增删也会明说（"可能只是改内容、填表单"），免得你以为什么都没发生就接着按老步骤走。
+
+## 两个 agent 抢同一个座位
+
+`lease` 是给"不止一个 agent 连这台机器"的情况用的。先租到的才许动手：
+
+```powershell
+agentdesk-cli lease --ttl 120 --reason "跑一组回归"   # 座位归你，120 秒
+agentdesk-cli lease --renew                            # 干久了续一下
+agentdesk-cli lease --release                          # 干完让出来
+agentdesk-cli lease --status                           # 谁在占、还剩几秒
+```
+
+别人这时候发输入类命令（点击、输入、`uia-set`、`shell`、`job run`…）会被拒，回执里带剩余秒数和持有者：
+
+```
+座位被「租约流程A」占用，还剩 59 秒（seat_busy）。等它释放，或者用它自己的名字调用；抢之前先 agentdesk-cli lease --status 看谁在占。
+```
+
+只读命令不受影响：截图、枚举窗口、看作业输出、读剪贴板照样能用，所以排队的一方可以先看、攒计划，等租约空出来再动手。**没租约时一切照旧**，单 agent 用不需要管这条。
+
+租约按调用方名字归属（`--client`，MCP 读 `AGENTDESK_CLIENT`），同名即同一席位，不传令牌。
 
 ## 谁做了什么，能查
 

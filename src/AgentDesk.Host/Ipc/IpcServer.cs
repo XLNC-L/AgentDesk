@@ -46,6 +46,18 @@ internal sealed class IpcServer
 
     private string? _ownerReason;
 
+    /// <summary>人工接管开始的时刻（UTC ticks）；0 表示当前没有进行中的接管。</summary>
+    private long _ownerSinceTicks;
+
+    /// <summary>座位租约到期时刻（UTC ticks），0 表示没租出去。</summary>
+    private long _leaseUntilTicks;
+
+    /// <summary>租约持有者（调用方名字，同名即同一席位）。</summary>
+    private string? _leaseOwner;
+
+    /// <summary>人工接管开始那一刻的窗口标题集合，用来算"人在这期间开了/关了哪些窗口"。</summary>
+    private HashSet<string>? _ownerBeforeWindows;
+
     /// <summary>输入类命令的排队锁：多个 agent 同时点击时按顺序来，别把两串动作搅在一起。</summary>
     private readonly SemaphoreSlim _inputGate = new(1, 1);
 
@@ -471,14 +483,51 @@ internal sealed class IpcServer
         return JsonSerializer.Serialize(copy);
     }
 
+    /// <summary>
+    /// 会不会真实动到座位（键鼠、启动、作业、改控件）。观看模式、人工接管、座位租约都按这一组判。
+    /// 只读命令（截图、枚举窗口、看作业输出、读剪贴板）不在此列，永远放行。
+    /// </summary>
+    private static bool IsInputCommand(string command) => command is
+        Commands.AgentMove or Commands.AgentClick or Commands.AgentDrag
+        or Commands.AgentType or Commands.AgentKey or Commands.AgentClipboardSet
+        or Commands.AgentUiaClick or Commands.AgentUiaSet or Commands.AgentWindow
+        or Commands.AgentWheel or Commands.AgentShell
+        or Commands.AgentJobRun or Commands.AgentJobCancel;
+
+    /// <summary>
+    /// 抓一次子会话顶层窗口标题（排掉空白），用于交接前后对比。
+    /// 拿不到就返回空集合：窗口枚举失败不该让接管本身失败。
+    /// </summary>
+    private HashSet<string> SnapshotWindowTitles()
+    {
+        var titles = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            var raw = Forward(AgentCommands.Windows, null);
+            foreach (System.Text.RegularExpressions.Match match in
+                     System.Text.RegularExpressions.Regex.Matches(raw, "\"title\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""))
+            {
+                var text = System.Text.RegularExpressions.Regex.Unescape(match.Groups[1].Value);
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    titles.Add(text);
+                }
+            }
+        }
+        catch
+        {
+            // 枚举不到就算了，别把一次交接拖成错误
+        }
+
+        return titles;
+    }
+
     private string Invoke(string command, JsonElement arguments, string? caller)
     {
         // 观看模式和人工接管都是"人在操作"，agent 一律不许动手。
         var humanUntil = Volatile.Read(ref _ownerUntilTicks);
         var humanOwned = humanUntil > DateTime.UtcNow.Ticks;
-        if ((_watchMode || humanOwned) && command is Commands.AgentMove or Commands.AgentClick or Commands.AgentDrag
-                or Commands.AgentType or Commands.AgentKey or Commands.AgentClipboardSet
-                or Commands.AgentUiaClick or Commands.AgentWindow)
+        if ((_watchMode || humanOwned) && IsInputCommand(command))
         {
             if (command is not Commands.AgentMove)
             {
@@ -492,6 +541,22 @@ internal sealed class IpcServer
                 : "观看模式已开启：输入命令被拒绝（这是只看不动的状态，防止误操作）。"
                   + "人工接管期间本来就是这样的；要交回给 agent 操作，先关掉观看模式：agentdesk-cli watch --off（MCP：agentdesk_watch enabled=false）。";
             return JsonSerializer.Serialize(new ResponseDto(false, message), JsonOptions);
+        }
+
+        // 座位租约：多个 agent 抢同一个子会话时，只有持有者能动，其余直接回 seat_busy。
+        // 没租约时（常见情况：只接了一个 agent）整段跳过，行为与以前一致。
+        var leaseUntil = Volatile.Read(ref _leaseUntilTicks);
+        if (leaseUntil > DateTime.UtcNow.Ticks
+            && Volatile.Read(ref _leaseOwner) is { Length: > 0 } leaseOwner
+            && !string.Equals(caller, leaseOwner, StringComparison.OrdinalIgnoreCase)
+            && IsInputCommand(command)
+            && command is not Commands.Lease)
+        {
+            var left = Math.Max(1, (leaseUntil - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerSecond);
+            _log($"seat_busy：{caller ?? "匿名"} 想在 {leaseOwner} 持租时动手（{command}）");
+            return JsonSerializer.Serialize(new ResponseDto(false,
+                $"座位被「{leaseOwner}」占用，还剩 {left} 秒（seat_busy）。等它释放，或者用它自己的名字调用；"
+                + "抢之前先 agentdesk-cli lease --status 看谁在占。"), JsonOptions);
         }
 
         // 危险动作：掀会话、写系统目录、跑脚本。要显式确认。
@@ -513,7 +578,7 @@ internal sealed class IpcServer
                 risk + " 这是危险动作，确认要执行就加 --allow-dangerous（MCP / HTTP：allowDangerous=true）。两种方式都会记进审计日志。"), JsonOptions);
         }
 
-        return ExecuteSerialized(command, arguments);
+        return ExecuteSerialized(command, arguments, caller);
     }
 
     /// <summary>要按顺序执行的命令：一次点击是一对 down/up，两串动作交错就会点出怪东西。</summary>
@@ -533,11 +598,11 @@ internal sealed class IpcServer
         Commands.AgentWindow,
     };
 
-    private string ExecuteSerialized(string command, JsonElement arguments)
+    private string ExecuteSerialized(string command, JsonElement arguments, string? caller = null)
     {
         if (!SerializedCommands.Contains(command))
         {
-            return Execute(command, arguments);
+            return Execute(command, arguments, caller);
         }
 
         Interlocked.Increment(ref _queued);
@@ -553,7 +618,7 @@ internal sealed class IpcServer
 
             try
             {
-                return Execute(command, arguments);
+                return Execute(command, arguments, caller);
             }
             finally
             {
@@ -566,7 +631,7 @@ internal sealed class IpcServer
         }
     }
 
-    private string Execute(string command, JsonElement arguments)
+    private string Execute(string command, JsonElement arguments, string? caller = null)
     {
         switch (command)
         {
@@ -626,6 +691,15 @@ internal sealed class IpcServer
                         ? new DateTimeOffset(ownerUntil, TimeSpan.Zero).ToUnixTimeMilliseconds()
                         : 0,
                     OwnerReason: humanOwned ? _ownerReason : null,
+                    OwnerSinceUnixMs: humanOwned
+                        ? new DateTimeOffset(Volatile.Read(ref _ownerSinceTicks), TimeSpan.Zero).ToUnixTimeMilliseconds()
+                        : 0,
+                    LeaseUntilUnixMs: Volatile.Read(ref _leaseUntilTicks) > DateTime.UtcNow.Ticks
+                        ? new DateTimeOffset(Volatile.Read(ref _leaseUntilTicks), TimeSpan.Zero).ToUnixTimeMilliseconds()
+                        : 0,
+                    LeaseOwner: Volatile.Read(ref _leaseUntilTicks) > DateTime.UtcNow.Ticks
+                        ? Volatile.Read(ref _leaseOwner)
+                        : null,
                     QueuedCommands: Volatile.Read(ref _queued),
                     HostWorkingSetMb: (int)(Environment.WorkingSet / (1024 * 1024)),
                     AgentRttMs: Volatile.Read(ref _lastAgentRttMs),
@@ -669,10 +743,46 @@ internal sealed class IpcServer
                                && releasedValue.ValueKind == JsonValueKind.True;
                 if (released)
                 {
+                    var since = Volatile.Read(ref _ownerSinceTicks);
+                    var heldFor = since > 0
+                        ? (int)Math.Max(1, (DateTime.UtcNow.Ticks - since) / TimeSpan.TicksPerSecond)
+                        : 0;
+
+                    // 交接前后比一次窗口：人在里面干了什么，agent 恢复后得知道，否则它会拿旧画面接着点。
+                    var before = _ownerBeforeWindows;
+                    _ownerBeforeWindows = null;
+                    var changeNote = string.Empty;
+                    if (before is not null)
+                    {
+                        var after = SnapshotWindowTitles();
+                        var opened = after.Except(before).Take(6).ToList();
+                        var closed = before.Except(after).Take(6).ToList();
+                        var parts = new List<string>();
+                        if (opened.Count > 0)
+                        {
+                            parts.Add($"新开 {opened.Count} 个窗口（{string.Join("、", opened)}）");
+                        }
+
+                        if (closed.Count > 0)
+                        {
+                            parts.Add($"关掉 {closed.Count} 个（{string.Join("、", closed)}）");
+                        }
+
+                        changeNote = parts.Count == 0
+                            ? "窗口没有增删，可能只是改内容、填表单、勾选项。"
+                            : string.Join("；", parts) + "。";
+                    }
+
                     Volatile.Write(ref _ownerUntilTicks, 0);
+                    Volatile.Write(ref _ownerSinceTicks, 0);
                     _ownerReason = null;
-                    _log("控制权已交回 agent");
-                    return JsonSerializer.Serialize(new ResponseDto(true, "已交回给 agent，输入命令恢复。"), JsonOptions);
+                    _log("控制权已交回 agent" + (heldFor > 0 ? $"，人工共操作 {heldFor} 秒" : string.Empty));
+                    return JsonSerializer.Serialize(new ResponseDto(true,
+                        "已交回给 agent，输入命令恢复。"
+                        + (heldFor > 0 ? $"人工这次一共操作了 {heldFor} 秒。" : string.Empty)
+                        + changeNote
+                        + "接手前先用 agentdesk-cli windows（MCP：agentdesk_windows）看一眼现在的状态，别按交接前的旧画面继续点。"),
+                        JsonOptions);
                 }
 
                 var seconds = arguments.ValueKind == JsonValueKind.Object
@@ -680,6 +790,12 @@ internal sealed class IpcServer
                     ? Math.Clamp(secondsValue.GetInt32(), 5, 3600)
                     : 120;
                 var reason = OptionalString(arguments, "reason");
+                if (Volatile.Read(ref _ownerSinceTicks) == 0)
+                {
+                    Volatile.Write(ref _ownerSinceTicks, DateTime.UtcNow.Ticks);
+                    _ownerBeforeWindows = SnapshotWindowTitles();
+                }
+
                 Volatile.Write(ref _ownerUntilTicks, DateTime.UtcNow.AddSeconds(seconds).Ticks);
                 _ownerReason = reason;
                 _log($"人工接管 {seconds} 秒" + (reason is null ? string.Empty : "：" + reason));
@@ -687,6 +803,86 @@ internal sealed class IpcServer
                     $"人工接管 {seconds} 秒" + (reason is null ? string.Empty : $"（{reason}）")
                     + "。这期间 agent 的点击/输入会被拒，到点自动交回；提前交回用 agentdesk-cli takeover --release（MCP：agentdesk_takeover release=true）。"),
                     JsonOptions);
+            }
+
+            case Commands.Lease:
+            {
+                var action = (OptionalString(arguments, "action") ?? "status").ToLowerInvariant();
+                var ttl = arguments.ValueKind == JsonValueKind.Object
+                          && arguments.TryGetProperty("ttl", out var ttlValue)
+                          && ttlValue.ValueKind == JsonValueKind.Number
+                    ? Math.Clamp(ttlValue.GetInt32(), 10, 3600)
+                    : 120;
+                var me = caller ?? "匿名";
+                var now = DateTime.UtcNow;
+
+                if (action is "status" or "who")
+                {
+                    var until = Volatile.Read(ref _leaseUntilTicks);
+                    var holder = Volatile.Read(ref _leaseOwner);
+                    var live = until > now.Ticks && !string.IsNullOrEmpty(holder);
+                    var left = live ? (int)Math.Max(1, (until - now.Ticks) / TimeSpan.TicksPerSecond) : 0;
+                    return JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        message = live
+                            ? $"座位由「{holder}」持有，还剩 {left} 秒。"
+                            : "座位空闲，谁都可以 acquire。",
+                        data = new
+                        {
+                            held = live,
+                            owner = live ? holder : null,
+                            remainingSeconds = left,
+                            untilUnixMs = live ? new DateTimeOffset(until, TimeSpan.Zero).ToUnixTimeMilliseconds() : 0,
+                            you = me,
+                        },
+                    }, JsonOptions);
+                }
+
+                if (action is "release" or "off")
+                {
+                    var holder = Volatile.Read(ref _leaseOwner);
+                    if (!string.IsNullOrEmpty(holder)
+                        && !string.Equals(holder, me, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return JsonSerializer.Serialize(new ResponseDto(false,
+                            $"座位在「{holder}」手里，只有它能释放（同名调用才行）。"), JsonOptions);
+                    }
+
+                    Volatile.Write(ref _leaseUntilTicks, 0);
+                    Volatile.Write(ref _leaseOwner, null);
+                    _log($"租约释放：{me}");
+                    return JsonSerializer.Serialize(new ResponseDto(true, $"座位已释放（{me}）。"), JsonOptions);
+                }
+
+                // acquire / renew
+                var currentUntil = Volatile.Read(ref _leaseUntilTicks);
+                var currentOwner = Volatile.Read(ref _leaseOwner);
+                var held = currentUntil > now.Ticks && !string.IsNullOrEmpty(currentOwner);
+                if (held && !string.Equals(currentOwner, me, StringComparison.OrdinalIgnoreCase))
+                {
+                    var left = Math.Max(1, (currentUntil - now.Ticks) / TimeSpan.TicksPerSecond);
+                    _log($"seat_busy：{me} 想租，{currentOwner} 还占着");
+                    return JsonSerializer.Serialize(new ResponseDto(false,
+                        $"seat_busy：座位被「{currentOwner}」占用，还剩 {left} 秒。等它释放再试；"
+                        + "硬抢没用，动手时一样会被拒。"), JsonOptions);
+                }
+
+                var newUntil = now.AddSeconds(ttl).Ticks;
+                Volatile.Write(ref _leaseUntilTicks, newUntil);
+                Volatile.Write(ref _leaseOwner, me);
+                _log($"租约{(held ? "续期" : "获取")}：{me}，{ttl} 秒");
+                return JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    message = $"座位归你（{me}），{ttl} 秒后自动失效；开工期间记得 renew，别干到一半过期。",
+                    data = new
+                    {
+                        owner = me,
+                        ttlSeconds = ttl,
+                        untilUnixMs = new DateTimeOffset(newUntil, TimeSpan.Zero).ToUnixTimeMilliseconds(),
+                    },
+                }, JsonOptions);
             }
 
             case Commands.Audit:

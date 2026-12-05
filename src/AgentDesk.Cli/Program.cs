@@ -618,6 +618,22 @@ internal static class Program
                 }, null);
             }
 
+            case "lease":
+            {
+                // 默认就是"租下来"；--status / --renew / --release 三种改语义。
+                var action =
+                    line.Has("status") || line.Has("who") ? "status" :
+                    line.Has("release") || line.Has("off") ? "release" :
+                    line.Has("renew") ? "renew" :
+                    "acquire";
+                return (Commands.Lease, new
+                {
+                    action,
+                    ttl = line.Has("ttl") ? line.GetInt("ttl", 120) : 120,
+                    reason = line.Get("reason"),
+                }, null);
+            }
+
             case "audit":
                 return (Commands.Audit, new { tail = line.Has("tail") ? line.GetInt("tail", 20) : 20 }, null);
 
@@ -2132,6 +2148,10 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   watch  [--off]                      开/关观看模式（只读，键鼠进不去）
   takeover [--for 120] [--reason "…"] 把控制权交给人工 N 秒，到点自动交回
   takeover --release                  立刻交回给 agent
+  lease  [--ttl 120] [--reason "…"]   租下这个座位（多个 agent 抢同一个子会话时用）
+  lease  --renew                      续期（干到一半别让它过期）
+  lease  --release                    释放，别再占着
+  lease  --status                     谁在占、还剩几秒
   audit  [--tail 20]                  看最近谁做了什么（审计日志）
   block  [--off]                      开/关输入屏蔽（挡本机键鼠进子会话）
   prompt                              打印给 AI 的整段接入说明（贴给别人用）

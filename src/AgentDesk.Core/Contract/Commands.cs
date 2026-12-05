@@ -76,6 +76,16 @@ public static class Commands
     /// <summary>读动作审计日志。参数：<c>{"tail":20}</c></summary>
     public const string Audit = "audit";
 
+    /// <summary>
+    /// 桌面座位租约：多个 agent 抢同一个子会话时，先拿到租约的才许动手，其余排队。
+    /// 参数：<c>{"action":"acquire|renew|release|status","ttl":120,"reason":"..."}</c>。
+    /// <para>
+    /// 租约按调用方名字（<c>--client</c> / MCP 的 <c>AGENTDESK_CLIENT</c>）归属，
+    /// 不做令牌传递：同名即同一席位。没租约时一切照旧，兼容单 agent 用法。
+    /// </para>
+    /// </summary>
+    public const string Lease = "lease";
+
     /// <summary>滚轮。参数：<c>{"x":0,"y":0,"delta":120}</c>（正数向上、负数向下）</summary>
     public const string AgentWheel = "agentWheel";
 
@@ -190,7 +200,10 @@ public sealed record StatusDto(
     string? LastRefusal = null,
     long LastRefusalAtUnixMs = 0,
     string? LastRefusalReason = null,
-    long StartRequestedAtUnixMs = 0);
+    long StartRequestedAtUnixMs = 0,
+    long OwnerSinceUnixMs = 0,
+    long LeaseUntilUnixMs = 0,
+    string? LeaseOwner = null);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

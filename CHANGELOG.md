@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-05
+
 ### Added
 
 - `lease`：座位租约。多个 agent 共用一个子会话时，先 `lease --ttl 120` 租到的才许动手，别人发输入类命令会被拒并回 `seat_busy`（带剩余秒数）；`--renew` 续期，`--release` 释放，`--status` 看谁在占。按调用方名字归属，同名即同一席位；没租约时行为与以前完全一致。CLI / MCP `agentdesk_lease` 两处入口

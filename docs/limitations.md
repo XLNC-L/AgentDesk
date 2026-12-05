@@ -160,6 +160,7 @@ session 1  : ShellExperienceHost 存在
 - **`kill` 的 `--tree` 已验（带对照组）**：`cmd /c start /b ping -n 60 ...` 造父子两层（cmd 30052 + PING 23580），`kill --pid 30052 --tree` 之后两个都没了；对照组同样结构只杀 cmd（9892），PING 24848 还活着——`--tree` 确实是整棵树，不带时只收父进程。
 - **mstsc 连本机会被拒**：想在真机上模拟"第二个远程会话"，用第二个管理员账户 `mstsc /v:localhost`，系统直接弹「计算机无法连接到远程计算机上的另一个控制台会话，原因是您正在运行一个控制台会话」。这条不是 AgentDesk 的行为，是 Windows 客户端版的自我连接限制，也说明"多用户并发"不能靠 mstsc 在本机模拟。
 - **跨机 mstsc 也一样被挡（2026-12-05）**：VMware 里的 Win11 连真机 console 已登录的状态，认证过、会话仲裁开始，但新会话卡在 `Conn` 32 秒后被系统以原因代码 12 断开，console 用户不被接管。细节见第 12 节表格。
+- **可选前置：RDPWrap / SuperRDP，本项目未实测、不随包分发**：上面那条限制来自 `termsrv.dll` 里的许可判定，RDPWrap 系的工具打的正是这几个点——`SingleUserPatch` 去掉"已有活动会话就拒绝"、`SLInitHook` 把 `SLInit` 结构改成服务器 SKU（`bServerSku=1`、`lMaxUserSessions=0`、`bAppServerAllowed=1`）、`DefPolicyPatch` 让策略查询返回"允许"。理论上装上之后子会话能长期 `Active`，不必再靠 console 让位，多会话方案 C 也可能复活。**但这几件事必须先知道**：改的是受保护的系统文件，违反 Windows 工作站版 EULA；每次系统更新换了 `termsrv.dll` 都要跟作者更新配置，否则失效；杀软会拦，要手动放行；出问题只影响本机 RDS，重装系统才彻底干净。所以它只作为"用户自行决定的可选前置"写在这里，**不集成、不打包、不在安装器里提**。
 
 
 ## 14. `job` 与 `display` 的实测边界（2026-12-04 真机）

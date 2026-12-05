@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.3-2ea44f?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.4-2ea44f?style=for-the-badge" alt="Download"></a>
   <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20Pro-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"></a>
   <img src="https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET 8">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="MIT">
@@ -36,7 +36,7 @@
 
 | | 单 exe 安装器（推荐） | zip 便携版 |
 | --- | --- | --- |
-| 文件 | `AgentDesk-0.1.3-setup.exe` | `AgentDesk-0.1.3-win-x64.zip` |
+| 文件 | `AgentDesk-0.1.4-setup.exe` | `AgentDesk-0.1.4-win-x64.zip` |
 | 怎么装 | 双击 → UAC 点「是」→ 确认目录 → 下一步 | 解压 → 双击「安装.cmd」→ 回答几个问题 |
 | 怎么卸 | 控制面板「程序和功能」→ AgentDesk | 双击「卸载.cmd」 |
 | 适合 | 大多数人 | 想看清每一步、或要自定义目录 |

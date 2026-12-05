@@ -92,6 +92,12 @@ public static class AgentCommands
     /// 不带参数就是读当前值。
     /// </summary>
     public const string Display = "display";
+
+    /// <summary>
+    /// 「agent 鼠标」指示圈的大小与开关：<c>{"size":80,"enabled":true}</c>，两项都可省。
+    /// 只管画给人看，不影响点击本身。
+    /// </summary>
+    public const string Pointer = "pointer";
 }
 
 /// <summary>Agent 通道端点（端口 + 令牌），写入 <c>%LOCALAPPDATA%\AgentDesk\agent.endpoint</c>。</summary>

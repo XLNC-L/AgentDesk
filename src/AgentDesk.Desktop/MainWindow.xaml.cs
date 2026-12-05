@@ -44,6 +44,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private bool _connecting;
     private bool _watchMode;
     private bool _paused;
+
+    /// <summary>上一次轮询时"人是否占着座位"。用来抓 true→false 那一下，补一句「已自动交回」。</summary>
+    private bool _lastTakeoverPaused;
     private bool _badgeOn = true;
     private string _lastState = "";
     private int _lastSessionId;
@@ -175,8 +178,63 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void CreateSurface()
     {
         _surface = new RdpSurface();
+        _surface.ConnectFailed += OnSurfaceConnectFailed;
         SurfaceSlot.Children.Add(_surface.Host);
         _surface.Host.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 连接半路断了（16 秒的 TCP 超时、被别的客户端顶掉）：不能再让界面一直转圈，
+    /// 得把原因摆出来、给一个「再试一次」。断线原因在后台线程给，这里切回 UI 线程。
+    /// </summary>
+    private void OnSurfaceConnectFailed(string reason)
+    {
+        Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            _connectRequested = false;
+            _connectFailures++;
+
+            // 这句话要能指导人下一步做什么，光报错没用。
+            var hint = reason.Contains("516") || reason.Contains("超时") || reason.Contains("没有扩展原因")
+                ? "这台机器上的画面会话可能正被另一个程序占着（比如别的远程桌面工具、豆包这类自带沙箱的应用）。\n"
+                  + "关掉它再点「再试一次」；一直不行就注销会话重新开一个。"
+                : "点「再试一次」重连；还不行就点右上角齿轮里的「注销会话」，让它重新建一个。";
+
+            // 顺手查一下"到底是谁占着"。只报出来，不在界面上替人下手：
+            // 占用方可能是别人正在用的程序，杀不杀由人决定（CLI 的 occupant --kick 才动手）。
+            var action = "再试一次";
+            var occupant = await Task.Run(TryFindOccupant);
+            if (occupant is { Ok: true, Occupants.Count: > 0 })
+            {
+                var first = occupant.Occupants![0];
+                hint += $"\n\n占着会话的是 {first.Name}（PID {first.Pid}"
+                        + (first.Session > 0 ? $"，Windows 会话 {first.Session}" : string.Empty)
+                        + "）。子会话同一时刻只认一个画面客户端，它先占住了，AgentDesk 就只能在门外等。"
+                        + (string.IsNullOrWhiteSpace(first.Path) ? string.Empty : $"\n位置：{first.Path}")
+                        + (occupant.Occupants.Count > 1
+                            ? $"\n另外还有 {occupant.Occupants.Count - 1} 个也在加载 RDP 控件。"
+                            : string.Empty)
+                        + $"\n关掉它再点「再试一次」；不想关它就在这里等，它退出后画面会自动接上。";
+            }
+
+            ActionText.Text = "画面没连上";
+            ShowOverlay("画面没连上",
+                "RDP 客户端等了十几秒没等到子会话回应。\n\n" + hint + "\n\n技术原因：" + reason,
+                action, dot: RedDot);
+        }));
+    }
+
+    private static OccupantDto? TryFindOccupant()
+    {
+        try
+        {
+            return new IpcClient().Send<OccupantDto>(Commands.Occupant);
+        }
+        catch (Exception)
+        {
+            // 查不到就按"不知道"处理，不影响重连这条主路。
+            return null;
+        }
     }
 
     /// <summary>
@@ -187,11 +245,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         try
         {
-            if (!_autoTakeover || _surface is not { } surface || !surface.IsConnected
+            if (!_autoTakeover || _watchMode || _surface is not { } surface || !surface.IsConnected
                 || surface.Host.Visibility != Visibility.Visible
                 || WindowState == WindowState.Minimized
                 || SurfaceSlot.ActualWidth < 8 || SurfaceSlot.ActualHeight < 8)
             {
+                // 观看模式不该有"接管"：这会儿输入本来就该被挡住，人在这个位置点
+                // 只是在看画面，把他算成"动手了"只会弹一句自相矛盾的提示。
                 return null;
             }
 
@@ -240,21 +300,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }), System.Windows.Threading.DispatcherPriority.Input);
     }
 
-    /// <summary>自动接管：25 秒滑动过期——只要还在动就一直续，停手 25 秒自动交回。</summary>
+    /// <summary>自动接管：滑动过期——只要还在动就一直续，停手够设置里的秒数就自动交回。</summary>
     private async Task AutoTakeoverAsync()
     {
+        var seconds = App.Settings.AutoReleaseSecondsEffective;
         try
         {
             var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Takeover, new
             {
-                seconds = 25,
+                seconds,
                 auto = true,
                 reason = "检测到你在操作画面",
             }));
 
             if (response?.Ok == true)
             {
-                HoldSubtitle("你接管了画面：agent 已暂停，停手 25 秒自动交回",
+                MarkTakeoverLocal(true);
+                HoldSubtitle($"你接管了画面：agent 已暂停，停手 {seconds} 秒自动交回",
                     "你在这段时间里的窗口增删、控件改动和时长，会在交还时一起告诉 agent。", 6);
                 _tray?.SetStatus(SubtitleText.Text, "人工接管中");
             }
@@ -303,6 +365,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
             if (!paused)
             {
+                // 按钮立刻翻成「交还」，不等下一轮 status：点了没反应是最难受的。
+                MarkTakeoverLocal(true);
                 HoldSubtitle("你接管了画面：agent 暂停 90 秒，随时可以点「交还」",
                     "到点会自动交回。交回时 agent 会收到你动了多久、改了什么。", 6);
                 return;
@@ -311,6 +375,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             // 交回：回执本身就是"人干了什么"的摘要。顶栏只有一行、还要跟右边那排按钮抢地方，
             // 所以这里只留"交回了 + 你操作了几秒"，完整摘要挂提示里。
             var summary = response.Message ?? "已交回给 agent";
+            MarkTakeoverLocal(false);
             var seconds = System.Text.RegularExpressions.Regex.Match(summary, @"操作了 (\d+) 秒");
             var brief = seconds.Success
                 ? $"已交回给 agent，你操作了 {seconds.Groups[1].Value} 秒，摘要已发出"
@@ -404,10 +469,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SizeChanged += (_, _) => FitSubtitleToWindow();
 
         // 人一动手就自动让座：钩子装在 UI 线程（要有消息泵），回调只做判断，IPC 甩到后台。
+        _autoTakeover = App.Settings.AutoTakeover;
         try
         {
-            _inputWatcher = new InputWatcher(PreviewScreenRect, OnHumanTouchedPreview);
-            App.Log(_inputWatcher.Active ? "自动接管已就绪：人在画面上动手就暂停 agent" : "自动接管没装上钩子");
+            _inputWatcher = new InputWatcher(PreviewScreenRect,
+                () => _surface?.ScreenHandle ?? IntPtr.Zero,
+                OnHumanTouchedPreview,
+                () => !(SettingsPane.IsKeyboardFocusWithin || EnvPane.IsKeyboardFocusWithin));
+            App.Log(_inputWatcher.Active
+                ? $"自动接管已就绪（{(App.Settings.AutoTakeover ? "开" : "关")}）：人在画面上动手就暂停 agent，停手 {App.Settings.AutoReleaseSecondsEffective} 秒交回"
+                : "自动接管没装上钩子");
         }
         catch (Exception ex)
         {
@@ -893,8 +964,25 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ApplyWatchUi();
         }
 
+        // 人动手之后走开、到点被 Host 自动交回：这时候没人点任何按钮，界面容易看不出变化。
+        // 只补一句「已自动交回」，不覆盖刚写完的交还摘要（那段时间 _subtitleHoldUntil 还没到）。
+        if (_lastTakeoverPaused && !status.Paused && DateTime.UtcNow >= _subtitleHoldUntil)
+        {
+            HoldSubtitle("已自动交回给 agent：你停手够时长了",
+                "这次你动了多久、开了关了哪些窗口、改了哪些控件，都已经写进交接记录，agent 下次动手前会看到。", 6);
+        }
+
+        _lastTakeoverPaused = status.Paused;
+
         // 「接管 / 交还」按钮跟着状态走：人正占着座位时点它就是交还。
-        TakeoverButton.Content = status.Paused ? "交还" : "接管";
+        // 但刚点完 / 刚自动接管的那几秒，status 还是旧的，照它画会让图标翻回去再翻回来。
+        var shownPaused = status.Paused;
+        if (Environment.TickCount64 < _takeoverLocalUntilTicks && shownPaused != _takeoverLocalPaused)
+        {
+            shownPaused = _takeoverLocalPaused;
+        }
+
+        SetTakeoverLabel(shownPaused, App.Settings.ShowIcons && App.Settings.IconOnly);
 
         // Connecting 也要算"该我去连"：Host 在这个状态就是在等控制台的
         // ConnectToChildSession 把子会话真建出来，等是等不来的。
@@ -1394,6 +1482,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var ok = _surface.Connect(connectW, connectH, out var error);
             _connectRequested = ok;
             _connectFailures = ok ? 0 : _connectFailures + 1;
+
+            // 连接会把客户端的输入开关冲回默认（开）。上次退出前是观看模式的话，
+            // 这里必须再压一次，不然界面写着"只读"、人却能在画面里点。
+            if (ok)
+            {
+                _surface.SetInputEnabled(!_watchMode);
+            }
             if (!ok)
             {
                 ActionText.Text = "画面连接失败：" + error;
@@ -1657,16 +1752,72 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var iconOnly = show && App.Settings.IconOnly;
 
         WatchButton.Icon = show ? WatchIcon : null;
+        TakeoverButton.Icon = show ? TakeoverIcon : null;
         PauseButton.Icon = show ? PauseIcon : null;
         ShotButton.Icon = show ? ShotIcon : null;
         PipButton.Icon = show ? PipIcon : null;
         MenuButton.Icon = show ? MenuIcon : null;
 
         SetButtonLabel(WatchButton, _watchMode ? "退出观看" : "观看模式", iconOnly);
+        SetTakeoverLabel(_takeoverLabelPaused ?? false, iconOnly);
         SetButtonLabel(PauseButton, _paused ? "继续预览" : "暂停预览", iconOnly);
         SetButtonLabel(ShotButton, "抓一帧", iconOnly);
         SetButtonLabel(PipButton, "画中画", iconOnly);
         SetButtonLabel(MenuButton, "控制中心", iconOnly);
+    }
+
+    /// <summary>
+    /// 「接管 / 交还」这一个按钮两种状态：文字、图标、悬停提示都跟着换。
+    /// 只留图标时文字进提示，免得人看不出这一下是接管还是交还。
+    /// </summary>
+    /// <param name="iconOnly">
+    /// 传 null 就按当前设置算。点按钮和自动接管那条路不走设置页，以前默认 false，
+    /// 结果按钮会先长出「交还」两个字、下一秒轮询又收回图标——就是那个闪。
+    /// </param>
+    private void SetTakeoverLabel(bool paused, bool? iconOnly = null)
+    {
+        var only = iconOnly ?? (App.Settings.ShowIcons && App.Settings.IconOnly);
+
+        // 这一句每秒的 status 轮询都会走到。内容没变就别碰按钮：
+        // 每帧重设 ToolTip 会让鼠标停在上头时提示反复弹出、按钮跟着闪。
+        if (_takeoverLabelPaused == paused && _takeoverLabelIconOnly == only)
+        {
+            return;
+        }
+
+        _takeoverLabelPaused = paused;
+        _takeoverLabelIconOnly = only;
+
+        var text = paused ? "交还" : "接管";
+
+        // 这里不用 SetButtonLabel：它先把提示设成两个字的标签，再被下面的长说明覆盖。
+        // 鼠标正停在按钮上时，这两次赋值会让提示"冒出来—缩回去"，看起来就是闪。
+        TakeoverButton.Content = only ? null : text;
+        TakeoverButton.Padding = only ? new Thickness(8, 0, 8, 0) : new Thickness(11, 0, 11, 0);
+        TakeoverButton.ToolTip = paused
+            ? "把画面交回给 agent：交还时它会收到你动了多久、改了什么。"
+            : "把画面交给你：agent 的点击输入暂停，你直接操作。也可以直接在画面上动手，会自动接管。";
+
+        TakeoverIcon.Symbol = paused ? SymbolRegular.ArrowUndo24 : SymbolRegular.HandRight24;
+    }
+
+    private bool? _takeoverLabelPaused;
+    private bool _takeoverLabelIconOnly;
+
+    /// <summary>本地说了算的接管状态，持续到 <see cref="_takeoverLocalUntilTicks"/>。</summary>
+    private bool _takeoverLocalPaused;
+    private long _takeoverLocalUntilTicks;
+
+    /// <summary>
+    /// 点了按钮或自动接管之后，Host 的 status 还会落后一拍（命令在路上）。
+    /// 那一拍里轮询会把按钮按旧状态重画一次，人看到的就是图标跳一下、提示闪一下。
+    /// 这几秒内以本地为准，等 status 追上来再交给它。
+    /// </summary>
+    private void MarkTakeoverLocal(bool paused, int holdMs = 3000)
+    {
+        _takeoverLocalPaused = paused;
+        _takeoverLocalUntilTicks = Environment.TickCount64 + holdMs;
+        SetTakeoverLabel(paused);
     }
 
     /// <summary>只留图标时摘掉文字、按钮收成正方形，文字挪进悬停提示。</summary>
@@ -2048,7 +2199,29 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         PipButton.Appearance = on
             ? Wpf.Ui.Controls.ControlAppearance.Primary
             : Wpf.Ui.Controls.ControlAppearance.Transparent;
+
+        // 小窗里画面整体缩小，指示圈跟着放大一档，不然"agent 在点哪儿"就看不见了。
+        // 发不出去（会话没起、后台服务不在）也无所谓，这只是观感。
+        if (_pipPointerSize != on)
+        {
+            _pipPointerSize = on;
+            var size = on ? PipPointerSize : NormalPointerSize;
+            _ = Task.Run(() =>
+            {
+                try { new IpcClient().Send<ResponseDto>(Commands.Pointer, new { size }); }
+                catch { /* 后台服务不在，下次画中画切换会再发 */ }
+            });
+        }
     }
+
+    /// <summary>指示圈在普通窗口里的直径（子会话桌面像素）。</summary>
+    private const int NormalPointerSize = 80;
+
+    /// <summary>画中画小窗里的直径：画面大约缩到一半，圈也得粗一点才看得见。</summary>
+    private const int PipPointerSize = 136;
+
+    /// <summary>上次是按哪一档发的，避免每次界面刷新都发一遍同样的命令。</summary>
+    private bool? _pipPointerSize;
 
     private async void OnShotClick(object sender, RoutedEventArgs e)
     {        ShotButton.IsEnabled = false;
@@ -2115,6 +2288,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         IconCheck.IsChecked = App.Settings.ShowIcons;
         IconOnlyCheck.IsChecked = App.Settings.IconOnly;
         IconOnlyCheck.IsEnabled = App.Settings.ShowIcons;
+        AutoTakeoverCheck.IsChecked = App.Settings.AutoTakeover;
+        AutoReleaseBox.Text = App.Settings.AutoReleaseSecondsEffective.ToString();
+        AutoReleaseBox.IsEnabled = App.Settings.AutoTakeover;
         AdaptiveCheck.IsChecked = App.Settings.AdaptiveScale;
         AspectCheck.IsChecked = App.Settings.LockAspect;
         FillCheck.IsChecked = App.Settings.FillScreen;
@@ -2232,8 +2408,60 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ApplyButtonIcons();
     }
 
-    private void OnAspectCheckChanged(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 自动接管开关：勾上就立刻生效，不用等「保存」——人勾这一下就是想马上试。
+    /// 关掉之后钩子还挂着（它只是发通知），只是通知进来时不再发接管。
+    /// </summary>
+    private void OnAutoTakeoverChanged(object sender, RoutedEventArgs e)
     {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.AutoTakeover = AutoTakeoverCheck.IsChecked == true;
+        _autoTakeover = App.Settings.AutoTakeover;
+        AutoReleaseBox.IsEnabled = App.Settings.AutoTakeover;
+        App.Log($"自动接管 → {(_autoTakeover ? "开" : "关")}");
+    }
+
+    private void OnAutoReleaseCommitting(object sender, RoutedEventArgs e) => CommitAutoReleaseSeconds();
+
+    private void OnAutoReleaseKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != System.Windows.Input.Key.Enter)
+        {
+            return;
+        }
+
+        CommitAutoReleaseSeconds();
+        e.Handled = true;
+    }
+
+    /// <summary>停手几秒交回：只收 5~600 的整数，填坏了就退回上次的值，别让人对着一个空框猜。</summary>
+    private void CommitAutoReleaseSeconds()
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        if (!int.TryParse(AutoReleaseBox.Text.Trim(), out var seconds))
+        {
+            AutoReleaseBox.Text = App.Settings.AutoReleaseSecondsEffective.ToString();
+            return;
+        }
+
+        var clamped = Math.Clamp(seconds, 5, 600);
+        App.Settings.AutoReleaseSeconds = clamped;
+        AutoReleaseBox.Text = clamped.ToString();
+        if (clamped != seconds)
+        {
+            ActionText.Text = "自动交回时间按 5~600 秒算";
+        }
+    }
+
+    private void OnAspectCheckChanged(object sender, RoutedEventArgs e)    {
         if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
         {
             return;
@@ -2447,6 +2675,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        // 停手秒数可能还没离开输入框（直接点保存），这里再收一次。
+        CommitAutoReleaseSeconds();
+        _autoTakeover = App.Settings.AutoTakeover;
+
         App.Settings.Save();
         CloseSettings();
         ActionText.Text = "设置已保存";
@@ -2557,6 +2789,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             App.Settings.CopyFrom(_settingsBackup);
             App.ApplyTheme();
+            _autoTakeover = App.Settings.AutoTakeover;
             ApplyButtonIcons();
             _badgeOn = App.Settings.BadgeOn;
             BadgeItem.IsChecked = _badgeOn;

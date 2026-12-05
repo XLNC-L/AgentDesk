@@ -171,6 +171,7 @@ internal static class NativeInput
     {
         var (dx, dy) = Normalize(x, y);
         Send(new[] { MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy) });
+        PointerOverlay.Mark(x, y, click: false);
     }
 
     [DllImport("user32.dll")]
@@ -256,6 +257,7 @@ internal static class NativeInput
     public static void Click(int x, int y, string button, int clicks = 1)
     {
         EnsureForegroundAt(x, y);
+        PointerOverlay.Mark(x, y, click: true);
         var (dx, dy) = Normalize(x, y);
         var down = button switch
         {
@@ -294,6 +296,7 @@ internal static class NativeInput
     public static void Drag(int fromX, int fromY, int toX, int toY, string button, int steps)
     {
         EnsureForegroundAt(fromX, fromY);
+        PointerOverlay.Mark(fromX, fromY, click: true);
         var (startX, startY) = Normalize(fromX, fromY);
         var (endDx, endDy) = Normalize(toX, toY);
 
@@ -324,6 +327,16 @@ internal static class NativeInput
             var dx = startDx + (int)Math.Round((endDx - startDx) * (i / (double)count));
             var dy = startDy + (int)Math.Round((endDy - startDy) * (i / (double)count));
             Send(new[] { MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy) });
+
+            // 隔几步挪一次指示圈：让"正在往哪拖"看得见，又不至于每 12 ms 重画一次。
+            if (i % 3 == 0 || i == count)
+            {
+                PointerOverlay.Mark(
+                    (int)Math.Round(fromX + (toX - fromX) * (i / (double)count)),
+                    (int)Math.Round(fromY + (toY - fromY) * (i / (double)count)),
+                    click: false);
+            }
+
             Thread.Sleep(12);
         }
 
@@ -334,6 +347,7 @@ internal static class NativeInput
     /// <summary>在指定坐标滚轮。<paramref name="delta"/> 正数向上滚、负数向下滚，一格 120。</summary>
     public static void Wheel(int x, int y, int delta)
     {
+        PointerOverlay.Mark(x, y, click: true);
         var (dx, dy) = Normalize(x, y);
         var wheel = MouseEvent(MouseMove | MouseAbsolute | MouseVirtualDesk, dx, dy);
         wheel.Union.Mouse.Flags |= MouseWheel;

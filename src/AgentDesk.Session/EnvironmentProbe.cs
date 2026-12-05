@@ -224,6 +224,11 @@ public sealed class EnvironmentProbe
         var edition = ReadString(WindowsVersionKey, "EditionID") ?? string.Empty;
         var build = ReadString(WindowsVersionKey, "CurrentBuild") ?? "?";
 
+        // ProductName 在 Windows 11 上也写着 "Windows 10 Pro"（系统没改过这个字段），
+        // 直接打印出去会让人以为装错了系统。按 build 判主版本，再用 DisplayVersion 补发布代号。
+        var displayVersion = ReadString(WindowsVersionKey, "DisplayVersion");
+        var friendly = DescribeEdition(product, edition, build, displayVersion);
+
         var home = edition.Contains("Home", StringComparison.OrdinalIgnoreCase)
                    || product.Contains("Home", StringComparison.OrdinalIgnoreCase)
                    || product.Contains("家庭", StringComparison.Ordinal);
@@ -232,11 +237,33 @@ public sealed class EnvironmentProbe
             "edition",
             home ? "blocked" : "ok",
             "系统版本",
-            $"{product}（{edition}）build {build}",
+            $"{friendly}（{edition}）build {build}",
             home
                 ? "家庭版没有可用的子会话能力（WTSEnableChildSessions 无效）。处理：升级到专业版及以上。"
                 : "专业版及以上才具备子会话能力；版本号仅供参考。",
             Fixable: false);
+    }
+
+    /// <summary>
+    /// 拼一句人看得懂的版本名：主版本按 build 判（22000 起是 Windows 11），
+    /// 版本名按 EditionID 翻，最后挂上 DisplayVersion（24H2 / 26H2 这种）。
+    /// </summary>
+    private static string DescribeEdition(string product, string edition, string build, string? displayVersion)
+    {
+        var major = int.TryParse(build, out var number) && number >= 22000 ? "Windows 11" : product;
+
+        var name = edition switch
+        {
+            _ when edition.Contains("Professional", StringComparison.OrdinalIgnoreCase) => "Pro",
+            _ when edition.Contains("Enterprise", StringComparison.OrdinalIgnoreCase) => "Enterprise",
+            _ when edition.Contains("Education", StringComparison.OrdinalIgnoreCase) => "Education",
+            _ when edition.Contains("Home", StringComparison.OrdinalIgnoreCase)
+                   || edition.Contains("Core", StringComparison.OrdinalIgnoreCase) => "Home",
+            _ => string.Empty,
+        };
+
+        var text = name.Length == 0 ? major : $"{major} {name}";
+        return string.IsNullOrWhiteSpace(displayVersion) ? text : $"{text} {displayVersion}";
     }
 
     private static EnvironmentItemDto CheckResidualSession(int currentSessionId)

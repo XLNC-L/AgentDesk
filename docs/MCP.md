@@ -39,7 +39,7 @@
 
 ## 工具
 
-37 个，名字都以 `agentdesk_` 开头（2026-12-05 真机 `tools/list` 核对）。
+38 个，名字都以 `agentdesk_` 开头（2026-12-05 真机 `tools/list` 核对；比上一版多 `agentdesk_lease`）。
 
 | 工具 | 干什么 |
 | --- | --- |

@@ -37,7 +37,7 @@
                     <ui:Button x:Name="TakeoverButton" AutomationProperties.Name="接管画面" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnTakeoverClick" Content="接管">
                         <ui:Button.Icon>
-                            <ui:SymbolIcon Symbol="HandRight24" FontSize="16" />
+                            <ui:SymbolIcon x:Name="TakeoverIcon" Symbol="HandRight24" FontSize="16" />
                         </ui:Button.Icon>
                         <ui:Button.ToolTip>
                             <TextBlock TextWrapping="Wrap" MaxWidth="320"
@@ -244,6 +244,37 @@
                                                Text="按钮只留图标、去掉文字，鼠标悬停能看到功能名。关掉「显示图标」时这一项自动失效。" />
                                 </CheckBox.ToolTip>
                             </CheckBox>
+
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
+                            <TextBlock Text="接管" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}" />
+                            <CheckBox x:Name="AutoTakeoverCheck" Content="我在画面上动手时自动接管" Margin="0,2"
+                                      Checked="OnAutoTakeoverChanged" Unchecked="OnAutoTakeoverChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="开着：鼠标在画面里点一下、滚一下或按个键，控制台立刻让 agent 停手，不用去点顶栏按钮。关掉后只有顶栏「接管」按钮和 CLI / MCP 的 takeover 命令能接管。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+                            <Grid Margin="26,6,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="停手多少秒自动交回" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource AdTextPrimary}">
+                                    <TextBlock.ToolTip>
+                                        <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                                   Text="接管后你只要还在动就一直续期，停手满这么多秒就把画面交回给 agent，并把这段时间的改动一起告诉它。可填 5~600。" />
+                                    </TextBlock.ToolTip>
+                                </TextBlock>
+                                <TextBox x:Name="AutoReleaseBox" Grid.Column="1" Width="64" Margin="8,0,0,0"
+                                         TextAlignment="Center" VerticalContentAlignment="Center"
+                                         LostFocus="OnAutoReleaseCommitting" KeyDown="OnAutoReleaseKeyDown" />
+                                <TextBlock Grid.Column="2" Text="秒" Margin="6,0,0,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource AdTextPrimary}" />
+                            </Grid>
 
                             <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
 

@@ -27,6 +27,8 @@ internal sealed class InputWatcher : IDisposable
     private const int WmXButtonDown = 0x020B;
 
     private readonly Func<System.Drawing.Rectangle?> _area;
+    private readonly Func<IntPtr> _surfaceHandle;
+    private readonly Func<bool> _keyboardAllowed;
     private readonly Action _onHumanInput;
     private readonly HookProc _mouseProc;
     private readonly HookProc _keyboardProc;
@@ -35,11 +37,22 @@ internal sealed class InputWatcher : IDisposable
     private bool _disposed;
 
     /// <param name="area">预览画面在屏幕上的矩形；返回 null 表示现在没画面可操作。</param>
+    /// <param name="surfaceHandle">预览画面的宿主窗口（mstscax 那层）。用来把"点在画面上"和"点在控制台自己的按钮/抽屉上"分开。</param>
     /// <param name="onHumanInput">检测到人在画面上动手时调用（可能很频繁，调用方自己节流）。</param>
-    public InputWatcher(Func<System.Drawing.Rectangle?> area, Action onHumanInput)
+    /// <param name="keyboardAllowed">
+    /// 键盘要不要算：设置抽屉开着、焦点在里面的输入框时，光标可能恰好停在画面上，
+    /// 这时敲字是在改设置，不是在操作子会话。返回 false 就不算。
+    /// </param>
+    public InputWatcher(
+        Func<System.Drawing.Rectangle?> area,
+        Func<IntPtr> surfaceHandle,
+        Action onHumanInput,
+        Func<bool>? keyboardAllowed = null)
     {
         _area = area;
+        _surfaceHandle = surfaceHandle;
         _onHumanInput = onHumanInput;
+        _keyboardAllowed = keyboardAllowed ?? (() => true);
         _mouseProc = OnMouse;
         _keyboardProc = OnKeyboard;
         _mouseHook = SetWindowsHookEx(WhMouseLl, _mouseProc, IntPtr.Zero, 0);
@@ -54,6 +67,39 @@ internal sealed class InputWatcher : IDisposable
 
     public bool Active => _mouseHook != IntPtr.Zero || _keyboardHook != IntPtr.Zero;
 
+    /// <summary>
+    /// 这一点是不是真打在预览画面上。
+    /// <para>
+    /// 只判矩形不够：设置抽屉、环境检查面板、弹窗都浮在画面之上，点它们的坐标照样落在
+    /// 画面矩形里，于是"人只是点了一下设置"也被当成接管画面——正好是误触最多的那一类。
+    /// 再问一次 WindowFromPoint：点在画面上时命中的是 mstscax 那层宿主窗口（或它的子窗口），
+    /// 点在 WPF 自己的控件上时命中的是主窗口/Popup 的窗口，两者很好分。
+    /// </para>
+    /// </summary>
+    private bool IsOnSurface(int x, int y)
+    {
+        var rect = _area();
+        if (rect is null || !rect.Value.Contains(x, y))
+        {
+            return false;
+        }
+
+        var host = _surfaceHandle();
+        if (host == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var hit = WindowFromPoint(new NativePoint { X = x, Y = y });
+        if (hit == IntPtr.Zero)
+        {
+            // 问不出来就退回矩形判断：宁可多接管一次，也别让人点了画面没反应。
+            return true;
+        }
+
+        return hit == host || IsChild(host, hit);
+    }
+
     private IntPtr OnMouse(int code, IntPtr wParam, IntPtr lParam)
     {
         try
@@ -62,7 +108,7 @@ internal sealed class InputWatcher : IDisposable
                     or WmXButtonDown or WmMouseWheel)
             {
                 var data = Marshal.PtrToStructure<MouseHookStruct>(lParam);
-                if (_area() is { } rect && rect.Contains(data.Point.X, data.Point.Y))
+                if (IsOnSurface(data.Point.X, data.Point.Y))
                 {
                     _onHumanInput();
                 }
@@ -84,7 +130,7 @@ internal sealed class InputWatcher : IDisposable
             // 人用键盘操作画面时，光标一般都还停在画面上。
             if (code >= 0 && !_disposed && wParam.ToInt32() is WmKeyDown or WmSysKeyDown)
             {
-                if (_area() is { } rect && GetCursorPos(out var point) && rect.Contains(point.X, point.Y))
+                if (_keyboardAllowed() && GetCursorPos(out var point) && IsOnSurface(point.X, point.Y))
                 {
                     _onHumanInput();
                 }
@@ -144,4 +190,10 @@ internal sealed class InputWatcher : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsChild(IntPtr parent, IntPtr child);
 }

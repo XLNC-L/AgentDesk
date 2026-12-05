@@ -41,7 +41,8 @@ public static class CommandText
         "logoff" => "注销会话",
         "shutdown" => "退出后台服务",
         "watchMode" => "正在切换观看模式",
-        "takeover" => "正在交接控制权",
+        // 带「正在」的话，动作做完十几秒了还写着"正在交接控制权"，读起来像卡住了。
+        "takeover" => "交接过控制权",
         "audit" => "正在查审计记录",
         "setInputBlock" => "正在切换输入屏蔽",
         "environment" or "environmentCheck" or "environmentFix" => "正在环境自检",

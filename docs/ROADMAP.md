@@ -35,7 +35,9 @@
   3. 不设自动交还时长上限，用户明确不要「AI 自己断掉」；只做状态栏提示。
 - M1 边界（先做这些，能独立验收）：状态机 + 闸门 + 手动「接管 / 交给 AI」两个按钮 + 结束产出「时长 + 窗口轨迹 + 首尾截图 + UIA diff」。**先不做**自动检测、逐帧录制。
 - **2026-12-05 落地**：`takeover` 本来就有（`--for N` / `--release`，接管期间输入全拒），这次补上"交了多久、改了哪些窗口"：接管开始记窗口标题快照，交还时抓一次做差集，回执给「人工操作 N 秒 + 新开/关掉哪些窗口 + 先看状态再动手」。同时修了名单漏洞——`uia-set` / `wheel` / `shell` / `job run` / `job cancel` 之前能绕过人工接管。
-- **还没做**：用户在预览窗里动手时自动抢（现在要先调 `takeover --for` 让出来）；逐帧画面与 UIA 首尾 diff；控制台上的两个按钮。
+- **2026-12-05 补全（检测后）**：用户一动手就自动接管（`InputWatcher` → `takeover` 25 秒、`auto=true`）、控制台顶栏「接管 / 交还」两个按钮、接手提示都已在真机跑通，第 38 行原来那句「还没做」已过期，见下方「一、接管这半」。检测复盘还揪出一个真缺陷：**到期后没有人收尾**——`until` 过期只是放行闸门，报告不落、过程帧不停、`since` 不清，下一段因此继承旧段时长。现在 Host 每秒查一次，停手够时长就自动 `FinishTakeover()` 落报告并交回；手动 `takeover` 也先给上一段收尾再开新段。
+- **还没做**：UIA 首尾 diff 里"输入了哪些字"的进一步归因；过程帧在"极慢的连续变化"下的取舍（当前阈值 0.5，慢拖会累积到存，未做专项实测）。
+- **2026-12-05 过程帧落地**：接管开始后每秒抓一张，跟上一张留下的比 64×36 灰度指纹（底部 8% 任务栏不参与；变化格子占比 ≥ 2% 或平均灰度差 ≥ 0.5 才存），存 `shots\takeover\frame-<id>-<seq>.jpg`，每段最多 60 张 / 40 MB；回执与 `takeover report` 都带 `frames`（序号 + 第几秒 + 路径）。实测：静置 20 秒只留 1 张（开拍那一下），第 2 秒窗口一最小化立刻补一张，之后 23 秒不再刷。
 - 数据落 `%LOCALAPPDATA%\AgentDesk\takeover\<id>\`；CLI 加 `takeover status|resume|report`；MCP 同步。
 - 文案口径：README 已经写了「也可以随时接手」，现在能做的只是「直接操作预览窗、AI 照旧乱点」，T1 落地才算把这句话兑现。
 
@@ -109,12 +111,12 @@
 
 | # | 项 | 状态 | 为什么没做 / 下一步 |
 |---|---|---|---|
-| 1 | T1 人机同席（接管） | M1 已落 | 时长 + 窗口差集 + 接手提示已真机验过；自动抢、UIA diff、控制台按钮未做 |
-| 2 | 多 agent 方案 A 桌面租约 | ✅ 完成 | `lease` 四动作 + seat_busy 拦截，8 步真机流程全通；HTTP 入口待补 |
+| 1 | T1 人机同席（接管） | ✅ 完成 | 手动/自动接管、到期自动交回、时长与窗口差集、过程帧、控制台按钮都已真机验过；UIA diff 的"改了哪些字"仍只到控件值一级 |
+| 2 | 多 agent 方案 A 桌面租约 | ✅ 完成 | `lease` 四动作 + seat_busy 拦截，8 步真机流程全通；HTTP `/api/lease`、`/api/occupant` 已补 |
 | 3 | 多 agent 方案 B 会话内分区 | 未开始 | 等真有「两个 agent 同时干活」的需求，成本高 |
 | 4 | 多 agent 方案 C 多子会话 | 实测判死 | 平台限制已实测确认；SuperRDP 是新路径，**未复测** |
 | 5 | 代码签名 | 缺 | SignPath 申请被拒，0.1.4 仍未签，SmartScreen 会拦 |
-| 6 | MCP 端到端验证 | ✅ 完成 | 真机 stdio 探针跑通：37 个工具，`status` / `display` 全 OK；`docs/MCP.md` 已按实际补到 37 |
+| 6 | MCP 端到端验证 | ✅ 完成 | 真机 stdio 探针跑通：38 个工具，`status` / `display` 全 OK；`docs/MCP.md` 已按实际补到 38 |
 | 7 | Release 页缺校验信息 | ✅ 完成 | v0.1.4 / v0.1.5 说明里都有 sha256 + 字节数 + `Get-FileHash` 用法 |
 | 8 | `AgentDeskLongRun` 触发器 | ✅ 完成 | 过期的一次性触发器已移除，改为纯手动（触发器数 0），参数指回 E 盘 |
 | 9 | limitations 缺 SuperRDP 条目 | ✅ 完成 | 第 163 行补「可选前置：RDPWrap / SuperRDP」，写明补丁点、EULA、更新失效、不随包分发 |
@@ -152,6 +154,9 @@
 13. ✅ README「也可以随时接手」改成实际行为：在画面上动手 → 就地暂停 → 停手 25 秒自动交回并附摘要
 14. ✅ `AgentDeskLongRun` 的 Description 用 `Register-ScheduledTask -Xml -Force` 补上了
 15. ⬜ 小黑盒帖子发出后的评论回复（用户侧，不属于代码）
+16. ✅ **子会话被别的程序占着时能看清是谁**：`occupant` 列出所有加载 `mstscax` 的第三方进程（本机是豆包画中画的 `pip_main.exe`），失败卡片直接写出来并让人「关掉它再点再试一次」。**只提示、不替人下手**（用户拍板：去结束别人的程序这件事不替你做）；CLI 的 `--kick` 留在 CLI 里没接进界面。**没做**：自动踢、把自己被踢后自动重连
+17. ✅ **观看模式凭什么挡住输入（查清了）**：不是 mstscax 的 `EnableMouseInput` / `EnableKeyboardInput`（只写，读回一律「不支持」），是 WinForms 层的 `_control.Enabled = false`——Windows 把 `WS_DISABLED` 顺着 `UIMainClass → UIContainerClass → IHWindowClass`（Input Capture Window）传下去，键鼠消息压根到不了客户端。UIA 实测：关观看 `enabled=True`，开观看 `enabled=False`，关回来又 `True`。两个 COM 开关已删，日志改成读控件 HWND 的 `IsWindowEnabled`
+
 
 
 

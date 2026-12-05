@@ -29,7 +29,9 @@ curl http://127.0.0.1:8765/
 
 ## 调一个命令
 
-命令挂在 `/api/<命令>` 下。名字就是命令行里的短名：`status` / `capture` / `windows` / `uia` / `click` / `drag` / `move` / `wheel` / `type` / `key` / `clipboard-get` / `clipboard-set` / `pushFile` / `shell` / `takeover` / `audit` / `watchMode` / `logoff` / `start`。
+命令挂在 `/api/<命令>` 下。名字就是命令行里的短名：`status` / `capture` / `windows` / `uia` / `uia-click` / `uia-set` / `click` / `drag` / `move` / `wheel` / `type` / `key` / `clipboard-get` / `clipboard-set` / `pushFile` / `pull` / `shell` / `window` / `wait-uia` / `annotated` / `ps` / `kill` / `job-run` / `job-list` / `job-output` / `job-cancel` / `display` / `takeover` / `lease` / `occupant` / `audit` / `watchMode` / `keep-awake` / `watchdog` / `logoff` / `start`。
+
+整份清单以 `GET /` 的自描述为准：名字有增删时那里先变，这份文档跟它对齐。
 
 ```powershell
 # 会话状态
@@ -62,6 +64,7 @@ curl -X POST "http://127.0.0.1:8765/api/shell?token=$($ep.token)" `
 | `--allow-dangerous` | `allowDangerous: true` |
 | `--client "名字"` | 请求头 `X-AgentDesk-Client: 名字`，或 `?client=名字` |
 | `rightclick` / `doubleclick` | 同名接口，服务自己补上 `button` / `clicks` |
+| `--force`（window close） | `force: true`，标题带 `*` 时不传就拒关 |
 
 不带名字就记成「HTTP 调用方」，控制台顶部照样显示得出来。
 

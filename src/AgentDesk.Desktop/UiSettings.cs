@@ -18,6 +18,19 @@ public sealed class UiSettings
     /// <summary>只显示图标、不显示文字。关掉「显示图标」时这一项没有意义。</summary>
     public bool IconOnly { get; set; }
 
+    /// <summary>
+    /// 人在画面上动手就自动接管。关掉之后只剩顶栏「接管」按钮、CLI 与 MCP 的手动 takeover；
+    /// 用别的输入工具（手写板、宏键盘）误触发时关它。
+    /// </summary>
+    public bool AutoTakeover { get; set; } = true;
+
+    /// <summary>自动接管后停手多少秒自动交回。落盘值可能被手改坏，用 <see cref="AutoReleaseSecondsEffective"/> 取。</summary>
+    public int AutoReleaseSeconds { get; set; } = 25;
+
+    /// <summary>5~600 秒。太小会让 agent 刚接手就被交回，太大人以为坏了。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int AutoReleaseSecondsEffective => Math.Clamp(AutoReleaseSeconds, 5, 600);
+
     public bool BadgeOn { get; set; } = true;
 
     /// <summary>画面固定 16:9：窗口怎么缩放都不变形，比例不对时用背景留边。</summary>
@@ -112,6 +125,8 @@ public sealed class UiSettings
         Theme = Theme,
         ShowIcons = ShowIcons,
         IconOnly = IconOnly,
+        AutoTakeover = AutoTakeover,
+        AutoReleaseSeconds = AutoReleaseSeconds,
         BadgeOn = BadgeOn,
         LockAspect = LockAspect,
         FillScreen = FillScreen,
@@ -127,6 +142,8 @@ public sealed class UiSettings
         Theme = other.Theme;
         ShowIcons = other.ShowIcons;
         IconOnly = other.IconOnly;
+        AutoTakeover = other.AutoTakeover;
+        AutoReleaseSeconds = other.AutoReleaseSeconds;
         BadgeOn = other.BadgeOn;
         LockAspect = other.LockAspect;
         FillScreen = other.FillScreen;

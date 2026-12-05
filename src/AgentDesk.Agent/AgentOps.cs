@@ -87,7 +87,7 @@ internal static partial class AgentOps
     /// <paramref name="jpeg"/> 为真时按 JPEG 编码（控制台预览要的是"够快"，不是无损）。
     /// </summary>
     /// <summary>一张抓好的图：文件多大、桌面多大、缩到几分之一。</summary>
-    public readonly record struct Shot(string Path, int Width, int Height, int DesktopWidth, int DesktopHeight, double Brightness)
+    public readonly record struct Shot(string Path, int Width, int Height, int DesktopWidth, int DesktopHeight, double Brightness, byte[]? Fingerprint = null)
     {
         public double Scale => DesktopWidth <= 0 ? 1 : Width / (double)DesktopWidth;
 
@@ -114,7 +114,14 @@ internal static partial class AgentOps
         }
     }
 
-    public static Shot Capture(string path, int maxWidth = 0, bool jpeg = false)
+    public static Shot Capture(string path, int maxWidth = 0, bool jpeg = false, bool fingerprint = false)
+    {
+        // 指示圈是画给人看的，截图里留着正好能看出 agent 点了哪儿；
+        // 但它一淡出画面就"变"了，所以算指纹时把圈占的那块挖掉（见 Fingerprint）。
+        return CaptureCore(path, maxWidth, jpeg, fingerprint);
+    }
+
+    private static Shot CaptureCore(string path, int maxWidth, bool jpeg, bool fingerprint)
     {
         var left = GetSystemMetrics(SmXVirtualScreen);
         var top = GetSystemMetrics(SmYVirtualScreen);
@@ -146,6 +153,18 @@ internal static partial class AgentOps
         var scaled = maxWidth > 0 && width > maxWidth ? Downscale(bitmap, maxWidth) : null;
         var target = scaled ?? bitmap;
 
+        // 指示圈在屏幕上的位置换算到这张图里，好让指纹把这块挖掉。
+        var ignore = Rectangle.Empty;
+        if (fingerprint && PointerOverlay.TryGetBounds(out var pointerBounds))
+        {
+            var scale = target.Width / (double)width;
+            ignore = new Rectangle(
+                (int)Math.Floor((pointerBounds.X - left) * scale),
+                (int)Math.Floor((pointerBounds.Y - top) * scale),
+                (int)Math.Ceiling(pointerBounds.Width * scale),
+                (int)Math.Ceiling(pointerBounds.Height * scale));
+        }
+
         try
         {
             // 预览时会用固定路径反复覆盖，可能撞上读取方持有文件；重试三次足够。
@@ -162,7 +181,8 @@ internal static partial class AgentOps
                         target.Save(path, ImageFormat.Png);
                     }
 
-                    return new Shot(path, target.Width, target.Height, width, height, AverageBrightness(target));
+                    return new Shot(path, target.Width, target.Height, width, height, AverageBrightness(target),
+                        fingerprint ? Fingerprint(target, ignore) : null);
                 }
                 catch (Exception) when (attempt < 3)
                 {
@@ -179,12 +199,52 @@ internal static partial class AgentOps
                 target.Save(path, ImageFormat.Png);
             }
 
-            return new Shot(path, target.Width, target.Height, width, height, AverageBrightness(target));
+            return new Shot(path, target.Width, target.Height, width, height, AverageBrightness(target),
+                fingerprint ? Fingerprint(target, ignore) : null);
         }
         finally
         {
             scaled?.Dispose();
         }
+    }
+
+    /// <summary>
+    /// 画面指纹：64×36 的灰度缩略图，专门用来判"这一秒跟上一秒比变了没有"。
+    /// 不能拿 JPEG 文件字节比——同一画面重新编码整张图都在变，实测静置也有 1.5% 的字节差异，
+    /// 跟"人打了一个字"根本分不开。缩到这么小之后，走秒的时钟只动一两个格子，
+    /// 打字、切窗口、开菜单会成片变色，阈值才划得清楚。
+    /// </summary>
+    public static byte[] Fingerprint(Bitmap bitmap, Rectangle? ignore = null)
+    {
+        const int columns = 64;
+        const int rows = 36;
+
+        // 底下这条留给任务栏：时钟每秒跳一下、托盘图标偶尔闪，都在这 8% 里。
+        // 不挖掉的话，静止的画面也会被判成"一直在动"，过程帧被时钟一路刷、wait --stable 要等十几秒。
+        var usable = Math.Max(rows, (int)(bitmap.Height * 0.92));
+        var result = new byte[columns * rows];
+        var skip = ignore is { Width: > 0, Height: > 0 } area ? area : Rectangle.Empty;
+        for (var row = 0; row < rows; row++)
+        {
+            var y = Math.Min(bitmap.Height - 1, row * usable / rows);
+            for (var column = 0; column < columns; column++)
+            {
+                var x = Math.Min(bitmap.Width - 1, column * bitmap.Width / columns);
+
+                // 落在 agent 鼠标指示圈里的格子直接归零：圈每 60ms 变一次 alpha，
+                // 不挖掉的话静止画面也会被判成"一直在动"，判稳和 verify 全会误判。
+                if (skip.Width > 0 && skip.Contains(x, y))
+                {
+                    result[row * columns + column] = 0;
+                    continue;
+                }
+
+                var pixel = bitmap.GetPixel(x, y);
+                result[row * columns + column] = (byte)((pixel.R * 299 + pixel.G * 587 + pixel.B * 114) / 1000);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>抽样算个平均亮度。只为了分辨"正常画面"和"整片黑"。每 32 像素取一个点，够快。</summary>
@@ -326,6 +386,12 @@ internal static partial class AgentOps
         EnumWindows((window, _) =>
         {
             if (!IsWindowVisible(window))
+            {
+                return true;
+            }
+
+            // 自己的「agent 鼠标」指示圈不是界面的一部分，别让它出现在窗口清单里。
+            if (PointerOverlay.IsMine(window))
             {
                 return true;
             }
@@ -612,7 +678,8 @@ internal static partial class AgentOps
 
         var shot = Rected(arguments) is { } rect
             ? CaptureRegion(path, maxWidth, jpeg, rect.X, rect.Y, rect.W, rect.H)
-            : Capture(path, maxWidth, jpeg);
+            : Capture(path, maxWidth, jpeg,
+                arguments.TryGetProperty("fingerprint", out var fingerArg) && fingerArg.ValueKind == JsonValueKind.True);
         return (true, shot.Describe(), shot);
     }
 
@@ -703,6 +770,48 @@ internal static partial class AgentOps
                 return (true, $"已滚动 ({wheelX},{wheelY}) → {DescribeWindowAt(wheelX, wheelY)}");
             }
 
+            case "pointer":
+            {
+                // 指示圈只影响画面观感，不碰输入。参数都能省：不带就是"恢复默认、打开"。
+                var sizeArg = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("size", out var sizeValue)
+                              && sizeValue.ValueKind == JsonValueKind.Number
+                    ? sizeValue.GetInt32()
+                    : (int?)null;
+                var enabledArg = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("enabled", out var enabledValue)
+                    ? enabledValue.ValueKind switch
+                    {
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => (bool?)null,
+                    }
+                    : null;
+
+                var muteArg = arguments.ValueKind == JsonValueKind.Object && arguments.TryGetProperty("mute", out var muteValue)
+                    ? muteValue.ValueKind switch
+                    {
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => (bool?)null,
+                    }
+                    : null;
+
+                PointerOverlay.Configure(sizeArg, enabledArg);
+
+                // Host 在人接管画面时会把圈临时收起来：人自己动手的时候，画面上不该还挂着 agent 的圈。
+                if (muteArg is { } mute)
+                {
+                    PointerOverlay.Mute(mute);
+                    if (mute)
+                    {
+                        return (true, "人正在接管画面，指示圈先收起来了。");
+                    }
+                }
+
+                var state = enabledArg == false ? "关掉了" : "开着";
+                return (true, $"agent 鼠标指示圈{state}，直径 {PointerOverlay.CurrentSize} 像素（子会话桌面像素）。"
+                              + "它只是画给人看的，点击穿透，不影响操作。");
+            }
+
             case "type":
             {
                 var typed = arguments.GetProperty("text").GetString() ?? string.Empty;
@@ -756,6 +865,16 @@ internal static partial class AgentOps
                     // 程序起来就退了，说明它没在正常跑。别只回一个 pid 让人以为成功了。
                     if (process.WaitForExit(400))
                     {
+                        // 有些程序（记事本、Store 应用、沙盒化的安装器）自己只做个转发：
+                        // 父进程秒退、真正的界面由另一个进程接过去。这种情况窗口明明出来了，
+                        // 却回一句"它立刻退出，路径可能不对"，会让人把好好的程序当失败。
+                        var handoff = FindHandoffProcess(imagePath, process.Id);
+                        if (handoff is long handoffPid)
+                        {
+                            return (true, $"已启动 {imagePath}：转发进程（pid={process.Id}）立刻退出，"
+                                          + $"界面由接手进程 pid={handoffPid} 打开，窗口正常。");
+                        }
+
                         return process.ExitCode == 0
                             ? (true, $"已启动 {imagePath}（pid={process.Id}），它立刻退出了，退出码 0。"
                                      + "要看它的输出就加 --wait 3000。")
@@ -825,7 +944,8 @@ internal static partial class AgentOps
                     arguments.TryGetProperty("x", out var windowX) ? windowX.GetInt32() : 0,
                     arguments.TryGetProperty("y", out var windowY) ? windowY.GetInt32() : 0,
                     arguments.TryGetProperty("width", out var windowW) ? windowW.GetInt32() : 0,
-                    arguments.TryGetProperty("height", out var windowH) ? windowH.GetInt32() : 0);
+                    arguments.TryGetProperty("height", out var windowH) ? windowH.GetInt32() : 0,
+                    arguments.TryGetProperty("force", out var windowForce) && windowForce.ValueKind == JsonValueKind.True);
 
             case "keep-awake":
             {
@@ -855,6 +975,66 @@ internal static partial class AgentOps
 
     private static string Clip(string value, int max) =>
         value.Length <= max ? value : value[..max] + "…";
+
+    /// <summary>
+    /// 找"替它把界面开起来"的那个进程：同镜像名、pid 不同、还有可见顶层窗口。
+    /// 只认刚起来的（30 秒内），免得把用户早就开着的同名程序当成本次启动的结果。
+    /// </summary>
+    private static long? FindHandoffProcess(string imagePath, int exitedPid)
+    {
+        var name = Path.GetFileNameWithoutExtension(imagePath);
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return null;
+        }
+
+        for (var tryIndex = 0; tryIndex < 10; tryIndex++)
+        {
+            System.Diagnostics.Process[] candidates;
+            try
+            {
+                candidates = System.Diagnostics.Process.GetProcessesByName(name);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            foreach (var candidate in candidates)
+            {
+                try
+                {
+                    if (candidate.Id == exitedPid || candidate.HasExited || candidate.MainWindowHandle == IntPtr.Zero)
+                    {
+                        continue;
+                    }
+
+                    if ((DateTime.Now - candidate.StartTime).TotalSeconds > 30)
+                    {
+                        continue;
+                    }
+
+                    return candidate.Id;
+                }
+                catch (Exception)
+                {
+                    // 拿不到属性的进程跳过。
+                }
+                finally
+                {
+                    candidate.Dispose();
+                }
+            }
+
+            // 转发进程退出和接手进程起来之间有个先后差，等一小会儿再看一眼。
+            if (tryIndex < 9)
+            {
+                Thread.Sleep(150);
+            }
+        }
+
+        return null;
+    }
 
     // ------------------------------------------------------------ 剪贴板
 

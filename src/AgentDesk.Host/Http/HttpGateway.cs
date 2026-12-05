@@ -79,7 +79,7 @@ internal sealed class HttpGateway
         Commands.AgentWindow, Commands.AgentKeepAwake, Commands.Watchdog,
         Commands.AgentPs, Commands.AgentKill, Commands.AgentUiaSet,
         Commands.AgentJobRun, Commands.AgentJobList, Commands.AgentJobOutput, Commands.AgentJobCancel,
-        Commands.AgentDisplay,
+        Commands.AgentDisplay, Commands.Lease, Commands.Occupant,
     };
 
     public HttpGateway(Func<string, JsonElement, string?, string> dispatch, Action<string> log)
@@ -354,6 +354,16 @@ internal sealed class HttpGateway
             new { name = "takeover", how = "POST /api/takeover {\"seconds\":120,\"reason\":\"…\"} 或 {\"released\":true}", what = "把控制权交给人工 N 秒（到点自动交回），或立刻交回" },
             new { name = "audit", how = "GET /api/audit?tail=20", what = "最近谁做了什么" },
             new { name = "watchMode", how = "POST /api/watchMode {\"enabled\":true}", what = "只读模式：输入命令一律被拒" },
+            new { name = "lease", how = "POST /api/lease {\"action\":\"acquire\",\"ttl\":120}", what = "座位租约：acquire / renew / release / status，多个 agent 共用一个会话时用" },
+            new { name = "occupant", how = "GET /api/occupant", what = "谁占着子会话（加载 RDP 控件的第三方进程：pid / 名字 / 会话 / 路径）" },
+            new { name = "ps", how = "GET /api/ps", what = "子会话里的进程清单" },
+            new { name = "kill", how = "POST /api/kill {\"pid\":1234}", what = "结束子会话里的进程（系统关键进程与 Agent 自身会被拒）" },
+            new { name = "uia-click", how = "POST /api/uia-click {\"name\":\"保存\"}", what = "按控件点，不靠坐标" },
+            new { name = "uia-set", how = "POST /api/uia-set {\"name\":\"用户名\",\"value\":\"admin\"}", what = "直接往控件里写值，写完回读校验" },
+            new { name = "window", how = "POST /api/window {\"title\":\"记事本\",\"action\":\"maximize\"}", what = "管窗口：activate / maximize / minimize / restore / close / move" },
+            new { name = "job-run", how = "POST /api/job-run {\"path\":\"cmd.exe\",\"arguments\":\"/c dir\"}", what = "后台作业：run / list / output / cancel 四个口" },
+            new { name = "display", how = "POST /api/display {\"width\":1280,\"height\":720}", what = "读/改子会话分辨率；{\"reset\":true} 改回默认" },
+            new { name = "pull", how = "POST /api/pull {\"from\":\"C:\\\\Users\\\\…\\\\a.txt\"}", what = "把子会话里的文件取回本机" },
         };
 
         return JsonSerializer.Serialize(new

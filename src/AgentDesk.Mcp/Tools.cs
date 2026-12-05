@@ -131,7 +131,8 @@ internal static class Tools
             Prop("title", "string", "窗口标题（包含即可）"), Prop("handle", "integer", "已知句柄就直接给，比标题准"),
             Prop("action", "string", "activate / maximize / minimize / restore / close / move"),
             Prop("x", "integer", "move 时的 x"), Prop("y", "integer", "move 时的 y"),
-            Prop("width", "integer", "move 时的宽"), Prop("height", "integer", "move 时的高")),
+            Prop("width", "integer", "move 时的宽"), Prop("height", "integer", "move 时的高"),
+            Prop("force", "boolean", "标题带 * （有没保存的改动）时，close 必须显式传 true 才真关")),
         Def("agentdesk_keep_awake", "让子会话别休眠、别熄屏、别锁屏。跑长任务时开上，做完记得关。",
             Prop("enabled", "boolean", "true 开，false 关"), Prop("seconds", "integer", "开多少秒后自动关；0 表示一直开")),
         Def("agentdesk_watchdog", "看门狗：agent 静默但画面在动时，自动把控制权交回人（并记审计）。默认关。",
@@ -248,12 +249,7 @@ internal static class Tools
                     reason = Str(arguments, "reason"),
                     auto = Bool(arguments, "auto"),
                 }),
-        "agentdesk_lease" => Send(caller, Commands.Lease, new
-        {
-            action = Str(arguments, "action") ?? "acquire",
-            ttl = Int(arguments, "ttl") ?? 120,
-            reason = Str(arguments, "reason"),
-        }),
+        "agentdesk_lease" => Lease(arguments, caller),
         "agentdesk_audit" => Audit(arguments, caller),
         "agentdesk_uia_click" => Send(caller, Commands.AgentUiaClick, new
         {
@@ -325,6 +321,7 @@ internal static class Tools
             y = Int(arguments, "y") ?? 0,
             width = Int(arguments, "width") ?? 0,
             height = Int(arguments, "height") ?? 0,
+            force = Bool(arguments, "force"),
         }),
         "agentdesk_keep_awake" => Send(caller, Commands.AgentKeepAwake, new
         {
@@ -396,6 +393,7 @@ internal static class Tools
         var deadline = DateTime.UtcNow.AddSeconds(timeout);
         var started = DateTime.UtcNow;
         var previousHash = string.Empty;
+        byte[]? previousPrint = null;
         var stableHits = 0;
         var shot = Path.Combine(Path.GetTempPath(), $"agentdesk-mcp-wait-{Environment.ProcessId}.png");
 
@@ -424,9 +422,32 @@ internal static class Tools
 
             if (stable)
             {
-                Send(caller, Commands.AgentCapture, new { path = shot, maxWidth = 640 });
-                if (File.Exists(shot))
+                // 不能拿整张 JPEG 的字节哈希比"画面有没有变"：子会话里任务栏时钟每秒走一下、
+                // 光标一闪、壁纸动图一帧，哈希就全不同，--stable 永远等不到。
+                // 改用 Agent 回的 64×36 灰度指纹（和过程帧一个口径），平均差小于阈值就算没动。
+                var (captureText, _) = Send(caller, Commands.AgentCapture,
+                    new { path = shot, maxWidth = 640, fingerprint = true });
+                var print = FingerprintOf(captureText);
+                if (print is not null)
                 {
+                    if (previousPrint is not null && SamePicture(previousPrint, print))
+                    {
+                        stableHits++;
+                        if (stableHits >= 2)
+                        {
+                            return ($"画面稳定了（{(DateTime.UtcNow - started).TotalMilliseconds:F0} ms）", false);
+                        }
+                    }
+                    else
+                    {
+                        stableHits = 0;
+                    }
+
+                    previousPrint = print;
+                }
+                else if (File.Exists(shot))
+                {
+                    // 老版本 Agent 不给指纹时退回哈希比，至少不会崩。
                     var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(shot)));
                     if (hash == previousHash)
                     {
@@ -449,6 +470,60 @@ internal static class Tools
 
         return ($"等了 {timeout} 秒还没等到：{window ?? gone ?? state ?? "画面稳定"}。"
                  + "确认一下目标是不是真的会出现（agentdesk_windows 看现在有哪些窗口）。", true);
+    }
+
+    /// <summary>
+    /// 租约：只有 acquire 默认 120 秒；renew 不写 ttl 就不传，让 Host 沿用上一次的值。
+    /// </summary>
+    private static (string Text, bool IsError) Lease(JsonElement arguments, string caller)
+    {
+        var action = Str(arguments, "action") ?? "acquire";
+        var payload = new Dictionary<string, object?>
+        {
+            ["action"] = action,
+            ["reason"] = Str(arguments, "reason"),
+        };
+
+        var ttl = Int(arguments, "ttl");
+        if (ttl is not null)
+        {
+            payload["ttl"] = ttl.Value;
+        }
+        else if (action == "acquire")
+        {
+            payload["ttl"] = 120;
+        }
+
+        return Send(caller, Commands.Lease, payload);
+    }
+
+    /// <summary>从 capture 回执里取 64×36 灰度指纹（base64）。没有就返回 null。</summary>
+    private static byte[]? FingerprintOf(string captureResponse)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(captureResponse);
+            if (!document.RootElement.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("fingerprint", out var print)
+                || print.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var encoded = print.GetString();
+            return string.IsNullOrWhiteSpace(encoded) ? null : Convert.FromBase64String(encoded);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>两张指纹比"变了多少比例的格子"，不到 3% 就算同一画面（时钟走一秒、光标闪一下都到不了）。</summary>
+    private static bool SamePicture(byte[] left, byte[] right)
+    {
+        return Fingerprint.Same(left, right);
     }
 
     private static bool StatusIs(string caller, string wanted)

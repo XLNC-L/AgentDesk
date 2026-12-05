@@ -158,6 +158,9 @@ internal static class Program
                                     desktopHeight = shot.DesktopHeight,
                                     scale = Math.Round(shot.Scale, 4),
                                     brightness = Math.Round(shot.Brightness, 1),
+                                    fingerprint = shot.Fingerprint is { Length: > 0 } finger
+                                        ? Convert.ToBase64String(finger)
+                                        : null,
                                 },
                             },
                             Json);

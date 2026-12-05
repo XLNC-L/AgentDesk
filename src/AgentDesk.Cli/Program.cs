@@ -415,6 +415,7 @@ internal static class Program
                     y = line.GetInt("y", 0),
                     width = line.GetInt("width", 0),
                     height = line.GetInt("height", 0),
+                    force = line.Has("force"),
                 }, null);
             }
 
@@ -424,6 +425,17 @@ internal static class Program
                     enabled = !line.Has("off"),
                     seconds = line.GetInt("for", 0),
                 }, null);
+
+            case "pointer":
+            {
+                // 只影响画面上那个"agent 鼠标"的大小/开关，不碰输入。
+                var size = line.GetInt("size", 0);
+                return (Commands.Pointer, new
+                {
+                    size = size > 0 ? size : (int?)null,
+                    enabled = line.Has("off") ? (bool?)false : line.Has("on") ? true : null,
+                }, null);
+            }
 
             case "watchdog":
                 return (Commands.Watchdog, new
@@ -607,6 +619,17 @@ internal static class Program
                 return (Commands.WatchMode, new { enabled = on }, null);
             }
 
+            case "occupant":
+            {
+                // 不带 --kick 只报谁占着子会话；带了就结束它再让人重连。
+                if (line.Has("kick"))
+                {
+                    return (Commands.KickOccupant, new { pid = line.GetInt("kick", 0) }, null);
+                }
+
+                return (Commands.Occupant, new { }, null);
+            }
+
             case "takeover":
             {
                 // 第二个位置参数是 report 就查历史：takeover report [--id xxx] [--limit N]
@@ -632,12 +655,23 @@ internal static class Program
                     line.Has("release") || line.Has("off") ? "release" :
                     line.Has("renew") ? "renew" :
                     "acquire";
-                return (Commands.Lease, new
+                // 只有 acquire 带默认 120；renew / release / status 不写 --ttl 时干脆不传这个字段，
+                // 让 Host 沿用上一次的 TTL。以前这里硬塞 120，`--ttl 60` 续一下就被改成 120。
+                var leasePayload = new Dictionary<string, object?>
                 {
-                    action,
-                    ttl = line.Has("ttl") ? line.GetInt("ttl", 120) : 120,
-                    reason = line.Get("reason"),
-                }, null);
+                    ["action"] = action,
+                    ["reason"] = line.Get("reason"),
+                };
+                if (line.Has("ttl"))
+                {
+                    leasePayload["ttl"] = line.GetInt("ttl", 120);
+                }
+                else if (action == "acquire")
+                {
+                    leasePayload["ttl"] = 120;
+                }
+
+                return (Commands.Lease, leasePayload, null);
             }
 
             case "audit":
@@ -806,6 +840,7 @@ internal static class Program
         }
 
         var previousShot = string.Empty;
+        byte[]? previousPrint = null;
         var stableHits = 0;
         var started = DateTime.UtcNow;
 
@@ -830,9 +865,28 @@ internal static class Program
 
                 if (wantStable)
                 {
+                    // 整张 JPEG 的字节哈希永远变（任务栏时钟、光标闪烁），改成比 64×36 灰度指纹。
                     var shot = Path.Combine(Path.GetTempPath(), $"agentdesk-wait-{Environment.ProcessId}.jpg");
-                    var raw = Ipc().SendRaw(Commands.AgentCapture, new { path = shot, maxWidth = 640 });
-                    if (ReadOk(raw) && File.Exists(shot))
+                    var raw = Ipc().SendRaw(Commands.AgentCapture, new { path = shot, maxWidth = 640, fingerprint = true });
+                    var print = FingerprintOf(raw);
+                    if (print is not null)
+                    {
+                        if (previousPrint is not null && SamePicture(previousPrint, print))
+                        {
+                            stableHits++;
+                            if (stableHits >= 2)
+                            {
+                                return Waited("画面稳定了", "指纹一致", started);
+                            }
+                        }
+                        else
+                        {
+                            stableHits = 0;
+                        }
+
+                        previousPrint = print;
+                    }
+                    else if (ReadOk(raw) && File.Exists(shot))
                     {
                         var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(shot)));
                         if (hash == previousShot)
@@ -866,8 +920,36 @@ internal static class Program
         return ExitFailed;
     }
 
-    private static int Waited(string what, string detail, DateTime started)
+    /// <summary>从 capture 回执里取 64×36 灰度指纹（base64）。老 Agent 不给就返回 null。</summary>
+    private static byte[]? FingerprintOf(string response)
     {
+        try
+        {
+            using var document = JsonDocument.Parse(response);
+            if (!document.RootElement.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("fingerprint", out var print)
+                || print.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var encoded = print.GetString();
+            return string.IsNullOrWhiteSpace(encoded) ? null : Convert.FromBase64String(encoded);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>变了不到 3% 的格子就视为同一画面（时钟、光标到不了这个量）。</summary>
+    private static bool SamePicture(byte[] left, byte[] right)
+    {
+        return Fingerprint.Same(left, right);
+    }
+
+    private static int Waited(string what, string detail, DateTime started)    {
         var ms = (DateTime.UtcNow - started).TotalMilliseconds;
         Console.Out.WriteLine($"{what}：{detail}（{ms:F0} ms）");
         return ExitOk;
@@ -1634,6 +1716,25 @@ internal static class Program
             return ExitOk;
         }
 
+        if (command == Commands.Occupant)
+        {
+            // 谁抢着子会话：pid / 进程名 / 会话号 / 标题 / 路径。没有就明说没有。
+            Console.Out.WriteLine(Text(root, "message"));
+            if (root.TryGetProperty("occupants", out var occupants)
+                && occupants.ValueKind == JsonValueKind.Array)
+            {
+                Console.Out.WriteLine("pid\tname\tsession\ttitle\tpath");
+                foreach (var occupant in occupants.EnumerateArray())
+                {
+                    Console.Out.WriteLine(string.Join('\t',
+                        Text(occupant, "pid"), Text(occupant, "name"), Text(occupant, "session"),
+                        Text(occupant, "title"), Text(occupant, "path")));
+                }
+            }
+
+            return ExitOk;
+        }
+
         if (command == Commands.AgentWindows && root.TryGetProperty("data", out var list)
             && list.ValueKind == JsonValueKind.Array)
         {
@@ -1690,6 +1791,11 @@ internal static class Program
             return PrintDisplay(root);
         }
 
+        if (command == Commands.Environment)
+        {
+            return PrintEnvironment(root);
+        }
+
         if (command == Commands.AgentPs)
         {
             return PrintProcesses(root);
@@ -1723,6 +1829,57 @@ internal static class Program
 
         Console.Error.WriteLine(string.IsNullOrWhiteSpace(message) ? "失败" : message);
         return ExitFailed;
+    }
+
+    /// <summary>
+    /// env 的文本输出：把每项自检逐条列出来。
+    /// 以前只打一句「完成」，人想看一眼系统版本、子会话配额还得自己加 --json。
+    /// </summary>
+    private static int PrintEnvironment(JsonElement root)
+    {
+        var items = root.TryGetProperty("items", out var value) && value.ValueKind == JsonValueKind.Array
+            ? value
+            : default;
+        var elevated = root.TryGetProperty("elevated", out var elevatedValue) && elevatedValue.ValueKind == JsonValueKind.True;
+        var hostPath = Text(root, "hostPath");
+
+        Console.Out.WriteLine($"后台服务  {(elevated ? "管理员权限" : "普通权限")}"
+                                + (string.IsNullOrWhiteSpace(hostPath) ? string.Empty : $"（{hostPath}）"));
+        Console.Out.WriteLine("检查\t结果\t说明\t建议");
+
+        var bad = 0;
+        if (items.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in items.EnumerateArray())
+            {
+                var level = Text(item, "level");
+                if (level is "blocked" or "warning")
+                {
+                    bad++;
+                }
+
+                Console.Out.WriteLine(string.Join('\t',
+                    Text(item, "title"),
+                    level switch
+                    {
+                        "ok" => "正常",
+                        "blocked" => "不满足",
+                        "warning" => "要处理",
+                        _ => "提醒",
+                    },
+                    Text(item, "summary"),
+                    Text(item, "detail")));
+            }
+        }
+
+        if (bad > 0)
+        {
+            Console.Error.WriteLine($"有 {bad} 项要处理（看上面「不满足 / 要处理」那几行）。");
+            return ExitFailed;
+        }
+
+        Console.Out.WriteLine("全部通过。");
+        return ExitOk;
     }
 
     private static int PrintProcesses(JsonElement root)
@@ -2005,6 +2162,18 @@ internal static class Program
             Console.Out.WriteLine($"恢复      {recovery}");
         }
 
+        // 上一次人工接管：CLI 这边也是"不主动推"，只能人自己看这一行。
+        var lastTakeover = Text(root, "lastTakeoverId");
+        if (!string.IsNullOrWhiteSpace(lastTakeover))
+        {
+            var seconds = Text(root, "lastTakeoverSeconds");
+            var auto = Bool(root, "lastTakeoverAuto") ? "自动" : "手动";
+            var note = Text(root, "lastTakeoverNote");
+            var held = seconds == "0" ? "没动手" : $"{seconds} 秒";
+            Console.Out.WriteLine($"上次接管  {lastTakeover}（{auto}，{held}）"
+                                  + (string.IsNullOrWhiteSpace(note) ? string.Empty : " " + note));
+        }
+
         var error = Text(root, "lastError");
         if (!string.IsNullOrWhiteSpace(error))
         {
@@ -2136,6 +2305,7 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   windows                             列出子会话的顶层窗口
   window --title "记事本" --action activate|maximize|minimize|restore|close|move
                                       管窗口；move 配 --x --y --width --height
+                                      标题带 * （没保存）时 close 要加 --force 才真关
   uia    [--window "标题"] [--depth 5] [--max 200]
                                       导出控件树（名字、矩形、能不能点），比截图省得多
   wait   --uia "保存" [--gone] [--automation-id id] [--window "标题"] [--timeout 20]
@@ -2156,6 +2326,7 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   logoff                              注销当前会话
   shutdown                            让后台服务退出（会先注销）
   watch  [--off]                      开/关观看模式（只读，键鼠进不去）
+  occupant [--kick PID]               谁占着子会话（加载 RDP 控件的第三方进程）；--kick 结束它
   takeover [--for 120] [--reason "…"] 把控制权交给人工 N 秒，到点自动交回
   takeover --release                  立刻交回给 agent（回执带你动了多久、改了什么）
   takeover report [--id xxx]          看过去几次人工接管：时长、窗口增删、控件改动

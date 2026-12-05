@@ -19,7 +19,13 @@ internal static class Program
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    private static string _caller = "MCP 客户端";
+    private static string _caller = "MCP 客户端（未自报名字）";
+
+    /// <summary>
+    /// 客户端在 initialize 里自报的名字（<c>clientInfo.name</c>）。
+    /// 这是协议规定的字段，比启动时猜的父进程链准：猜不出来时控制台就只剩「MCP 客户端」。
+    /// </summary>
+    private static string? _selfReported;
 
     private static int Main(string[] args)
     {
@@ -28,9 +34,10 @@ internal static class Program
         var input = new StreamReader(Console.OpenStandardInput(), encoding);
 
         // MCP 进程是被客户端直接拉起来的，父进程就是它；认出来才能让控制台显示真名，
-        // 而不是一律"未知的 MCP 客户端"。
-        _caller = ClientDetector.Identify(null).Name ?? "MCP 客户端";
-        Log($"启动 pid={Environment.ProcessId} caller={_caller}（{ClientDetector.Identify(null).Source}）");
+        // 而不是一律"未知的 MCP 客户端"。认不出也没关系：initialize 里客户端会自报名字。
+        var startup = ClientDetector.Identify(null);
+        _caller = startup.Name ?? "MCP 客户端（未自报名字）";
+        Log($"启动 pid={Environment.ProcessId} caller={_caller}（{startup.Source}）");
 
         string? line;
         while ((line = input.ReadLine()) is not null)
@@ -59,9 +66,32 @@ internal static class Program
         return 0;
     }
 
-    private static bool Handle(string line, out string? response)
+    /// <summary>
+    /// 用客户端在 <c>initialize</c> 里自报的 <c>clientInfo.name</c> 当调用方名字。
+    /// <para>
+    /// 启动时猜父进程链只是兜底：MCP 服务端常被 <c>node</c> / <c>npx</c> 拉起来，
+    /// 猜不出来就只剩「MCP 客户端」，控制台上看不出现在是谁在操作。
+    /// 自报字段是协议规定要带的，只要客户端老实填，就能显示成 Claude Code / Cursor / 豆包 这些。
+    /// </para>
+    /// </summary>
+    private static void IdentifyFromInitialize(JsonElement? parameters)
     {
-        response = null;
+        if (parameters?.TryGetProperty("clientInfo", out var info) != true
+            || info.ValueKind != JsonValueKind.Object
+            || !info.TryGetProperty("name", out var nameValue)
+            || nameValue.GetString() is not { } raw
+            || string.IsNullOrWhiteSpace(raw))
+        {
+            return;
+        }
+
+        _selfReported = raw.Trim();
+        _caller = ClientDetector.Normalize(_selfReported);
+        Log($"initialize 自报 clientInfo.name=「{_selfReported}」→ 调用方显示 {_caller}");
+    }
+
+    private static bool Handle(string line, out string? response)
+    {        response = null;
         using var document = JsonDocument.Parse(line);
         var root = document.RootElement;
 
@@ -81,6 +111,12 @@ internal static class Program
         }
 
         var parameters = root.TryGetProperty("params", out var paramsValue) ? paramsValue : (JsonElement?)null;
+
+        if (method == "initialize")
+        {
+            // 必须在回 initialize 之前认：客户端的一切调用都在它之后。
+            IdentifyFromInitialize(parameters);
+        }
 
         response = method switch
         {
@@ -125,6 +161,51 @@ internal static class Program
     private static long _humanCheckedAt;
 
     /// <summary>
+    /// 已经提示过的接管编号，同一个不再提醒第二次。
+    /// 存在磁盘上：MCP 客户端常常每条命令起一个新进程，只放内存里的话
+    /// 「同一 id 只提示一次」等于没做，实测能连提示 3 次。
+    /// </summary>
+    private static string? _seenTakeoverId = LoadSeenTakeover();
+
+    private static string SeenTakeoverFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AgentDesk",
+        "mcp-seen-takeover.txt");
+
+    private static string? LoadSeenTakeover()
+    {
+        try
+        {
+            return File.Exists(SeenTakeoverFile) ? File.ReadAllText(SeenTakeoverFile).Trim() : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static void SaveSeenTakeover(string id)
+    {
+        try
+        {
+            var folder = Path.GetDirectoryName(SeenTakeoverFile);
+            if (!string.IsNullOrEmpty(folder))
+            {
+                Directory.CreateDirectory(folder);
+            }
+
+            File.WriteAllText(SeenTakeoverFile, id);
+        }
+        catch (Exception)
+        {
+            // 记不住就退化成"进程内去重"，不影响主流程。
+        }
+    }
+
+    /// <summary>人操作完走开、交还回执没能送出去的那段，留到下一次工具调用时说一次。</summary>
+    private static string? _missedHumanNote;
+
+    /// <summary>
     /// 问一次 Host：人现在是不是占着座位。
     /// <para>
     /// 一秒钟最多问一次：agent 连着发命令时不该每条都多一次 IPC 往返。
@@ -155,12 +236,49 @@ internal static class Program
             _humanLeftSeconds = status is null
                 ? 0
                 : Math.Max(0, (int)((status.OwnerUntilUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000));
+
+            NoticeMissedTakeover(status);
         }
         catch (Exception)
         {
             // 查不到就当没人接手：真正的拦截在 Host 那边，这里只是提示。
             _humanPaused = false;
         }
+    }
+
+    /// <summary>
+    /// 人操作完就走开时，交还回执是发给控制台的，agent 一条都收不到。
+    /// 这里把「刚结束的那次接管」补进它下一次的工具回执，免得它按旧画面继续点。
+    /// <para>
+    /// 只认十分钟以内的：MCP 进程重启时看到的是历史记录，几小时前的事没必要拿出来吓它。
+    /// </para>
+    /// </summary>
+    private static void NoticeMissedTakeover(StatusDto? status)
+    {
+        var id = status?.LastTakeoverId;
+        if (status is null || string.IsNullOrWhiteSpace(id) || id == _seenTakeoverId)
+        {
+            return;
+        }
+
+        _seenTakeoverId = id;
+        SaveSeenTakeover(id);
+
+        var endedAt = status.LastTakeoverEndedAtUnixMs;
+        var ageMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - endedAt;
+        if (endedAt <= 0 || ageMs < 0 || ageMs > 10 * 60 * 1000)
+        {
+            return;
+        }
+
+        var who = status.LastTakeoverAuto ? "他自己在画面上动的手" : "手动接管";
+        var held = status.LastTakeoverSeconds > 0
+            ? $"他操作了 {status.LastTakeoverSeconds} 秒"
+            : "他没动手（座位挂着到期就交回了）";
+        _missedHumanNote = $"⚠ 画面刚被人接手过（{who}）：{held}，接管编号 {id}。\n"
+            + $"改动：{status.LastTakeoverNote ?? "（没记到具体改动）"}\n"
+            + $"动手前先用 agentdesk_screenshot（或 agentdesk_windows）看一眼现在的画面，别按你以为的旧状态继续点；"
+            + $"要看细节：agentdesk_takeover {{action:\"report\", id:\"{id}\"}}。";
     }
 
 
@@ -200,6 +318,12 @@ internal static class Program
             text = $"⏸ 人正在操作画面（还剩 {_humanLeftSeconds} 秒自动交回"
                    + (_humanTakeoverId is null ? "）" : $"，接管 {_humanTakeoverId}）")
                    + "。先观察，别发点击/输入；交回后回执会写清他改了什么。\n\n" + text;
+        }
+        else if (_missedHumanNote is { } missed)
+        {
+            // 人已经走了，交还回执谁也没收到：在这里补给他一次，然后作废。
+            text = missed + "\n\n" + text;
+            _missedHumanNote = null;
         }
 
         return Ok(id, new

@@ -48,6 +48,9 @@ internal sealed class RdpSurface : IDisposable
 
     public WindowsFormsHost Host { get; }
 
+    /// <summary>连接半路断了：参数是客户端自己记的断开理由，给界面拿去说清楚。</summary>
+    public event Action<string>? ConnectFailed;
+
     /// <summary>mstscax 的连接状态：0 未连接 / 1 已连接 / 2 正在连接 / 3 已断开。</summary>
     public int State
     {
@@ -71,7 +74,21 @@ internal sealed class RdpSurface : IDisposable
     public void SetInputEnabled(bool enabled)
     {
         _control.Enabled = enabled;
+
+        // 挡输入就靠这一句：把 ActiveX 宿主窗口禁用，Windows 会把 WS_DISABLED 传给
+        // UIMainClass → UIContainerClass → IHWindowClass（Input Capture Window），
+        // 键鼠消息根本到不了 RDP 客户端。2026-12-05 用 UIA 实测过两态：
+        //   关观看：UIMainClass enabled=True、IHWindowClass enabled=True
+        //   开观看：UIMainClass enabled=False、IHWindowClass enabled=False
+        // 以前还额外设 EnableMouseInput / EnableKeyboardInput 两个 COM 属性，但那两个是只写的
+        // （读回一律"不支持"），实测也没带来任何差别，就不再用它给自己一个假的安全感。
+        var hwnd = _control.Handle;
+        var stillEnabled = hwnd != IntPtr.Zero && IsWindowEnabled(hwnd);
+        App.Log($"输入屏蔽 → {(!enabled ? "开" : "关")}（控件 HWND 实测 {(stillEnabled ? "可用" : "已禁用")}）");
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
 
     /// <summary>
     /// 运行期切换画面缩放方式。开着是自适应（画面跟着控件缩放，会话分辨率不动），
@@ -250,12 +267,13 @@ internal sealed class RdpSurface : IDisposable
         }
     }
 
+    /// <summary>画面宿主窗口，给输入钩子判断"这一下是不是真点在画面上"用。</summary>
+    public IntPtr ScreenHandle => HostHandle();
+
     /// <summary>
     /// 宿主 HWND：WindowsFormsHost 的 Handle 是 protected 且反射拿不到，
     /// 改从 ActiveX 控件的父容器反查——那个容器就是 HwndHost 建出来的子窗口。
     /// </summary>
-
-
     private IntPtr HostHandle()
     {
         try
@@ -474,17 +492,112 @@ internal sealed class RdpSurface : IDisposable
             // 密码留空交给用户自己输——他只管粘密码，不用猜账号。
             PreFillCredentials(ocx);
 
+            // 没有可用凭据时必须让我们看见那个框：默认行为是客户端自己拿当前令牌去试，
+            // 试不通就把状态打回 0，界面上只剩一句「正在连接画面…」，人完全不知道要干什么。
+            Set(ocx, "PromptForCredentials", true);
+
             // 这一句是关键：不填服务器地址，直接连到本用户的子会话。
             var flag = (object)true;
             ((IMsRdpExtendedSettings)ocx).SetProperty("ConnectToChildSession", ref flag);
 
             ocx.GetType().InvokeMember("Connect", BindingFlags.InvokeMethod, null, ocx, null);
+            WatchConnect(ocx);
             return true;
         }
         catch (Exception ex)
         {
             error = ex.Message;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 连接发起之后盯一会儿状态：连不上要能说清是为什么，
+    /// 不能让界面永远只显示一句「正在连接画面…」。
+    /// </summary>
+    private void WatchConnect(object ocx)
+    {
+        _ = Task.Run(async () =>
+        {
+            var last = -1;
+            for (var i = 0; i < 30; i++)
+            {
+                await Task.Delay(1000);
+                var state = -1;
+                try
+                {
+                    var value = Get(ocx, "Connected");
+                    state = value is null ? -1 : Convert.ToInt32(value);
+                }
+                catch
+                {
+                    // 控件正在拆的时候读不到，下一轮再说。
+                }
+
+                if (state != last)
+                {
+                    App.Log($"RDP 状态 {last} → {state}");
+                    last = state;
+                }
+
+                if (state == 1)
+                {
+                    return;
+                }
+
+                if (state == 0 && i >= 2)
+                {
+                    var why = DescribeDisconnect(ocx);
+                    App.Log("RDP 连接没成：" + why);
+                    ConnectFailed?.Invoke(why);
+                    return;
+                }
+            }
+
+            App.Log("RDP 30 秒没连上，状态停在 " + last + "：" + DescribeDisconnect(ocx));
+        });
+    }
+
+    /// <summary>把客户端自己记的断开理由翻出来，别让人对着黑屏猜。</summary>
+    private static string DescribeDisconnect(object ocx)
+    {
+        try
+        {
+            var raw = Get(ocx, "ExtendedDisconnectReason");
+            var code = raw is null ? -1 : Convert.ToInt32(raw);
+
+            // ExtendedDisconnectReason 是个小枚举，常见几个先翻成人话，其余给原值。
+            var text = code switch
+            {
+                0 => "没有扩展原因",
+                1 => "远程会话已被断开",
+                2 => "远程会话被服务器踢掉（可能已有人在用这个会话）",
+                3 => "凭据不对",
+                4 => "登录超时",
+                5 => "找不到服务器",
+                _ => null,
+            };
+
+            try
+            {
+                var described = ocx.GetType().InvokeMember("GetErrorDescription",
+                    BindingFlags.InvokeMethod, null, ocx, new object[] { 1, (uint)Math.Max(code, 0) });
+                var message = described?.ToString();
+                if (!string.IsNullOrWhiteSpace(message))
+                {
+                    text = text is null ? message : $"{text}（{message}）";
+                }
+            }
+            catch
+            {
+                // 老版本没有这个方法，用上面翻好的。
+            }
+
+            return $"ExtendedDisconnectReason={code} {(text ?? "未翻译")}";
+        }
+        catch (Exception ex)
+        {
+            return "读断开原因失败：" + ex.Message;
         }
     }
 

@@ -160,6 +160,24 @@ public static class Commands
     /// 不带参数是读当前值，<c>reset</c> 是改回 Agent 启动时的值。
     /// </summary>
     public const string AgentDisplay = "agentDisplay";
+
+    /// <summary>
+    /// 谁在占着这个唯一的 RDP 子会话。参数：无。
+    /// 返回本机所有加载了 mstscax、又不是 AgentDesk 自己的进程（比如别的应用的画中画）。
+    /// </summary>
+    public const string Occupant = "occupant";
+
+    /// <summary>结束一个占用方。参数：<c>{"pid":30468}</c>。只认 <see cref="Occupant"/> 报过的 PID。</summary>
+    public const string KickOccupant = "kickOccupant";
+
+    /// <summary>
+    /// 子会话里那个「agent 鼠标」指示圈。参数：<c>{"size":80,"enabled":true}</c>，两项都可省。
+    /// <para>
+    /// 它只是画给人看的：agent 每次移动 / 点击都会在目标位置亮一个洋红圆环。
+    /// 画中画时控制台会把 <c>size</c> 调大一点，小画面里也看得清。
+    /// </para>
+    /// </summary>
+    public const string Pointer = "pointer";
 }
 
 /// <summary>
@@ -206,7 +224,12 @@ public sealed record StatusDto(
     string? LeaseOwner = null,
     bool Paused = false,
     string? TakeoverId = null,
-    bool TakeoverAuto = false);
+    bool TakeoverAuto = false,
+    string? LastTakeoverId = null,
+    long LastTakeoverEndedAtUnixMs = 0,
+    int LastTakeoverSeconds = 0,
+    bool LastTakeoverAuto = false,
+    string? LastTakeoverNote = null);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);
@@ -228,3 +251,11 @@ public sealed record EnvironmentReportDto(bool Elevated, string HostPath, IReadO
 
 /// <summary>检查清单里的一项：只有 id 和中性标题，还没跑检查。</summary>
 public sealed record EnvironmentPlanItemDto(string Id, string Title);
+
+/// <summary>占用 RDP 子会话的进程。</summary>
+public sealed record OccupantDto(bool Ok, string Message, IReadOnlyList<OccupantDto.Row>? Occupants = null)
+{
+    /// <summary>占用方一行：pid、进程名、所在 Windows 会话、窗口标题、可执行文件路径。</summary>
+    public sealed record Row(int Pid, string Name, int Session, string Title, string Path);
+}
+

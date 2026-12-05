@@ -6,23 +6,56 @@
 
 ### Added
 
+- **画面上能看见 agent 正在点哪儿**：Agent 在子会话里挂了一个分层窗口，每次 `click` / `move` / `drag` / `wheel` 就在那个位置亮一个圆润的指示圈（一层柔光 + 圆头细环 + 环内薄雾 + 中心实心点，点击时扩散一圈波纹），1.4 秒没动作就淡成一颗常驻淡影（去掉柔光和薄雾、环收细、约 22% 不透明度）留在最后位置——人随时能看出 agent 停在哪儿，不用赶在它动的那一下盯着看。配色看指针底下的画面自动切：暗底用亮天蓝（`#38BDF8`），浅底用深蓝（`#0369A1`）并换成白色垫边，白底、黑壁纸、深色编辑区都看得清。窗口是 `WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW`：点击穿透、不抢焦点、不进任务栏、不出现在 `windows` 清单和接管 diff 里；抓图时照常拍进去——正好能看出 agent 点了哪儿。淡出时先贴一帧全透明再撤窗口，RDP 画面上不会留在原地变成残影。人接管画面（`takeover`）的那段时间会自动把圈收起来，交回 agent 再放开——人自己在动手时，画面里不该还挂着 agent 的圈。控制台进画中画时自动放大到 136 px（画面缩到一半，圈不放大就看不见），退出回 80 px；也能手动 `agentdesk-cli pointer --size N` / `--on` / `--off`。画面指纹会把圈占的那块挖掉，所以 `wait --stable`、`click --verify`、过程帧都不再被圈的淡出误判（实测 `--stable` 仍是 3.3 秒、静止 26 秒的接管只留 1 张过程帧）
+
 - **人在画面上动手就自动接管**：控制台在预览画面上挂了低层键鼠钩子，你一在画面里点或按键，控制台立刻发 `takeover`（25 秒，`auto=true`），agent 那边输入立即被拒、就地看着你改；停手 25 秒自动交回，不用去开终端
 - **接管期间的暂停信号**：`status` 新增 `paused` / `takeoverId` / `takeoverAuto`；MCP 每次调用前看一眼，人正在操作就在回执最前面插一行「⏸ 人正在操作画面（还剩 N 秒，接管 xxx）。先观察，别发点击/输入」；CLI 拒绝输入命令时的文案改成「先别继续发输入命令，用人/截图看他在改什么，等他交回」
 - **接管的完整记录**：每段接管落盘 `%LOCALAPPDATA%\AgentDesk\takeover\<id>.json`（起止时间、谁开的、共几秒、窗口增删、控件值改动、前后两张截图），只留最近 60 份；`agentdesk-cli takeover report` 列最近几次，`--id xxx` 看那一份（缩进、中文不转义），MCP 对应 `agentdesk_takeover {action:"report", id:"..."}`
 - **交还时的变更摘要扩到控件级**：除了窗口增删，接管前后各抓一次 UIA 值（深度 3、上限 300），回执直接写「标题：「旧」→「新」」、出现/消失了几个控件；前台窗口也从 A 挪到 B 时单独说一句。对照截图统一命名为 `takeover-before-<id>.jpg` / `takeover-after-<id>.jpg`
 - 控制台顶栏新增「接管 / 交还」按钮：点一下接管 90 秒，再点交还并在副标题里显示这次人动了什么，不用开终端
 - `agentdesk-cli windows` 新增 `fg` 列（打 `*` 的是前台窗口），接管 diff 才能看出焦点挪动
+- **人操作完走开，agent 也能知道自己错过了什么**：`status` 新增 `lastTakeoverId` / `EndedAtUnixMs` / `Seconds` / `Auto` / `Note`；MCP 发现自己还没提示过这次接管（十分钟内结束的），就在下一条工具回执最前面补一段「⚠ 画面刚被人接手过：操作了 N 秒 + 改了什么 + 先截图再看」。以前人点完就走，交还回执只发给控制台，agent 一条都收不到，会拿旧画面继续点
+- `agentdesk-cli status` 多一行「上次接管 xxx（自动/手动，N 秒）+ 摘要」
+- **设置里能管接管了**：「我在画面上动手时自动接管」开关（关掉只剩顶栏按钮和 CLI / MCP 的手动 takeover，用别的输入设备误触发时关它）+「停手多少秒自动交回」（5~600，默认 25，勾掉开关时输入框灰掉）
+- **MCP 调用方名字按协议自报**：客户端在 `initialize` 里的 `clientInfo.name` 优先（`claude-code` → Claude Code、`cursor-vscode` → Cursor、`doubao-desktop` → 豆包…），猜父进程链只当兜底；都认不出时明写「MCP 客户端（未自报名字）」
+- **画面连不上时能看清是谁占着会话**：`occupant` 命令列出本机所有加载了 `mstscax` 的第三方进程（PID / 名字 / Windows 会话 / 路径），控制台的失败卡片直接写出来（实测「占着会话的是 pip_main（PID 30468，Windows 会话 1）…关掉它再点『再试一次』」）。只提示、不替人下手——去结束别的程序这件事留给人决定。CLI 是 `agentdesk-cli occupant`
+- **接管期间的过程帧**：接管开始后每秒抓一张，跟上一张留下的比 64×36 灰度指纹（底部 8% 的任务栏不参与，时钟和托盘动画影响不到判定）；变化格子占比过 2% 或平均灰度差过 0.5 才算变了——前者管"成片变色"，后者管"窗口一点点拖开"的细长变化；变了就存成 `shots\takeover\frame-<id>-<seq>.jpg`，每段最多 60 张 / 40 MB。交还回执写「过程帧 6 张（1 秒、2 秒、5 秒…）」并进 `takeover report` 的 `frames`
+
+### 检测复盘修复（2026-12-05，外部黑盒检测 117 分钟后）
+
+- **点控制台自己的按钮不再被当成「接管画面」**：输入钩子原来只判"坐标在不在画面矩形里"，设置抽屉、环境检查面板都浮在画面之上，点它们照样算人动手——正好是最容易误触的一类。现在再加一道 `WindowFromPoint`：命中的必须是 mstscax 那层宿主窗口（或它的子窗口）才算画面，点在 WPF 的按钮/抽屉/弹窗上不算
+- **接管刚开就被收掉的竞争**：新段是先写 `since`、拍完快照才写 `until`，而每秒跑一次的到期检查在这几百毫秒里看到 `until == 0`，判成"已到期"，刚开的接管当场交回（实测 0.4 秒就收了）。改成开段先写 `until`，且 `until == 0` 一律当"还没到期"
+- **交回时长分清「0 秒」和「没动手」**：`lastTouch` 在开段时本来就会被初始化，拿它跟 `since` 比永远"动过"，所以点了没点都报 1 秒。现在另记一个 `touched` 标记：`auto=true` 或"同一段收到第二次"才算真动手；一次没碰就报 0 秒，回执写「这次人没动手，座位只是挂着」，CLI/MCP 文案同步
+- **到期自动交回真正落地**：以前 `until` 过期只是把闸门放开，没有人落报告、停过程帧、清 `since`，下一段接管于是继承了上一段的编号和开始时刻（实测报过 680 / 1337 / 1456 秒）。现在 Host 每秒查一次，停手够时长就自动收尾；手动 `takeover` 也会先把上一段收尾再开新段。两条路走同一个 `FinishTakeover()`
+- **`host.log` 会轮转了**：超过 4 MB 改名成 `host.log.1`（只留一份）再写新的。之前只有 `AppendAllText`，长期挂着跑可以无限长
+- **`wait --stable` / 过程帧共用一套画面判稳口径**：原来 `--stable` 拿整张 JPEG 的哈希比，子会话里任务栏时钟每秒走一下、光标一闪就永远不相等，`--stable` 实际上等不到；过程帧那边用平均差 0.5，时钟一跳平均差 1.3，静止画面也被刷帧。现在指纹生成时挖掉底部 8% 的任务栏，判定改成「变化格子占比 ≤2% 且平均灰度差 ≤0.5」，CLI、MCP、Host 共用 `Fingerprint` 一个实现。实测静止 20 秒只留 1 帧、`wait --stable` 从 11 秒缩到 2~3 秒；窗口一最小化立刻存下第二帧
+- **`lease --renew` 不再偷偷改 TTL**：不写 `--ttl` 时沿用上一次的值。原来固定回落到 120，`--ttl 60` 续期一下变成 120 秒，多占一分钟没人知道
+- **`env` 文本输出逐条列全**：之前不带 `--json` 只打一句「完成」，系统版本、子会话配额、RDP 开关全看不到；现在按「检查 / 结果 / 说明 / 建议」四列列出，有「不满足 / 要处理」时退出码 1
+- **`env` 的系统版本按实际显示**：`ProductName` 在 Windows 11 上仍写着「Windows 10 Pro」，现在按 build（≥22000）判主版本、`EditionID` 判版本名、再挂 `DisplayVersion`（如「Windows 11 Pro 26H2」）
+- **`window --action close` 遇到没保存的窗口会拒关**：标题带 `*` 说明有改动没保存，这时发 `WM_CLOSE` 会弹「要保存吗」，agent 再点一下很容易把人的东西丢掉。现在拒关并给出两条路（先 `Ctrl+S` 或加 `--force`）
+- **`shell` 启动的程序秒退不再一律当失败**：记事本这类自己只做转发的程序，父进程立刻退出、界面由另一个进程打开，现在会认出接手进程并照实回「窗口已出现」
+- **MCP「接管提示只提示一次」改成落盘**：接手的 id 记在 `%LOCALAPPDATA%\AgentDesk\mcp-seen-takeover.txt`。MCP 客户端常常一条命令起一个进程，原来只记在内存里，同一个 id 能连提示三次
+- **HTTP 补上 `lease` / `occupant`**：`GET /` 自描述清单从 17 条补到 30 多条，`ps` / `kill` / `job-*` / `display` / `pull` / `window` / `uia-set` 等原本只藏在别名表里的也写出来了
+- 文档对齐：README「停手 25 秒」改成「默认可改」、ROADMAP 把「自动抢/按钮还没做」的过期说法改成已完成、`docs/MCP.md` 工具数 37 → 38、`docs/HTTP.md` 命令清单补齐
+- **补了 6 条指纹单测**：同一张图算没变、任务栏时钟跳一格不算变、窗口平移一整列算变、半边重画算变、长度对不上算变、差异数值（占比 / 平均差）对得上。以后谁再调阈值，测试会先拦住（单测 8 → 14）
 
 ### Changed
 
 - **安装器不再问要不要注册 MCP**（`installer/AgentDesk.iss` 删掉 `mcpregister` 任务与 `claude mcp add` / `codex mcp add`，zip 版 `tools/setup.ps1` 第 4 步同样不再询问）：装完打印三条——先 `agentdesk-cli prompt` 把整段说明复制给 AI、客户端要注册就填 `agentdesk-mcp.exe` 的路径、示例命令。注册这一步交回给人，装完不再偷偷改你的 AI 客户端配置
-- `PromptText`（`agentdesk-cli prompt` / 控制台「复制提示词」/ MCP instructions 共用）补上接管与租约规矩：动手前先 `status`、看到人在操作就停手观察、交回后照摘要重看状态；多个 agent 抢同一台机器时 `lease` 租座位并 `renew` / `release`；常用命令补 `takeover --release` / `takeover report` / `lease`，MCP 工具清单补全到 37 个
+- `PromptText`（`agentdesk-cli prompt` / 控制台「复制提示词」/ MCP instructions 共用）补上接管与租约规矩：动手前先 `status`、看到人在操作就停手观察、交回后照摘要重看状态；多个 agent 抢同一台机器时 `lease` 租座位并 `renew` / `release`；常用命令补 `takeover --release` / `takeover report` / `lease`，MCP 工具清单补全到 38 个
 - README 首图说明改成实际行为：看到不对直接在画面上动手，输入自动转给你、agent 就地暂停，停手 25 秒自动交回并附变更摘要
 
 ### Fixed
 
 - `takeover report --id` 之前把美化后的多行 JSON 当传输层回执发出去，CLI 读到只有一个 `{`、直接抛 `JsonReaderException` 崩掉。现在外层固定单行，缩进只作用在报告正文里
 - 接管截图文件名里重复了两段时间戳（`takeover-before-<id>-<HHmmss>.jpg`），改成直接按名字落盘
+- **交还时长不再把干等算进去**：原来报的是「接管窗口挂了多久」，人滑两下就走、座位挂着等 25 秒到期，一路续期能报出 398 秒；现在按「最后一次动手」算
+- **顶栏「交还」图标悬停时闪字**：`ApplyStatus` 每秒轮询都重设一遍 ToolTip（先设成两个字的按钮文字，再覆盖成长说明），值来回跳导致悬停提示反复触发；标签状态不变时直接短路
+- **点「接管」后按钮先长出文字再缩回**：`MarkTakeoverLocal` 调 `SetTakeoverLabel(paused)` 时没传 `iconOnly`，默认 false 把按钮临时改成带文字，下一秒轮询又收回图标——就是那一下闪。改成 `iconOnly` 传 null 就按当前设置算
+- **顶栏「接管」按钮不跟「只显示图标」设置**：XAML 里的图标没有 `x:Name`，`ApplyButtonIcons()` 也漏了它，开「只显示图标」后它仍带文字、比其他按钮宽一倍
+- **画面没连上时一直转圈**：`ConnectFailed` 现在会带出断开原因（比如子会话被别人占着、16 秒握手超时），可用「再试一次」；不再只显示「正在连接画面…」让人干等
+- **观看模式挡住输入的原因查清了**：真正起作用的是 `_control.Enabled = false`——Windows 把 `WS_DISABLED` 传给 `UIMainClass → UIContainerClass → IHWindowClass`（Input Capture Window），键鼠消息到不了 RDP 客户端（UIA 实测两态 `enabled=True/False`）。原来额外设的 `EnableMouseInput` / `EnableKeyboardInput` 是只写属性（读回一律「不支持」），实测也没有任何差别，一并去掉；日志改成读控件 HWND 的真实 `IsWindowEnabled`
+- **观看模式重启后显示只读、实际还能操作**：RDP 客户端连上时会把输入开关冲回默认，连接成功后要重新压一次；同时挡掉观看模式下误触发的「自动接管」
 
 ## [0.1.5] - 2026-12-05
 

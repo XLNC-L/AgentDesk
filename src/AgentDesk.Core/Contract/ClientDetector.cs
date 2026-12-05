@@ -22,6 +22,61 @@ public static class ClientDetector
     /// <summary>调用方身份：名字可能为 null（认不出来），<see cref="Source"/> 说明依据，便于排查。</summary>
     public sealed record Identity(string? Name, string Source);
 
+    /// <summary>
+    /// 把客户端在 MCP <c>initialize</c> 里自报的 <c>clientInfo.name</c> 规整成能看的名字。
+    /// <para>
+    /// 这是协议里规定的自报字段，比猜父进程链硬得多——MCP 服务端常是被 <c>node</c> / <c>npx</c>
+    /// 拉起来的，往上猜两层经常什么也认不出，控制台就只剩「MCP 客户端」。
+    /// </para>
+    /// <para>
+    /// 各家 id 写法不统一（<c>claude-code</c>、<c>cursor-vscode</c>、<c>trae-cn</c>…），
+    /// 这里按包含关系归到同一个牌子；认不出的就照原样显示，不硬编一个名字糊过去。
+    /// </para>
+    /// </summary>
+    public static string Normalize(string raw)
+    {
+        var name = raw.Trim();
+        if (name.Length == 0)
+        {
+            return name;
+        }
+
+        var key = name.ToLowerInvariant();
+        foreach (var (needle, tool) in SelfReportedAliases)
+        {
+            if (key.Contains(needle, StringComparison.Ordinal))
+            {
+                return tool;
+            }
+        }
+
+        return name.Length > 40 ? name[..40] : name;
+    }
+
+    /// <summary>自报名字里的品牌关键词 → 控制台上显示的名字。</summary>
+    private static readonly (string Needle, string Tool)[] SelfReportedAliases =
+    {
+        ("claude", "Claude Code"),
+        ("codex", "Codex"),
+        ("cursor", "Cursor"),
+        ("trae", "Trae"),
+        ("qoder", "Qoder"),
+        ("windsurf", "Windsurf"),
+        ("cline", "Cline"),
+        ("codebuddy", "CodeBuddy"),
+        ("kiro", "Kiro"),
+        ("aider", "Aider"),
+        ("gemini", "Gemini CLI"),
+        ("opencode", "OpenCode"),
+        ("qwen", "Qwen Code"),
+        ("deepseek", "DeepSeek"),
+        ("copilot", "GitHub Copilot"),
+        ("antigravity", "Antigravity"),
+        ("iflow", "iFlow"),
+        ("doubao", "豆包"),
+        ("豆包", "豆包"),
+    };
+
     /// <summary>环境变量指纹：键名 → 工具名。这些变量是各家 CLI 自己往子进程里传的。</summary>
     private static readonly (string Prefix, string Name)[] EnvironmentMarks =
     {

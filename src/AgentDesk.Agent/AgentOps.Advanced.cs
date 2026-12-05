@@ -1160,7 +1160,7 @@ internal static partial class AgentOps
     /// 按标题找第一个可见的匹配窗口；给了 handle 就按 handle。
     /// </summary>
     public static (bool Ok, string Message) ControlWindow(
-        string? title, long handle, string action, int x, int y, int width, int height)
+        string? title, long handle, string action, int x, int y, int width, int height, bool force = false)
     {
         var (window, matches, foreground) = FindWindowHandle(title, handle);
         if (window == IntPtr.Zero)
@@ -1203,6 +1203,15 @@ internal static partial class AgentOps
                 return (true, $"已还原：{label}（{where}）");
 
             case "close":
+                // 标题里的 * 是"有改动没保存"的通用标记（记事本、Word、各种编辑器都这么写）。
+                // 这时发 WM_CLOSE 会弹「要保存吗」，agent 再去点按钮很容易点错——点「不保存」就把人写的东西丢了。
+                if (!force && label.Contains('*'))
+                {
+                    return (false, $"「{label}」标题带 *，说明有改动没保存，现在关会弹「要保存吗」，点错就丢内容。"
+                                   + "要保住内容：先 key --keys Ctrl+S（或点「保存」）再关；"
+                                   + "确实不要了：加 --force 再来一次。");
+                }
+
                 PostMessage(window, WmClose, IntPtr.Zero, IntPtr.Zero);
                 Thread.Sleep(160);
                 var stillThere = IsWindowVisible(window);

@@ -37,6 +37,7 @@ agentdesk-cli status
 | `clipboard` | `--set "…"` | 不带 `--set` 读剪贴板，带了写入 |
 | `push` | `--from "本地路径"` `--to "目标路径"` | 把文件放进子会话能访问的位置，输出目标全路径 |
 | `move` | `--x` `--y` | 移动指针 |
+| `pointer` | `--size N` `--on` / `--off` | agent 鼠标指示圈：在子会话画面里画一个柔光圆环标出 agent 正在点哪儿（暗底亮蓝、浅底深蓝，自动切），点击穿透、不抢焦点、不动画面里的东西；动完 1.4 秒淡成一颗常驻淡影留在最后位置（人随时看得出 agent 停在哪），只有人接管/操作期间才收起，交回再放回原处。不带参数只看当前状态。默认 80 px，画中画下自动放大到 136 px |
 | `wheel` | `--x` `--y` `--delta N` | 滚动，正数向上 |
 | `type` | `--text "…"` | 输入文本；不给 `--text` 就读标准输入 |
 | `key` | `--keys "Ctrl+S"` | 组合键 |
@@ -173,7 +174,7 @@ agentdesk-cli display --reset            # 回到 Agent 启动时的值
 ```powershell
 agentdesk-cli shell --path notepad.exe
 agentdesk-cli wait --window "Notepad" --timeout 15   # 窗口一出现立刻返回
-agentdesk-cli wait --stable --timeout 10             # 画面连续两次抓图一致
+agentdesk-cli wait --stable --timeout 10             # 连续两次指纹一致（变化格子 ≤2% 且平均灰度差 ≤0.5，任务栏不算）
 agentdesk-cli wait --state Running                    # 等会话状态到位
 ```
 

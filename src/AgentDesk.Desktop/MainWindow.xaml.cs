@@ -34,6 +34,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>自动接管开关（设置里关掉之后只剩手动按钮和 CLI）。</summary>
     private bool _autoTakeover = true;
+
+    /// <summary>副标题的"保护期"：接管/交还的提示在这之前不被状态轮询改写。</summary>
+    private DateTime _subtitleHoldUntil;
     private bool _polling;
     private bool _connectRequested;
     /// <summary>连续连不上的次数：用来把重试间隔越拉越长，别一直 6 秒硬撞。</summary>
@@ -251,8 +254,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
             if (response?.Ok == true)
             {
-                SubtitleText.Text = "你接管了画面：agent 已暂停，停手 25 秒自动交回";
-                SubtitleText.ToolTip = "你在这段时间里的窗口增删、控件改动和时长，会在交还时一起告诉 agent。";
+                HoldSubtitle("你接管了画面：agent 已暂停，停手 25 秒自动交回",
+                    "你在这段时间里的窗口增删、控件改动和时长，会在交还时一起告诉 agent。", 6);
                 _tray?.SetStatus(SubtitleText.Text, "人工接管中");
             }
         }
@@ -260,6 +263,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             App.Log("自动接管没发出去：" + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 把一句话压在副标题上几秒。状态轮询每秒都会重写副标题，
+    /// 不这么做的话「你接管了画面」和交还摘要只会闪一下就被冲掉。
+    /// </summary>
+    private void HoldSubtitle(string text, string? tip, int seconds)
+    {
+        SubtitleText.Text = text;
+        SubtitleText.ToolTip = tip ?? text;
+        _subtitleHoldUntil = DateTime.UtcNow.AddSeconds(seconds);
+        FitSubtitleToWindow();
     }
 
     /// <summary>顶栏「接管 / 交还」按钮：人在画面里动手之外，还可以直接点这里。</summary>
@@ -276,34 +291,38 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
             if (response is null)
             {
-                SubtitleText.Text = "后台服务没响应，这次接管没生效";
+                HoldSubtitle("后台服务没响应，这次接管没生效", null, 6);
                 return;
             }
 
             if (!response.Ok)
             {
-                SubtitleText.Text = response.Message ?? "接管失败";
+                HoldSubtitle(response.Message ?? "接管失败", null, 6);
                 return;
             }
 
             if (!paused)
             {
-                SubtitleText.Text = "你接管了画面：agent 暂停 90 秒，随时可以点「交还」";
-                SubtitleText.ToolTip = "到点会自动交回。交回时 agent 会收到你动了多久、改了什么。";
+                HoldSubtitle("你接管了画面：agent 暂停 90 秒，随时可以点「交还」",
+                    "到点会自动交回。交回时 agent 会收到你动了多久、改了什么。", 6);
                 return;
             }
 
-            // 交回：回执本身就是"人干了什么"的摘要，完整文本挂在提示里。
+            // 交回：回执本身就是"人干了什么"的摘要。顶栏只有一行、还要跟右边那排按钮抢地方，
+            // 所以这里只留"交回了 + 你操作了几秒"，完整摘要挂提示里。
             var summary = response.Message ?? "已交回给 agent";
-            SubtitleText.Text = summary.Split('\n')[0];
-            SubtitleText.ToolTip = summary;
+            var seconds = System.Text.RegularExpressions.Regex.Match(summary, @"操作了 (\d+) 秒");
+            var brief = seconds.Success
+                ? $"已交回给 agent，你操作了 {seconds.Groups[1].Value} 秒，摘要已发出"
+                : "已交回给 agent，摘要已发出";
+            HoldSubtitle(brief, summary, 10);
             App.Log("控制台交还：" + summary);
             _tray?.SetStatus("已交回给 agent", "人工接管结束");
         }
         catch (Exception ex)
         {
             App.Log("控制台接管失败：" + ex.Message);
-            SubtitleText.Text = "接管失败：" + ex.Message;
+            HoldSubtitle("接管失败：" + ex.Message, null, 6);
         }
     }
 
@@ -858,9 +877,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var connectedSession = status.ChildSessionId > 0 ? $"分身会话 {status.ChildSessionId}" : "无子会话";
 
         // 顶部讲"谁在操作、在干什么"，底部讲连接本身——原来两行都在说"Agent 运行中"，纯重复。
-        SubtitleText.Text = DescribeAgentActivity(status);
-        SubtitleText.ToolTip = BuildActivityTip(status, SubtitleText.Text);
-        FitSubtitleToWindow();
+        // 接管/交还这类"刚发生的事"要留住几秒（HoldSubtitle），别被下一秒的轮询冲成「空闲」。
+        if (DateTime.UtcNow >= _subtitleHoldUntil)
+        {
+            SubtitleText.Text = DescribeAgentActivity(status);
+            SubtitleText.ToolTip = BuildActivityTip(status, SubtitleText.Text);
+            FitSubtitleToWindow();
+        }
         StatusText.Text = $"后台服务在线 · {connectedSession} · {StateText(status.State)}";
         _tray?.SetStatus(SubtitleText.Text, $"{connectedSession} · {StateText(status.State)}");
 

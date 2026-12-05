@@ -609,9 +609,15 @@ internal static class Program
 
             case "takeover":
             {
+                // 第二个位置参数是 report 就查历史：takeover report [--id xxx] [--limit N]
+                var isReport = string.Equals(line.SubCommand, "report", StringComparison.OrdinalIgnoreCase)
+                               || line.Has("report");
                 var released = line.Has("release") || line.Has("off");
                 return (Commands.Takeover, new
                 {
+                    action = isReport ? "report" : null,
+                    id = line.Get("id"),
+                    limit = line.Has("limit") ? line.GetInt("limit", 20) : 20,
                     released,
                     seconds = line.Has("for") ? line.GetInt("for", 120) : 120,
                     reason = line.Get("reason"),
@@ -1631,11 +1637,15 @@ internal static class Program
         if (command == Commands.AgentWindows && root.TryGetProperty("data", out var list)
             && list.ValueKind == JsonValueKind.Array)
         {
-            Console.Out.WriteLine("handle\tpid\tclass\ttitle");
+            // fg 列打 * 的就是前台窗口：接管前后比一下，能看出人的焦点从哪挪到了哪。
+            Console.Out.WriteLine("handle\tpid\tfg\tclass\ttitle");
             foreach (var window in list.EnumerateArray())
             {
+                var isForeground = window.TryGetProperty("foreground", out var fg)
+                    && fg.ValueKind == JsonValueKind.True;
                 Console.Out.WriteLine(string.Join('\t',
-                    Text(window, "handle"), Text(window, "pid"), Text(window, "class"), Text(window, "title")));
+                    Text(window, "handle"), Text(window, "pid"), isForeground ? "*" : "",
+                    Text(window, "class"), Text(window, "title")));
             }
 
             return ExitOk;
@@ -2147,7 +2157,8 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   shutdown                            让后台服务退出（会先注销）
   watch  [--off]                      开/关观看模式（只读，键鼠进不去）
   takeover [--for 120] [--reason "…"] 把控制权交给人工 N 秒，到点自动交回
-  takeover --release                  立刻交回给 agent
+  takeover --release                  立刻交回给 agent（回执带你动了多久、改了什么）
+  takeover report [--id xxx]          看过去几次人工接管：时长、窗口增删、控件改动
   lease  [--ttl 120] [--reason "…"]   租下这个座位（多个 agent 抢同一个子会话时用）
   lease  --renew                      续期（干到一半别让它过期）
   lease  --release                    释放，别再占着

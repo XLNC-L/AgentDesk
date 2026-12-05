@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+### Added
+
+- **人在画面上动手就自动接管**：控制台在预览画面上挂了低层键鼠钩子，你一在画面里点或按键，控制台立刻发 `takeover`（25 秒，`auto=true`），agent 那边输入立即被拒、就地看着你改；停手 25 秒自动交回，不用去开终端
+- **接管期间的暂停信号**：`status` 新增 `paused` / `takeoverId` / `takeoverAuto`；MCP 每次调用前看一眼，人正在操作就在回执最前面插一行「⏸ 人正在操作画面（还剩 N 秒，接管 xxx）。先观察，别发点击/输入」；CLI 拒绝输入命令时的文案改成「先别继续发输入命令，用人/截图看他在改什么，等他交回」
+- **接管的完整记录**：每段接管落盘 `%LOCALAPPDATA%\AgentDesk\takeover\<id>.json`（起止时间、谁开的、共几秒、窗口增删、控件值改动、前后两张截图），只留最近 60 份；`agentdesk-cli takeover report` 列最近几次，`--id xxx` 看那一份（缩进、中文不转义），MCP 对应 `agentdesk_takeover {action:"report", id:"..."}`
+- **交还时的变更摘要扩到控件级**：除了窗口增删，接管前后各抓一次 UIA 值（深度 3、上限 300），回执直接写「标题：「旧」→「新」」、出现/消失了几个控件；前台窗口也从 A 挪到 B 时单独说一句。对照截图统一命名为 `takeover-before-<id>.jpg` / `takeover-after-<id>.jpg`
+- 控制台顶栏新增「接管 / 交还」按钮：点一下接管 90 秒，再点交还并在副标题里显示这次人动了什么，不用开终端
+- `agentdesk-cli windows` 新增 `fg` 列（打 `*` 的是前台窗口），接管 diff 才能看出焦点挪动
+
+### Changed
+
+- **安装器不再问要不要注册 MCP**（`installer/AgentDesk.iss` 删掉 `mcpregister` 任务与 `claude mcp add` / `codex mcp add`，zip 版 `tools/setup.ps1` 第 4 步同样不再询问）：装完打印三条——先 `agentdesk-cli prompt` 把整段说明复制给 AI、客户端要注册就填 `agentdesk-mcp.exe` 的路径、示例命令。注册这一步交回给人，装完不再偷偷改你的 AI 客户端配置
+- `PromptText`（`agentdesk-cli prompt` / 控制台「复制提示词」/ MCP instructions 共用）补上接管与租约规矩：动手前先 `status`、看到人在操作就停手观察、交回后照摘要重看状态；多个 agent 抢同一台机器时 `lease` 租座位并 `renew` / `release`；常用命令补 `takeover --release` / `takeover report` / `lease`，MCP 工具清单补全到 37 个
+- README 首图说明改成实际行为：看到不对直接在画面上动手，输入自动转给你、agent 就地暂停，停手 25 秒自动交回并附变更摘要
+
+### Fixed
+
+- `takeover report --id` 之前把美化后的多行 JSON 当传输层回执发出去，CLI 读到只有一个 `{`、直接抛 `JsonReaderException` 崩掉。现在外层固定单行，缩进只作用在报告正文里
+- 接管截图文件名里重复了两段时间戳（`takeover-before-<id>-<HHmmss>.jpg`），改成直接按名字落盘
+
 ## [0.1.5] - 2026-12-05
 
 ### Added

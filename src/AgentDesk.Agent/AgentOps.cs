@@ -319,6 +319,10 @@ internal static partial class AgentOps
     {
         var list = new List<object>();
 
+        // 前台窗口只问一次：每个窗口都问一遍 GetForegroundWindow 纯属白跑。
+        // 有了这一列，接管前后对比才能说"焦点从 A 挪到了 B"，而不只是"窗口没动"。
+        var foreground = GetForegroundWindow();
+
         EnumWindows((window, _) =>
         {
             if (!IsWindowVisible(window))
@@ -349,6 +353,7 @@ internal static partial class AgentOps
                 y = rect.Top,
                 width = rect.Right - rect.Left,
                 height = rect.Bottom - rect.Top,
+                foreground = window == foreground,
             });
             return true;
         }, IntPtr.Zero);
@@ -363,7 +368,7 @@ internal static partial class AgentOps
     /// 也只读，不会碰任何控件。
     /// </para>
     /// </summary>
-    public static JsonElement DumpUia(int depth, int maxNodes, string? window)
+    public static JsonElement DumpUia(int depth, int maxNodes, string? window, bool withValues = false)
     {
         var root = System.Windows.Automation.AutomationElement.RootElement;
         var fallback = false;
@@ -383,7 +388,7 @@ internal static partial class AgentOps
 
         var nodes = new List<object>();
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        WalkUia(root, 1, Math.Clamp(depth, 1, 12), Math.Clamp(maxNodes, 1, 600), nodes, watch);
+        WalkUia(root, 1, Math.Clamp(depth, 1, 12), Math.Clamp(maxNodes, 1, 600), nodes, watch, withValues);
 
         return JsonSerializer.SerializeToElement(new
         {
@@ -400,7 +405,7 @@ internal static partial class AgentOps
     }
 
     private static void WalkUia(System.Windows.Automation.AutomationElement element, int level, int depth,
-        int maxNodes, List<object> bag, System.Diagnostics.Stopwatch watch)
+        int maxNodes, List<object> bag, System.Diagnostics.Stopwatch watch, bool withValues = false)
     {
         if (level > depth || bag.Count >= maxNodes || watch.ElapsedMilliseconds > 3000)
         {
@@ -420,13 +425,13 @@ internal static partial class AgentOps
 
         while (child is not null && bag.Count < maxNodes && watch.ElapsedMilliseconds <= 6000)
         {
-            var described = DescribeUia(child);
+            var described = DescribeUia(child, withValues);
             if (described is not null)
             {
                 bag.Add(described);
             }
 
-            WalkUia(child, level + 1, depth, maxNodes, bag, watch);
+            WalkUia(child, level + 1, depth, maxNodes, bag, watch, withValues);
 
             try
             {
@@ -440,7 +445,7 @@ internal static partial class AgentOps
     }
 
     /// <summary>挑真正有用的信息：名字、类型、自动化 id、类名、屏幕矩形、能不能点。</summary>
-    private static object? DescribeUia(System.Windows.Automation.AutomationElement element)
+    private static object? DescribeUia(System.Windows.Automation.AutomationElement element, bool withValues = false)
     {
         string name;
         string type;
@@ -493,6 +498,37 @@ internal static partial class AgentOps
             return null;
         }
 
+        // 只有接管前后对比（takeover 快照）才读值：多读一个模式要跨进程问一次，
+        // 普通枚举每帧都读会把一次 DumpUia 拖慢好几倍。
+        string? value = null;
+        string? toggle = null;
+        if (withValues)
+        {
+            try
+            {
+                if (element.TryGetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern, out var valuePattern))
+                {
+                    value = Trim(((System.Windows.Automation.ValuePattern)valuePattern).Current.Value, 160);
+                }
+            }
+            catch (Exception)
+            {
+                // 读不到值就当没有，不耽误别的字段。
+            }
+
+            try
+            {
+                if (element.TryGetCurrentPattern(System.Windows.Automation.TogglePattern.Pattern, out var togglePattern))
+                {
+                    toggle = ((System.Windows.Automation.TogglePattern)togglePattern).Current.ToggleState.ToString();
+                }
+            }
+            catch (Exception)
+            {
+                // 同上。
+            }
+        }
+
         return new
         {
             name,
@@ -505,6 +541,8 @@ internal static partial class AgentOps
             height,
             enabled,
             actions,
+            value,
+            toggle,
         };
     }
 

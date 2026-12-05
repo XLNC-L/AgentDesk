@@ -34,6 +34,16 @@
                                Margin="0,0,14,0" Text="正在连接…"
                                MaxWidth="340" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
 
+                    <ui:Button x:Name="TakeoverButton" AutomationProperties.Name="接管画面" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
+                               FontSize="13" Margin="0,0,3,0" Click="OnTakeoverClick" Content="接管">
+                        <ui:Button.Icon>
+                            <ui:SymbolIcon Symbol="HandRight24" FontSize="16" />
+                        </ui:Button.Icon>
+                        <ui:Button.ToolTip>
+                            <TextBlock TextWrapping="Wrap" MaxWidth="320"
+                                       Text="把画面交给你：点「接管」后 agent 的点击输入全部暂停，你直接操作，点「交还」恢复。你也可以直接在画面上动手，会自动接管；交还时 agent 会收到你动了多久、改了什么。" />
+                        </ui:Button.ToolTip>
+                    </ui:Button>
                     <ui:Button x:Name="WatchButton" AutomationProperties.Name="观看模式切换" Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent" Height="32" Padding="11,0"
                                FontSize="13" Margin="0,0,3,0" Click="OnWatchClick" Content="观看模式">
                         <ui:Button.Icon>

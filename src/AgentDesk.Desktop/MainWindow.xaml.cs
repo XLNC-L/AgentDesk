@@ -25,6 +25,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
     private System.Windows.Controls.Button? _maximizeCaptionButton;
     private RdpSurface? _surface;
+
+    /// <summary>盯着本机键鼠：人一动手打在画面上就自动把座位让过去，agent 暂停观察。</summary>
+    private InputWatcher? _inputWatcher;
+
+    /// <summary>上一次自动接管的时间（TickCount64），用来节流：连续点击不能每一下都发一条 IPC。</summary>
+    private long _lastAutoTakeoverAt;
+
+    /// <summary>自动接管开关（设置里关掉之后只剩手动按钮和 CLI）。</summary>
+    private bool _autoTakeover = true;
     private bool _polling;
     private bool _connectRequested;
     /// <summary>连续连不上的次数：用来把重试间隔越拉越长，别一直 6 秒硬撞。</summary>
@@ -153,6 +162,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
             _surface?.Dispose();
             _surface = null;
+
+            _inputWatcher?.Dispose();
+            _inputWatcher = null;
         };
     }
 
@@ -162,6 +174,137 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _surface = new RdpSurface();
         SurfaceSlot.Children.Add(_surface.Host);
         _surface.Host.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// 预览画面在屏幕上的矩形（物理像素）。没连上、被藏起来、窗口最小化时返回 null——
+    /// 这些时候人点在那个位置也不算"接管"，他点的其实是别的东西。
+    /// </summary>
+    private System.Drawing.Rectangle? PreviewScreenRect()
+    {
+        try
+        {
+            if (!_autoTakeover || _surface is not { } surface || !surface.IsConnected
+                || surface.Host.Visibility != Visibility.Visible
+                || WindowState == WindowState.Minimized
+                || SurfaceSlot.ActualWidth < 8 || SurfaceSlot.ActualHeight < 8)
+            {
+                return null;
+            }
+
+            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(SurfaceSlot);
+            var origin = SurfaceSlot.PointToScreen(new System.Windows.Point(0, 0));
+            var width = (int)Math.Round(SurfaceSlot.ActualWidth * dpi.DpiScaleX);
+            var height = (int)Math.Round(SurfaceSlot.ActualHeight * dpi.DpiScaleY);
+            if (width < 8 || height < 8)
+            {
+                return null;
+            }
+
+            return new System.Drawing.Rectangle(
+                (int)Math.Round(origin.X), (int)Math.Round(origin.Y), width, height);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 钩子回调（输入线程）→ 甩到 UI 线程，节流之后让 Host 把座位交给人工。
+    /// <para>
+    /// 1.2 秒内只发一条：连续点击是同一段操作，没必要每一下都问一次 Host。
+    /// Host 那边收到续期就只把到期时间往后推，不会再拍一次快照。
+    /// </para>
+    /// </summary>
+    private void OnHumanTouchedPreview()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!_autoTakeover)
+            {
+                return;
+            }
+
+            var now = Environment.TickCount64;
+            if (now - _lastAutoTakeoverAt < 1200)
+            {
+                return;
+            }
+
+            _lastAutoTakeoverAt = now;
+            _ = AutoTakeoverAsync();
+        }), System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    /// <summary>自动接管：25 秒滑动过期——只要还在动就一直续，停手 25 秒自动交回。</summary>
+    private async Task AutoTakeoverAsync()
+    {
+        try
+        {
+            var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Takeover, new
+            {
+                seconds = 25,
+                auto = true,
+                reason = "检测到你在操作画面",
+            }));
+
+            if (response?.Ok == true)
+            {
+                SubtitleText.Text = "你接管了画面：agent 已暂停，停手 25 秒自动交回";
+                SubtitleText.ToolTip = "你在这段时间里的窗口增删、控件改动和时长，会在交还时一起告诉 agent。";
+                _tray?.SetStatus(SubtitleText.Text, "人工接管中");
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log("自动接管没发出去：" + ex.Message);
+        }
+    }
+
+    /// <summary>顶栏「接管 / 交还」按钮：人在画面里动手之外，还可以直接点这里。</summary>
+    private async void OnTakeoverClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var paused = _lastStatus?.Paused == true;
+            var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(
+                Commands.Takeover,
+                paused
+                    ? new { released = true }
+                    : new { seconds = 90, reason = "在控制台上点了接管" }));
+
+            if (response is null)
+            {
+                SubtitleText.Text = "后台服务没响应，这次接管没生效";
+                return;
+            }
+
+            if (!response.Ok)
+            {
+                SubtitleText.Text = response.Message ?? "接管失败";
+                return;
+            }
+
+            if (!paused)
+            {
+                SubtitleText.Text = "你接管了画面：agent 暂停 90 秒，随时可以点「交还」";
+                SubtitleText.ToolTip = "到点会自动交回。交回时 agent 会收到你动了多久、改了什么。";
+                return;
+            }
+
+            // 交回：回执本身就是"人干了什么"的摘要，完整文本挂在提示里。
+            var summary = response.Message ?? "已交回给 agent";
+            SubtitleText.Text = summary.Split('\n')[0];
+            SubtitleText.ToolTip = summary;
+            App.Log("控制台交还：" + summary);
+            _tray?.SetStatus("已交回给 agent", "人工接管结束");
+        }
+        catch (Exception ex)
+        {
+            App.Log("控制台接管失败：" + ex.Message);
+            SubtitleText.Text = "接管失败：" + ex.Message;
+        }
     }
 
     /// <summary>
@@ -240,6 +383,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // 顶栏中间那行（谁在干什么）会随窗口宽度伸缩：窄了先收它，别让它把右边按钮挤出去。
         SizeChanged += (_, _) => FitSubtitleToWindow();
+
+        // 人一动手就自动让座：钩子装在 UI 线程（要有消息泵），回调只做判断，IPC 甩到后台。
+        try
+        {
+            _inputWatcher = new InputWatcher(PreviewScreenRect, OnHumanTouchedPreview);
+            App.Log(_inputWatcher.Active ? "自动接管已就绪：人在画面上动手就暂停 agent" : "自动接管没装上钩子");
+        }
+        catch (Exception ex)
+        {
+            App.Log("自动接管初始化失败：" + ex.Message);
+        }
         // 抽屉是浮层，开关它不改画面尺寸，但 RDP 窗口得重新裁一刀，不然会盖到面板上。
         SettingsPane.IsVisibleChanged += (_, _) =>
             Dispatcher.BeginInvoke(new Action(ApplySurfaceClip), DispatcherPriority.Loaded);
@@ -715,6 +869,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _watchMode = status.WatchMode;
             ApplyWatchUi();
         }
+
+        // 「接管 / 交还」按钮跟着状态走：人正占着座位时点它就是交还。
+        TakeoverButton.Content = status.Paused ? "交还" : "接管";
 
         // Connecting 也要算"该我去连"：Host 在这个状态就是在等控制台的
         // ConnectToChildSession 把子会话真建出来，等是等不来的。

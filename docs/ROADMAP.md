@@ -125,13 +125,14 @@
 
 按「用户能感知到缺什么」排序，不按实现难度。
 
-### 一、接管还没做完的那半（P1，用户原话明确要过）
+### 一、接管这半（2026-12-05 完成）
 
-1. **用户一动手就自动接管**：现在必须先 `takeover --for 120` 让出来，人在预览窗里直接点鼠标是无效的（会被 `block` 挡住或落到本机桌面）。要做的是在预览控件上捕获本机键鼠并自动进入接管态，同时给 agent 发一条"暂停观察"通知，**不掐断 agent 的连接**。这是"临时接手"真正的手感所在。
-2. **接管期间的"暂停"语义**：接管时给 agent 推一条消息（MCP `notifications/message` 或工具返回值里挂 pending 提示），让它自己观察而不是继续盲发命令；交还时再推一条"可以继续了 + 变化摘要"。现在只有命令被拒时的错误文本，agent 不看错误就不知道。
-3. **变更报告落盘 + `takeover report`**：次数、每段时长、窗口增删、起止截图，存 `%LOCALAPPDATA%\AgentDesk\takeover\<id>.json`，可事后查、可跨会话引用。现在是即时回执，过期就没了。
-4. **UIA 值 diff 与首尾截图**：现在只比窗口标题集合，能看出"开了什么窗"，看不出"填了什么、勾了什么"。补：接管前后对同一组控件取值比对 + release 时各存一张截图。
-5. **控制台上的两个按钮**（接管 / 交还）：现在只有 CLI 和 MCP，人坐在电脑前要开终端才能接手。
+1. ✅ **用户一动手就自动接管**：控制台在预览画面挂低层键鼠钩子（`InputWatcher`），画面里的点击/按键立刻发 `takeover`（25 秒、`auto=true`），不掐断 agent 连接。画面没连（遮罩还在）时不触发——那时候 agent 看不到你在做什么，接管没意义
+2. ✅ **暂停语义**：`status` 带 `paused` / `takeoverId` / `takeoverAuto`；MCP 每轮先查一次，人在操作就在回执最前面插「⏸ 人正在操作画面…先观察」；CLI 拒绝输入时直接告诉 agent「先别继续发命令，等他交回」
+3. ✅ **报告落盘 + `takeover report`**：`%LOCALAPPDATA%\AgentDesk\takeover\<id>.json`，留最近 60 份，列表看最近几次、`--id` 看详情
+4. ✅ **UIA 值 diff + 首尾截图**：接管前后各抓一次控件值，回执写「标题：「旧」→「新」」；截图 `takeover-before/after-<id>.jpg`
+5. ✅ **控制台按钮**：顶栏「接管 / 交还」，点一次接管 90 秒，再点交还并把变更摘要写进副标题
+
 
 ### 二、多 agent（P2）
 
@@ -142,15 +143,15 @@
 ### 三、发布与分发（P3）
 
 9. **代码签名**：SignPath 被拒。备选是 Azure Trusted Signing（要企业资质）、Certum / Sectigo 便宜 OV 证书（个人可买，约 ¥1000/年）、或继续不签 + 文档里写清 SmartScreen 步骤。
-10. **MCP 注册进安装器**：安装时现在特意 `/MERGETASKS="!mcpregister"` 跳过，等于自动注册这条路没在真机上验过。文档已对齐 37 工具，但"装完就能被 Claude Code 认到"没验。
-11. **`PromptText`（MCP instructions）没提 `lease`**：连上来的 agent 不会知道有座位这回事。
+10. ✅ **MCP 注册进安装器**：改成不问了——安装器与 zip 版 `setup.ps1` 都不再碰你的 AI 客户端配置，改为打印「先 `agentdesk-cli prompt` 复制说明、要注册就填 `agentdesk-mcp.exe` 路径」三步，注册由人自己决定
+11. ✅ **`PromptText` 补租约与接管**：写着"动手前 lease 租座位、干久了 renew、干完 release"，以及"人随时会接手，看到人在操作就停手观察"
 
-### 四、小账（顺手就清）
+### 四、小账（2026-12-05 清完）
 
-12. `agentdesk-cli windows` 没有前台窗口标记，所以接管 diff 只能比标题；加一列 `foreground` 就能说"人把焦点从 A 挪到了 B"。
-13. README 里"也可以随时接手"这句，在自动抢占实现前只算部分兑现。
-14. `AgentDeskLongRun` 的 Description 没设上（`Set-ScheduledTask` 不支持 `-Description`），用 `Register-ScheduledTask -Xml` 能绕，小事。
-15. 小黑盒帖子发出后的评论回复（用户侧，不属于代码）。
+12. ✅ `agentdesk-cli windows` 加了 `fg` 列（`*` 是前台窗口），接管 diff 里也会写「焦点从「A」挪到了「B」」
+13. ✅ README「也可以随时接手」改成实际行为：在画面上动手 → 就地暂停 → 停手 25 秒自动交回并附摘要
+14. ✅ `AgentDeskLongRun` 的 Description 用 `Register-ScheduledTask -Xml -Force` 补上了
+15. ⬜ 小黑盒帖子发出后的评论回复（用户侧，不属于代码）
 
 
 

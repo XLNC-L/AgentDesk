@@ -58,6 +58,21 @@ internal sealed class IpcServer
     /// <summary>人工接管开始那一刻的窗口标题集合，用来算"人在这期间开了/关了哪些窗口"。</summary>
     private HashSet<string>? _ownerBeforeWindows;
 
+    /// <summary>本次接管的编号（也是落盘文件名）；null 表示当前没有进行中的接管。</summary>
+    private string? _takeoverId;
+
+    /// <summary>这次接管是不是桌面端检测到人动手自动开的（不是有人敲 takeover）。</summary>
+    private bool _ownerAuto;
+
+    /// <summary>接管开始那一刻的 UIA 值快照（控件键 → 值），用来算"人改了什么"。</summary>
+    private Dictionary<string, string>? _ownerBeforeUia;
+
+    /// <summary>接管开始那一刻的截图路径，交还时再抓一张凑成一对。</summary>
+    private string? _ownerBeforeShot;
+
+    /// <summary>接管开始那一刻的前台窗口标题，交还时比一下焦点有没有挪地方。</summary>
+    private string? _ownerBeforeForeground;
+
     /// <summary>输入类命令的排队锁：多个 agent 同时点击时按顺序来，别把两串动作搅在一起。</summary>
     private readonly SemaphoreSlim _inputGate = new(1, 1);
 
@@ -522,6 +537,264 @@ internal sealed class IpcServer
         return titles;
     }
 
+    /// <summary>
+    /// 抓当前前台窗口标题（windows 回执里 foreground=true 那条）。
+    /// 拿不到返回 null：焦点读不出来不该影响接管，最多报告里少一句。
+    /// </summary>
+    private string? SnapshotForegroundTitle()
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(Forward(AgentCommands.Windows, null));
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data))
+            {
+                root = data;
+            }
+
+            if (root.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (var window in root.EnumerateArray())
+            {
+                if (window.TryGetProperty("foreground", out var fg)
+                    && fg.ValueKind == JsonValueKind.True
+                    && window.TryGetProperty("title", out var title))
+                {
+                    var text = title.GetString();
+                    return string.IsNullOrWhiteSpace(text) ? null : text;
+                }
+            }
+        }
+        catch
+        {
+            // 读不到就算了
+        }
+
+        return null;
+    }
+
+    /// <summary>接管报告落盘的位置：%LOCALAPPDATA%\AgentDesk\takeover。</summary>
+    private static string TakeoverDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDesk", "takeover");
+
+    /// <summary>
+    /// 抓一份 UIA 值快照：控件键（类型/id/名字/位置）→ 值。
+    /// <para>
+    /// 只收"有值或有开关状态"的控件，别的对 diff 没意义。深度 3、上限 300：
+    /// 再深就会在接管的那一刻卡住好几秒，人手已经放在鼠标上了。
+    /// </para>
+    /// </summary>
+    private Dictionary<string, string> SnapshotUiaValues()
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            var raw = Forward(AgentCommands.Uia, new { depth = 3, max = 300, values = true });
+            using var document = JsonDocument.Parse(raw);
+            if (!document.RootElement.TryGetProperty("data", out var data)
+                || !data.TryGetProperty("nodes", out var nodes)
+                || nodes.ValueKind != JsonValueKind.Array)
+            {
+                return values;
+            }
+
+            foreach (var node in nodes.EnumerateArray())
+            {
+                var value = node.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String
+                    ? v.GetString()
+                    : null;
+                var toggle = node.TryGetProperty("toggle", out var t) && t.ValueKind == JsonValueKind.String
+                    ? t.GetString()
+                    : null;
+                if (string.IsNullOrEmpty(value) && string.IsNullOrEmpty(toggle))
+                {
+                    continue;
+                }
+
+                var name = node.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
+                var type = node.TryGetProperty("type", out var ty) ? ty.GetString() ?? string.Empty : string.Empty;
+                var id = node.TryGetProperty("id", out var i) ? i.GetString() ?? string.Empty : string.Empty;
+                var x = node.TryGetProperty("x", out var px) ? px.GetInt32() : 0;
+                var y = node.TryGetProperty("y", out var py) ? py.GetInt32() : 0;
+
+                var key = $"{type}|{id}|{name}|{x},{y}";
+                values[key] = string.IsNullOrEmpty(value) ? "toggle=" + toggle : value;
+            }
+        }
+        catch (Exception ex)
+        {
+            _log("抓 UIA 值快照失败（不影响接管）：" + ex.Message);
+        }
+
+        return values;
+    }
+
+    /// <summary>抓一张图当接管前后的对照帧；抓不到就返回 null，不挡交接。</summary>
+    private string? SnapshotShot(string name)
+    {
+        try
+        {
+            var path = Path.Combine(_shotDirectory, name + ".jpg");
+            var raw = Forward(AgentCommands.Capture, new { path });
+            using var document = JsonDocument.Parse(raw);
+            if (document.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False)
+            {
+                return null;
+            }
+
+            return File.Exists(path) ? path : null;
+        }
+        catch (Exception ex)
+        {
+            _log("抓接管对照帧失败（不影响接管）：" + ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>把一次接管写成 JSON，留在 takeover 目录里给 agent 事后查。</summary>
+    private void SaveTakeoverReport(object report)
+    {
+        try
+        {
+            Directory.CreateDirectory(TakeoverDirectory);
+            var name = (_takeoverId is { Length: > 0 } id ? id : DateTime.Now.ToString("yyyyMMdd-HHmmss")) + ".json";
+            var path = Path.Combine(TakeoverDirectory, name);
+            File.WriteAllText(path, JsonSerializer.Serialize(report, JsonOptions), new UTF8Encoding(false));
+            PruneTakeoverReports();
+        }
+        catch (Exception ex)
+        {
+            _log("接管报告写盘失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>报告只留最近 60 份：一天接手几次，一年也就一千来个小文件。</summary>
+    private void PruneTakeoverReports()
+    {
+        try
+        {
+            var files = new DirectoryInfo(TakeoverDirectory).GetFiles("*.json");
+            if (files.Length <= 60)
+            {
+                return;
+            }
+
+            foreach (var file in files.OrderByDescending(f => f.LastWriteTimeUtc).Skip(60))
+            {
+                file.Delete();
+            }
+        }
+        catch (Exception)
+        {
+            // 清理失败不影响写报告。
+        }
+    }
+
+    /// <summary>
+    /// 报告这类"给人看的长文本"用它序列化：中文不转成 \uXXXX、缩进排好，
+    /// 免得 agent 拿到的是一坨转义字符还得自己解。
+    /// </summary>
+    private static readonly JsonSerializerOptions ReadableJsonOptions = new(JsonOptions)
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        WriteIndented = true,
+    };
+
+    /// <summary>
+    /// 读接管历史：不带 id 列最近若干次，带 id 返回那一份的完整内容。
+    /// </summary>
+    private string ReadTakeoverReports(string? id, int limit)
+    {
+        try
+        {
+            var directory = new DirectoryInfo(TakeoverDirectory);
+            if (!directory.Exists)
+            {
+                return JsonSerializer.Serialize(new ResponseDto(true,
+                    "还没有接管记录。人工接手一次之后，这里会留下时长、窗口增删、控件改动和两张截图。"), JsonOptions);
+            }
+
+            if (!string.IsNullOrWhiteSpace(id))
+            {
+                var safe = Path.GetFileName(id.Trim());
+                var path = Path.Combine(TakeoverDirectory, safe.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? safe : safe + ".json");
+                if (!File.Exists(path))
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(false,
+                        $"没有编号为 {id} 的接管记录。用 agentdesk-cli takeover report 看有哪些。"), JsonOptions);
+                }
+
+                var raw = File.ReadAllText(path);
+                try
+                {
+                    // 缩进 + 不转义，agent 一眼就能读。
+                    using var document = JsonDocument.Parse(raw);
+                    raw = JsonSerializer.Serialize(document.RootElement, ReadableJsonOptions);
+                }
+                catch (Exception)
+                {
+                    // 手改坏了就照原样给，至少内容还在。
+                }
+
+                // 外层必须是单行：传输层按行读，WriteIndented 会把回执拆成多行、CLI 拿到的只有一个「{」。
+                // 缩进只作用在 message 里面那段报告正文上。
+                return JsonSerializer.Serialize(new ResponseDto(true, raw), JsonOptions);
+            }
+
+            var files = directory.GetFiles("*.json")
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Take(Math.Clamp(limit, 1, 60))
+                .ToList();
+            if (files.Count == 0)
+            {
+                return JsonSerializer.Serialize(new ResponseDto(true, "接管目录是空的。"), JsonOptions);
+            }
+
+            var lines = new List<string> { $"接管记录  {TakeoverDirectory}（最近 {files.Count} 次）" };
+            foreach (var file in files)
+            {
+                lines.Add("  " + SummarizeTakeoverFile(file));
+            }
+
+            return JsonSerializer.Serialize(new ResponseDto(true, string.Join('\n', lines)), JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            return JsonSerializer.Serialize(new ResponseDto(false, "读接管记录失败：" + ex.Message), JsonOptions);
+        }
+    }
+
+    /// <summary>把一份报告压成一行：时间 · 这次是谁开的 · 几分钟 · 一句变化。</summary>
+    private static string SummarizeTakeoverFile(FileInfo file)
+    {
+        var id = Path.GetFileNameWithoutExtension(file.Name);
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(file.FullName));
+            var root = document.RootElement;
+            var start = root.TryGetProperty("startedAt", out var s) ? s.GetString() : null;
+            var seconds = root.TryGetProperty("heldSeconds", out var h) ? h.GetInt32() : 0;
+            var auto = root.TryGetProperty("auto", out var a) && a.ValueKind == JsonValueKind.True;
+            var summary = root.TryGetProperty("summary", out var sum) ? sum.GetString() : null;
+            var when = DateTime.TryParse(start, out var parsed) ? parsed.ToString("MM-dd HH:mm:ss") : id;
+            return $"{when}  {(auto ? "自动" : "手动")}  {seconds} 秒  {summary}";
+        }
+        catch (Exception)
+        {
+            return id + "  （读不出来，文件可能被改过）";
+        }
+    }
+
+    /// <summary>把一段值截到几十字：diff 里只留一眼能看懂的部分，别把整段 JSON 塞回执。</summary>
+    private static string Shorten(string value, int max = 40)
+    {
+        var text = value.Replace('\r', ' ').Replace('\n', ' ');
+        return text.Length <= max ? text : text[..max] + "…";
+    }
+
     private string Invoke(string command, JsonElement arguments, string? caller)
     {
         // 观看模式和人工接管都是"人在操作"，agent 一律不许动手。
@@ -537,7 +810,9 @@ internal sealed class IpcServer
             var message = humanOwned
                 ? $"人工正在操作，输入被拒绝。还剩 {Math.Max(1, (humanUntil - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerSecond)} 秒自动交回"
                   + (_ownerReason is null ? string.Empty : $"（原因：{_ownerReason}）")
-                  + "。要立刻拿回控制权：agentdesk-cli takeover --release（MCP 工具：agentdesk_takeover release=true）。"
+                  + "。**先别继续发输入命令**：用 agentdesk-screenshot 或 agentdesk-cli windows 看一眼人在改什么，等他交回；"
+                  + "确认人已经走开再拿回控制权：agentdesk-cli takeover --release（MCP 工具：agentdesk_takeover release=true）。"
+                  + "人在操作期间交还回执会给出他改了什么、动了多久。"
                 : "观看模式已开启：输入命令被拒绝（这是只看不动的状态，防止误操作）。"
                   + "人工接管期间本来就是这样的；要交回给 agent 操作，先关掉观看模式：agentdesk-cli watch --off（MCP：agentdesk_watch enabled=false）。";
             return JsonSerializer.Serialize(new ResponseDto(false, message), JsonOptions);
@@ -711,7 +986,10 @@ internal sealed class IpcServer
                     LastRefusal: refusal,
                     LastRefusalAtUnixMs: refusalAt,
                     LastRefusalReason: refusalReason,
-                    StartRequestedAtUnixMs: startRequestedAt);
+                    StartRequestedAtUnixMs: startRequestedAt,
+                    Paused: humanOwned,
+                    TakeoverId: humanOwned ? _takeoverId : null,
+                    TakeoverAuto: humanOwned && _ownerAuto);
                 return JsonSerializer.Serialize(status, JsonOptions);
 
             case Commands.WatchMode:
@@ -738,25 +1016,43 @@ internal sealed class IpcServer
 
             case Commands.Takeover:
             {
+                // takeover report [--id xxx]：把过去几次"人干了什么"翻出来。
+                if (OptionalString(arguments, "action") is { } reportAction
+                    && reportAction is "report" or "list")
+                {
+                    var reportLimit = arguments.ValueKind == JsonValueKind.Object
+                                      && arguments.TryGetProperty("limit", out var limitValue)
+                                      && limitValue.ValueKind == JsonValueKind.Number
+                        ? limitValue.GetInt32()
+                        : 20;
+                    return ReadTakeoverReports(OptionalString(arguments, "id"), reportLimit);
+                }
+
                 var released = arguments.ValueKind == JsonValueKind.Object
                                && arguments.TryGetProperty("released", out var releasedValue)
                                && releasedValue.ValueKind == JsonValueKind.True;
                 if (released)
                 {
                     var since = Volatile.Read(ref _ownerSinceTicks);
+                    var endedAt = DateTime.UtcNow;
                     var heldFor = since > 0
-                        ? (int)Math.Max(1, (DateTime.UtcNow.Ticks - since) / TimeSpan.TicksPerSecond)
+                        ? (int)Math.Max(1, (endedAt.Ticks - since) / TimeSpan.TicksPerSecond)
                         : 0;
+                    var id = _takeoverId ?? DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    var wasAuto = _ownerAuto;
+                    var holdReason = _ownerReason;
 
-                    // 交接前后比一次窗口：人在里面干了什么，agent 恢复后得知道，否则它会拿旧画面接着点。
-                    var before = _ownerBeforeWindows;
+                    // 1) 窗口增删：交接前后比标题集合。
+                    var beforeWindows = _ownerBeforeWindows;
                     _ownerBeforeWindows = null;
-                    var changeNote = string.Empty;
-                    if (before is not null)
+                    var opened = new List<string>();
+                    var closed = new List<string>();
+                    var windowNote = string.Empty;
+                    if (beforeWindows is not null)
                     {
-                        var after = SnapshotWindowTitles();
-                        var opened = after.Except(before).Take(6).ToList();
-                        var closed = before.Except(after).Take(6).ToList();
+                        var afterWindows = SnapshotWindowTitles();
+                        opened = afterWindows.Except(beforeWindows).Take(6).ToList();
+                        closed = beforeWindows.Except(afterWindows).Take(6).ToList();
                         var parts = new List<string>();
                         if (opened.Count > 0)
                         {
@@ -768,21 +1064,111 @@ internal sealed class IpcServer
                             parts.Add($"关掉 {closed.Count} 个（{string.Join("、", closed)}）");
                         }
 
-                        changeNote = parts.Count == 0
+                        windowNote = parts.Count == 0
                             ? "窗口没有增删，可能只是改内容、填表单、勾选项。"
                             : string.Join("；", parts) + "。";
+
+                        // 焦点变化单独说一句：窗口都没增删、但人换了窗口继续弄，是接管里最常见的情况。
+                        var beforeFocus = _ownerBeforeForeground;
+                        var afterFocus = SnapshotForegroundTitle();
+                        if (!string.IsNullOrWhiteSpace(beforeFocus)
+                            && !string.IsNullOrWhiteSpace(afterFocus)
+                            && !string.Equals(beforeFocus, afterFocus, StringComparison.Ordinal))
+                        {
+                            windowNote += $"焦点从「{Shorten(beforeFocus)}」挪到了「{Shorten(afterFocus)}」。";
+                        }
                     }
+
+                    _ownerBeforeForeground = null;
+
+                    // 2) 控件值改动：接管前后各抓一次 UIA 值，只报变了的那几项。
+                    var beforeUia = _ownerBeforeUia;
+                    _ownerBeforeUia = null;
+                    var uiaChanges = new List<string>();
+                    var uiaNote = string.Empty;
+                    if (beforeUia is not null)
+                    {
+                        var afterUia = SnapshotUiaValues();
+                        foreach (var pair in afterUia)
+                        {
+                            if (beforeUia.TryGetValue(pair.Key, out var oldValue)
+                                && !string.Equals(oldValue, pair.Value, StringComparison.Ordinal))
+                            {
+                                var parts = pair.Key.Split('|');
+                                var label = parts.Length >= 3 && parts[2].Length > 0
+                                    ? parts[2]
+                                    : parts.Length >= 2 && parts[1].Length > 0
+                                        ? parts[1]
+                                        : parts[0];
+                                uiaChanges.Add($"{label}：「{Shorten(oldValue)}」→「{Shorten(pair.Value)}」");
+                            }
+                        }
+
+                        var appeared = afterUia.Keys.Except(beforeUia.Keys).Count();
+                        var vanished = beforeUia.Keys.Except(afterUia.Keys).Count();
+                        var bits = new List<string>();
+                        if (uiaChanges.Count > 0)
+                        {
+                            bits.Add($"{uiaChanges.Count} 处值改动（{string.Join("；", uiaChanges.Take(6))}）");
+                        }
+
+                        if (appeared > 0)
+                        {
+                            bits.Add($"出现 {appeared} 个新控件");
+                        }
+
+                        if (vanished > 0)
+                        {
+                            bits.Add($"消失 {vanished} 个");
+                        }
+
+                        uiaNote = bits.Count == 0 ? "控件值也没变。" : string.Join("；", bits) + "。";
+                    }
+
+                    // 3) 对照帧：接管开始那张 + 现在这张。
+                    var beforeShot = _ownerBeforeShot;
+                    _ownerBeforeShot = null;
+                    var afterShot = SnapshotShot("takeover-after-" + id);
+
+                    // 4) 落盘，供事后 agentdesk-cli takeover report --id 查。
+                    var summary = string.Join(" ", new[] { windowNote, uiaNote }.Where(s => s.Length > 0));
+                    SaveTakeoverReport(new
+                    {
+                        id,
+                        startedAt = since > 0 ? new DateTime(since, DateTimeKind.Utc).ToString("o") : null,
+                        endedAt = endedAt.ToString("o"),
+                        heldSeconds = heldFor,
+                        auto = wasAuto,
+                        reason = holdReason,
+                        openedWindows = opened,
+                        closedWindows = closed,
+                        uiaChanges,
+                        beforeShot,
+                        afterShot,
+                        summary,
+                    });
 
                     Volatile.Write(ref _ownerUntilTicks, 0);
                     Volatile.Write(ref _ownerSinceTicks, 0);
                     _ownerReason = null;
-                    _log("控制权已交回 agent" + (heldFor > 0 ? $"，人工共操作 {heldFor} 秒" : string.Empty));
-                    return JsonSerializer.Serialize(new ResponseDto(true,
-                        "已交回给 agent，输入命令恢复。"
-                        + (heldFor > 0 ? $"人工这次一共操作了 {heldFor} 秒。" : string.Empty)
-                        + changeNote
-                        + "接手前先用 agentdesk-cli windows（MCP：agentdesk_windows）看一眼现在的状态，别按交接前的旧画面继续点。"),
-                        JsonOptions);
+                    _takeoverId = null;
+                    _ownerAuto = false;
+                    _log($"控制权已交回 agent（{id}）" + (heldFor > 0 ? $"，人工共操作 {heldFor} 秒" : string.Empty));
+
+                    var receipt = new StringBuilder();
+                    receipt.Append("已交回给 agent，输入命令恢复。")
+                        .Append(heldFor > 0 ? $"人工这次一共操作了 {heldFor} 秒" : "这次没记到操作时长")
+                        .Append(wasAuto ? "（桌面端检测到人动手，自动开的接管）。" : "。")
+                        .Append(windowNote)
+                        .Append(uiaNote);
+                    if (beforeShot is not null || afterShot is not null)
+                    {
+                        receipt.Append("对照截图：").Append(beforeShot ?? "（没抓到）").Append(" → ").Append(afterShot ?? "（没抓到）").Append('。');
+                    }
+
+                    receipt.Append($"完整记录：agentdesk-cli takeover report --id {id}（MCP：agentdesk_takeover {{action:\"report\",id:\"{id}\"}}）。")
+                        .Append("接手前先用 agentdesk-cli windows 或 agentdesk-screenshot 看一眼现在的状态，别按交接前的旧画面继续点。");
+                    return JsonSerializer.Serialize(new ResponseDto(true, receipt.ToString()), JsonOptions);
                 }
 
                 var seconds = arguments.ValueKind == JsonValueKind.Object
@@ -790,18 +1176,37 @@ internal sealed class IpcServer
                     ? Math.Clamp(secondsValue.GetInt32(), 5, 3600)
                     : 120;
                 var reason = OptionalString(arguments, "reason");
+                var auto = arguments.ValueKind == JsonValueKind.Object
+                           && arguments.TryGetProperty("auto", out var autoValue)
+                           && autoValue.ValueKind == JsonValueKind.True;
+
+                // 新一段接管才拍快照：人还在操作时又动了一下，只是把到期时间往后推，
+                // 不能把"接手前"的画面覆盖成"操作中"的画面。
                 if (Volatile.Read(ref _ownerSinceTicks) == 0)
                 {
                     Volatile.Write(ref _ownerSinceTicks, DateTime.UtcNow.Ticks);
+                    _takeoverId = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    _ownerAuto = auto;
                     _ownerBeforeWindows = SnapshotWindowTitles();
+                    _ownerBeforeForeground = SnapshotForegroundTitle();
+                    _ownerBeforeUia = SnapshotUiaValues();
+                    _ownerBeforeShot = SnapshotShot("takeover-before-" + _takeoverId);
+                }
+                else if (auto && _takeoverId is null)
+                {
+                    _takeoverId = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    _ownerAuto = true;
                 }
 
                 Volatile.Write(ref _ownerUntilTicks, DateTime.UtcNow.AddSeconds(seconds).Ticks);
-                _ownerReason = reason;
-                _log($"人工接管 {seconds} 秒" + (reason is null ? string.Empty : "：" + reason));
+                _ownerReason = reason ?? (auto ? "检测到人工操作画面" : null);
+                _log((auto ? "自动接管" : "人工接管") + $" {seconds} 秒"
+                     + (_ownerReason is null ? string.Empty : "：" + _ownerReason));
                 return JsonSerializer.Serialize(new ResponseDto(true,
-                    $"人工接管 {seconds} 秒" + (reason is null ? string.Empty : $"（{reason}）")
-                    + "。这期间 agent 的点击/输入会被拒，到点自动交回；提前交回用 agentdesk-cli takeover --release（MCP：agentdesk_takeover release=true）。"),
+                    (auto ? "已接管" : "人工接管") + $" {seconds} 秒"
+                    + (_ownerReason is null ? string.Empty : $"（{_ownerReason}）")
+                    + "。这期间 agent 的点击/输入会被拒，到点自动交回；提前交回用 agentdesk-cli takeover --release（MCP：agentdesk_takeover release=true）。"
+                    + (auto ? "交还时会把「你动了哪儿」一起告诉 agent。" : string.Empty)),
                     JsonOptions);
             }
 

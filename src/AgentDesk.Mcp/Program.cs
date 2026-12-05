@@ -103,14 +103,66 @@ internal static class Program
     }
 
     private const string Instructions =
-        "这台机器上有一个 Windows 子会话（「桌面分身」），agent 在里面操作不会抢走人的前台焦点。"
+        "这台机器上有一个 Windows 子会话（「桌面分身」），你在里面操作不会抢走人的前台焦点。"
         + "所有坐标都是子会话桌面的像素，左上角 (0,0)。"
         + "先 agentdesk_screenshot 或 agentdesk_windows 看清楚再动手；截图默认缩到 1280 宽，"
         + "图上的点要乘 (desktopWidth / width) 才是真坐标，回执里写了实际缩放。"
         + "动完手用 agentdesk_screenshot 或 agentdesk_uia 确认结果，别假设成功。"
+        + "人随时可能接手：动手前先 agentdesk_status，看到「人工正在操作」就停手观察——"
+        + "截图、看窗口、读作业输出都还能用，但别发点击输入，也别反复重试同一条被拒的命令。"
+        + "人交回之后回执会写清他动了多久、开了/关了哪些窗口、改了哪些控件值，"
+        + "照着重新看一眼当前状态再继续，不要拿接手前的画面接着点。"
+        + "多个 agent 共用这台机器时，动手前用 agentdesk_lease {action:\"acquire\"} 租座位，"
+        + "干久了 renew，干完 release；只读命令不用租。一个人用可以不管这条。"
         + "自绘界面（Electron、QQ NT、游戏面板）UIA 是空的，改用 agentdesk_find_click："
         + "它认字后点这几个字自己的中心，不猜坐标；目标窗口不在前台会拒点，要它自动切前台就带 autoActivate=true。"
         + "返回 ok=false 时 message 已经写明原因和下一步，照它说的做，别反复重试同一条。";
+
+    /// <summary>上一次查到的"人在操作"状态，每次工具调用前刷一次（1 秒缓存），写进回执最前面。</summary>
+    private static bool _humanPaused;
+    private static int _humanLeftSeconds;
+    private static string? _humanTakeoverId;
+    private static long _humanCheckedAt;
+
+    /// <summary>
+    /// 问一次 Host：人现在是不是占着座位。
+    /// <para>
+    /// 一秒钟最多问一次：agent 连着发命令时不该每条都多一次 IPC 往返。
+    /// 人一旦接手，agent 下一步不管是截图还是被拒的点击，都会先看到「先观察」这句话——
+    /// 连接不断、上下文不丢，只是把它的手按住。
+    /// </para>
+    /// </summary>
+    private static void RefreshHumanPause()
+    {
+        var now = Environment.TickCount64;
+        if (now - _humanCheckedAt < 1000)
+        {
+            return;
+        }
+
+        _humanCheckedAt = now;
+        try
+        {
+            if (!IpcClient.IsHostRunning())
+            {
+                _humanPaused = false;
+                return;
+            }
+
+            var status = new IpcClient { ClientName = _caller }.Send<StatusDto>(Commands.Status);
+            _humanPaused = status?.Paused == true;
+            _humanTakeoverId = status?.TakeoverId;
+            _humanLeftSeconds = status is null
+                ? 0
+                : Math.Max(0, (int)((status.OwnerUntilUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000));
+        }
+        catch (Exception)
+        {
+            // 查不到就当没人接手：真正的拦截在 Host 那边，这里只是提示。
+            _humanPaused = false;
+        }
+    }
+
 
     private static string CallTool(JsonElement? id, JsonElement? parameters)
     {
@@ -140,6 +192,15 @@ internal static class Program
 
         // 每条工具回执末尾带上"你现在被认成谁"，客户端第一次用就能发现署名不对。
         text = text.TrimEnd() + "\n\n调用方  " + _caller;
+
+        // 人被接管中：把"先观察"放在最前面，agent 一定会读到。
+        RefreshHumanPause();
+        if (_humanPaused)
+        {
+            text = $"⏸ 人正在操作画面（还剩 {_humanLeftSeconds} 秒自动交回"
+                   + (_humanTakeoverId is null ? "）" : $"，接管 {_humanTakeoverId}）")
+                   + "。先观察，别发点击/输入；交回后回执会写清他改了什么。\n\n" + text;
+        }
 
         return Ok(id, new
         {

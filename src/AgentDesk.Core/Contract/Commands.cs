@@ -203,7 +203,10 @@ public sealed record StatusDto(
     long StartRequestedAtUnixMs = 0,
     long OwnerSinceUnixMs = 0,
     long LeaseUntilUnixMs = 0,
-    string? LeaseOwner = null);
+    string? LeaseOwner = null,
+    bool Paused = false,
+    string? TakeoverId = null,
+    bool TakeoverAuto = false);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

@@ -40,7 +40,7 @@ agentdesk-cli status
 | `wheel` | `--x` `--y` `--delta N` | 滚动，正数向上 |
 | `type` | `--text "…"` | 输入文本；不给 `--text` 就读标准输入 |
 | `key` | `--keys "Ctrl+S"` | 组合键 |
-| `windows` | — | 列子会话的顶层窗口（handle / pid / class / title） |
+| `windows` | — | 列子会话的顶层窗口（handle / pid / fg / class / title）；`fg` 打 `*` 的是前台窗口 |
 | `uia` | `--window "标题"` `--depth 5` `--max 200` | 导出控件树：类型、名字、矩形、可用动作 |
 | `uia-set` | `--name` / `--automation-id` `--value` `--range` `--toggle on\|off` `--expand` `--collapse` `--scroll-into-view` | 往控件里写值（走 UIA 模式，不点坐标也不打字），写完回读 |
 | `ps` | `--name 过滤` | 列子会话里的进程：pid、名字、会话号、内存、启动时间、是否受保护、窗口标题 |
@@ -56,7 +56,7 @@ agentdesk-cli status
 | `logoff` | — | 注销当前会话 |
 | `shutdown` | — | 后台服务退出（先注销） |
 | `watch` | `--off` | 观看模式：只读，键鼠进不去 |
-| `takeover` | `--for 120` `--reason "…"` / `--release` | 把控制权交给人工 N 秒（到点自动交回），或立刻交回；交还时回执给出人工操作了几秒、开了/关了哪些窗口 |
+| `takeover` | `--for 120` `--reason "…"` / `--release` / `report [--id 编号]` | 把控制权交给人工 N 秒（到点自动交回），或立刻交回；交还时回执给出人工操作了几秒、窗口增删、焦点挪动、控件值变化、对照截图；`report` 查历史接管记录 |
 | `lease` | `--ttl 120` `--reason "…"` / `--renew` / `--release` / `--status` | 座位租约：多个 agent 抢同一个子会话时，先租到的才许动手，其余的拿 `seat_busy` |
 | `audit` | `--tail 20` | 最近谁做了什么，按人话打印 |
 | `prompt` | — | 打印整段接入说明（三种调用方式 + 坐标规则 + 常用命令），贴给别人用 |
@@ -254,6 +254,22 @@ agentdesk-cli shell --path cmd.exe --args "/c dir" --wait 3000   # 退出码 + s
 ```
 
 窗口增删是交接前后各抓一次标题做的差集；没增删也会明说（"可能只是改内容、填表单"），免得你以为什么都没发生就接着按老步骤走。
+
+**你不敲命令也行**：在控制台的画面里直接点、直接敲，控制台会自己发一次 25 秒的接管（`auto=true`），顶栏按钮写「交还」；停手 25 秒自动交回。画面还没连上（遮罩上写着"正在连接画面"）时不会触发——那时候 agent 看不到你在做什么，接管没意义。
+
+接管不只比窗口，还比控件值：
+
+```
+已交回给 agent，输入命令恢复。人工这次一共操作了 18 秒。窗口没有增删，可能只是改内容、填表单、勾选项。焦点从「无标题 - 记事本」挪到了「设置」。2 处值改动（搜索框：「abc」→「def」；开关：「Off」→「On」）。对照截图：…\takeover-before-20261205-125830.jpg → …\takeover-after-20261205-125830.jpg。完整记录：agentdesk-cli takeover report --id 20261205-125830。
+```
+
+每段接管都会落一份 `%LOCALAPPDATA%\AgentDesk\takeover\<编号>.json`（留最近 60 份），事后能查：
+
+```powershell
+agentdesk-cli takeover report                    # 最近 20 次：时间、自动还是手动、几秒、一句变化
+agentdesk-cli takeover report --id 20261205-125830   # 那一份的全文（缩进、中文不转义）
+```
+
 
 ## 两个 agent 抢同一个座位
 

@@ -73,10 +73,13 @@ internal static class Tools
             Prop("out", "string", "当前图另存路径"),
             Prop("threshold", "integer", "单像素三通道差超过多少才算变化，默认 8"),
             Prop("maxWidth", "integer", "缩放宽度，默认原尺寸")),
-        Def("agentdesk_takeover", "把控制权交给人工 N 秒（到点自动交回），或立刻交回给 agent。人正在操作时你的点击会被拒，回执里有剩余秒数。",
+        Def("agentdesk_takeover", "把控制权交给人工 N 秒（到点自动交回），或立刻交回给 agent。人正在操作时你的点击会被拒，回执里有剩余秒数。人交回时会告诉你他动了多久、开了/关了哪些窗口、改了哪些控件，按新状态重看一遍再继续。action=\"report\" 可以查过去的接管记录。",
             Prop("seconds", "integer", "接管多少秒，默认 120"),
             Prop("reason", "string", "告诉对方为什么接管"),
-            Prop("release", "boolean", "true 表示立刻交回")),
+            Prop("release", "boolean", "true 表示立刻交回"),
+            Prop("action", "string", "填 report 查历史接管记录（配合 id / limit）"),
+            Prop("id", "string", "查某一次接管的详情，编号从 report 列表里拿"),
+            Prop("limit", "integer", "report 列多少条，默认 20")),
         Def("agentdesk_lease", "座位租约：多个 agent 共用一个子会话时，先租到的才许动手，其余会收到 seat_busy。一个人用可以不管；和别人抢的时候每次动手前 acquire，干久了续 renew，干完 release。",
             Prop("action", "string", "acquire（默认）/ renew / release / status"),
             Prop("ttl", "integer", "租多少秒，默认 120，最长 3600"),
@@ -234,9 +237,17 @@ internal static class Tools
         }),
         "agentdesk_wait" => Wait(arguments, caller),
         "agentdesk_diff" => Diff(arguments, caller),
-        "agentdesk_takeover" => Send(caller, Commands.Takeover, Bool(arguments, "release")
-            ? new { released = true }
-            : new { released = false, seconds = Int(arguments, "seconds") ?? 120, reason = Str(arguments, "reason") }),
+        "agentdesk_takeover" => Send(caller, Commands.Takeover, Str(arguments, "action") is { } takeoverAction
+            ? new { action = takeoverAction, id = Str(arguments, "id"), limit = Int(arguments, "limit") ?? 20 }
+            : Bool(arguments, "release")
+                ? new { released = true }
+                : new
+                {
+                    released = false,
+                    seconds = Int(arguments, "seconds") ?? 120,
+                    reason = Str(arguments, "reason"),
+                    auto = Bool(arguments, "auto"),
+                }),
         "agentdesk_lease" => Send(caller, Commands.Lease, new
         {
             action = Str(arguments, "action") ?? "acquire",
@@ -890,7 +901,15 @@ internal static class Tools
             var reason = Str(root, "ownerReason");
             text.Append($"\n人工正在操作，还剩 {left} 秒自动交回")
                 .Append(string.IsNullOrWhiteSpace(reason) ? "。" : $"（{reason}）。")
-                .Append("这期间的输入会被拒；确认人已经走开就用 agentdesk_takeover {release:true} 拿回来。");
+                .Append("先别发输入命令：截图、看窗口、读作业输出照常可用，等他交回；")
+                .Append("交回时回执会写清他动了多久、改了哪些窗口和控件，照着重新看一遍再继续。")
+                .Append("确认人已经走开，再用 agentdesk_takeover {release:true} 拿回来。");
+
+            var takeoverId = Str(root, "takeoverId");
+            if (!string.IsNullOrWhiteSpace(takeoverId))
+            {
+                text.Append($"\n这次接管编号 {takeoverId}，详情：agentdesk_takeover {{action:\"report\", id:\"{takeoverId}\"}}。");
+            }
         }
 
         var queued = Int(root, "queuedCommands") ?? 0;

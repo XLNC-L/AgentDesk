@@ -60,7 +60,7 @@
 | `agentdesk_kill` | 按 pid / 名字结束进程，支持 `tree`、白名单拒绝 |
 | `agentdesk_wait` | 等窗口出现 / 消失 / 状态变化 / 画面稳定 |
 | `agentdesk_diff` | 与基准图比，确认操作到底生效没有 |
-| `agentdesk_takeover` | 把控制权交给人工 N 秒，或立刻交回 |
+| `agentdesk_takeover` | 把控制权交给人工 N 秒（`seconds` / `reason`），或立刻交回（`release:true`）；`action:"report"` + `id` 查历史接管记录 |
 | `agentdesk_audit` | 最近谁做了什么 |
 | `agentdesk_watch` | 开关观看模式 |
 | `agentdesk_uia_click` | 按控件（而不是坐标）点，适合菜单项和按钮 |
@@ -84,7 +84,14 @@
 
 `initialize` 会返回一段 `instructions`，客户端通常会把它塞进模型上下文：
 
-> 这台机器上有一个 Windows 子会话（「桌面分身」），agent 在里面操作不会抢走人的前台焦点。所有坐标都是子会话桌面的像素，左上角 (0,0)。先 agentdesk_screenshot 或 agentdesk_windows 看清楚再动手；截图默认缩到 1280 宽，图上的点要乘 (desktopWidth / width) 才是真坐标，回执里写了实际缩放。动完手用 agentdesk_screenshot 或 agentdesk_uia 确认结果，别假设成功。返回 ok=false 时 message 已经写明原因和下一步，照它说的做，别反复重试同一条。
+> 这台机器上有一个 Windows 子会话（「桌面分身」），agent 在里面操作不会抢走人的前台焦点。所有坐标都是子会话桌面的像素，左上角 (0,0)。先 agentdesk_screenshot 或 agentdesk_windows 看清楚再动手；截图默认缩到 1280 宽，图上的点要乘 (desktopWidth / width) 才是真坐标，回执里写了实际缩放。动完手用 agentdesk_screenshot 或 agentdesk_uia 确认结果，别假设成功。返回 ok=false 时 message 已经写明原因和下一步，照它说的做，别反复重试同一条。**人随时会接手**：动手前先 agentdesk_status，看到「人在操作」就停手观察，人交回后照回执里的摘要重看一眼当前状态再继续。**多个 agent 共用这台机器时**，动手前用 agentdesk_lease 租座位，干久了 renew，干完 release；只读命令不用租。
+
+人正在操作时，工具回执最前面会多一行：
+
+```
+⏸ 人正在操作画面（还剩 21 秒自动交回，接管 20261205-131502）。先观察，别发点击/输入；交回后回执会写清他改了什么。
+```
+
 
 ## 排查
 

@@ -52,7 +52,6 @@ Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："; Flags: checkedonce
 Name: "startupicon"; Description: "开机自动启动（只启动控制台，不会自己建会话）"; GroupDescription: "启动："; Flags: unchecked
-Name: "mcpregister"; Description: "注册到检测到的 AI 客户端（Claude Code / Codex）"; GroupDescription: "接入："; Flags: unchecked
 
 [Files]
 Source: "{#StageDir}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -152,27 +151,12 @@ begin
   RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
 end;
 
-procedure RegisterMcpClients;
-var
-  McpPath: string;
-  ResultCode: Integer;
-begin
-  McpPath := ExpandConstant('{app}\app\agentdesk-mcp.exe');
-  if not FileExists(McpPath) then exit;
-  Exec('cmd.exe', '/c claude mcp add -s user agentdesk -- "' + McpPath + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('cmd.exe', '/c codex mcp add agentdesk -- "' + McpPath + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-end;
-
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     CreateBinShims;
     AddToUserPath;
-    if WizardIsTaskSelected('mcpregister') then
-      RegisterMcpClients;
   end;
 end;
 

@@ -33,10 +33,11 @@ public static class PromptText
         text.AppendLine("2) MCP（Claude Code / Cursor 之类支持 MCP 的客户端）");
         text.AppendLine("   在 MCP 配置里加：");
         text.AppendLine("   { \"mcpServers\": { \"agentdesk\": { \"command\": \"" + Escape(McpPath) + "\" } } }");
-        text.AppendLine("   工具名以 agentdesk_ 开头：status / screenshot / windows / uia / click / drag / move /");
-        text.AppendLine("   scroll / type / key / clipboard_read / clipboard_write / push_file / pull_file / launch /");
-        text.AppendLine("   wait / wait_uia / uia_click / annotated / capture_rect / diff / window / keep_awake /");
-        text.AppendLine("   watchdog / takeover / audit / watch。");
+        text.AppendLine("   工具名以 agentdesk_ 开头：status / screenshot / windows / uia / uia_click / uia_set /");
+        text.AppendLine("   wait_uia / annotated / ocr / find_click / click / drag / move / scroll / type / key /");
+        text.AppendLine("   clipboard_read / clipboard_write / push_file / pull_file / launch / shell / ps / kill /");
+        text.AppendLine("   job_run / job_list / job_output / job_cancel / display / window / capture_rect / diff /");
+        text.AppendLine("   wait / keep_awake / watchdog / takeover / lease / audit / watch。");
         text.AppendLine();
 
         if (http is not null)
@@ -72,7 +73,11 @@ public static class PromptText
         text.AppendLine("  改用 --pid 认进程（windows 里有 pid）；回执里说「近似认到」，说明有一个字认错了，换屏上实际的写法。");
         text.AppendLine("- 每次动手前后都看一眼：动手前用截图或控件树确认位置，动手后用截图对比确认生效，别假设成功。");
         text.AppendLine("- 返回 ok=false 时 message 已经写了原因和下一步，照它说的做；同样的调用别反复重试。");
-        text.AppendLine("- 我接管期间你的输入会被拒，回执里有剩余秒数；要立刻拿回控制权就调 takeover --release。");
+        text.AppendLine("- 我随时会接手：动手前先 status，看到「人在操作」就停手观察——截图、看窗口、读作业输出都还能用，");
+        text.AppendLine("  但别再发点击输入，也别反复重试同一条被拒的命令。我交回时回执会写清我动了多久、开了/关了哪些窗口、");
+        text.AppendLine("  改了哪些控件值，照着重新看一眼当前状态再继续，不要拿接手前的画面接着点。");
+        text.AppendLine("- 多个 agent 共用这台机器时，动手前 lease 租座位（CLI：lease --ttl 120；MCP：agentdesk_lease），");
+        text.AppendLine("  干久了 renew，干完 release；只读命令不用租。只有你一个 agent 时可以不管。");
         text.AppendLine("- 注销会话、退出后台服务、往系统目录写文件、执行脚本默认被拒，确实要做加 --allow-dangerous。");
         text.AppendLine("- 密码、验证码这类内容用 type --secret，正文不会进审计日志。");
         text.AppendLine();
@@ -102,7 +107,10 @@ public static class PromptText
         text.AppendLine("  diff --since 基准.png                 和基准图比，确认画面变了没有");
         text.AppendLine("  keep-awake --for 600                跑长任务时别让子会话睡过去（--off 关）");
         text.AppendLine("  record --out task.json / replay --in task.json   录一串命令再重放");
-        text.AppendLine("  takeover --for 120 --reason \"我来\"    把控制权交给人工");
+        text.AppendLine("  takeover --for 120 --reason \"我来\"    把控制权交给人工（人直接在画面上动手也会自动接管）");
+        text.AppendLine("  takeover --release                  确认人走开了，把控制权拿回来（回执写明他动了什么）");
+        text.AppendLine("  takeover report [--id xxx]          看过去几次人工接管：时长、窗口增删、控件改动");
+        text.AppendLine("  lease --ttl 120 / --renew / --release / --status   座位租约，多个 agent 抢同一台机器时用");
         text.AppendLine("  audit --tail 20                     最近谁做了什么");
 
         return text.ToString();

@@ -176,27 +176,15 @@ if (Ask '要建快捷方式吗？' 'Y') {
     Ok '跳过，没建快捷方式'
 }
 
-# --- 5. AI 客户端注册（询问）--------------------------------------------------
+# --- 5. 接入说明（不自动注册，不询问）----------------------------------------
 Say ''
-Say '4/6 接入 AI 客户端'
+Say '4/6 接入 AI 客户端（手动）'
 $mcp = Join-Path $dstApp 'agentdesk-mcp.exe'
-$claude = (Get-Command claude -ErrorAction SilentlyContinue)
-$codex  = (Get-Command codex  -ErrorAction SilentlyContinue)
-if (-not $claude -and -not $codex) {
-    Warn '这台机器上没找到 claude / codex 命令行，跳过。'
-    Warn "以后可以手动注册：agentdesk-mcp.exe 的路径是 $mcp"
-} elseif (Ask '要自动注册到检测到的 AI 客户端吗？' 'Y') {
-    if ($claude) {
-        & claude mcp add -s user agentdesk -- $mcp 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { Ok '已注册到 Claude Code' } else { Warn 'Claude Code 注册失败，可手动执行 claude mcp add' }
-    }
-    if ($codex) {
-        & codex mcp add agentdesk -- $mcp 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { Ok '已注册到 Codex' } else { Warn 'Codex 注册失败，可手动执行 codex mcp add' }
-    }
-} else {
-    Ok '跳过，没注册'
-}
+Say '  这一步要你自己粘，安装器不替你做：'
+Say "  1) 先跑 agentdesk-cli prompt，把整段说明复制给 AI（它自带坐标规则和常用命令）"
+Say "  2) 客户端要注册 MCP 的话，路径填：$mcp"
+Say '     例：claude mcp add -s user agentdesk -- "' + $mcp + '"'
+Say '  完整说明见 docs\MCP.md（GitHub 仓库里也有）。'
 
 # --- 6. 开机自启（询问）------------------------------------------------------
 Say ''

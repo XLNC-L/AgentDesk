@@ -178,8 +178,11 @@ internal static class Program
                                      && w.ValueKind == JsonValueKind.String
                             ? w.GetString()
                             : null;
+                        var withValues = arguments.ValueKind == JsonValueKind.Object
+                                         && arguments.TryGetProperty("values", out var wv)
+                                         && wv.ValueKind == JsonValueKind.True;
                         reply = JsonSerializer.Serialize(
-                            new { ok = true, data = AgentOps.DumpUia(depth, max, window) }, Json);
+                            new { ok = true, data = AgentOps.DumpUia(depth, max, window, withValues) }, Json);
                     }
                     else if (command == AgentCommands.CaptureAnnotated)
                     {

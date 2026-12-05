@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-05
+
 ### Added
 
 - `uia-set`：往控件里直接写值（`--value` / `--range` / `--toggle on|off` / `--expand` / `--collapse` / `--scroll-into-view`），走 UIA 模式，不抢焦点也不打字，写完 1.5 秒内回读校验；老式 Win32 对话框的「确定」只认 EN_CHANGE，写完会补一条通知把按钮点亮

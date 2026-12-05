@@ -39,7 +39,7 @@
 
 ## 工具
 
-19 个，名字都以 `agentdesk_` 开头。
+37 个，名字都以 `agentdesk_` 开头（2026-12-05 真机 `tools/list` 核对）。
 
 | 工具 | 干什么 |
 | --- | --- |
@@ -56,11 +56,29 @@
 | `agentdesk_clipboard_read` / `agentdesk_clipboard_write` | 读 / 写剪贴板 |
 | `agentdesk_push_file` | 把本机文件放进子会话能访问的位置 |
 | `agentdesk_launch` | 起程序，`waitMs>0` 时等退出并回退出码与输出 |
+| `agentdesk_ps` | 列子会话里的进程（pid、会话号、窗口标题、内存、是否受保护） |
+| `agentdesk_kill` | 按 pid / 名字结束进程，支持 `tree`、白名单拒绝 |
 | `agentdesk_wait` | 等窗口出现 / 消失 / 状态变化 / 画面稳定 |
 | `agentdesk_diff` | 与基准图比，确认操作到底生效没有 |
 | `agentdesk_takeover` | 把控制权交给人工 N 秒，或立刻交回 |
 | `agentdesk_audit` | 最近谁做了什么 |
 | `agentdesk_watch` | 开关观看模式 |
+| `agentdesk_uia_click` | 按控件（而不是坐标）点，适合菜单项和按钮 |
+| `agentdesk_uia_set` | 往控件写值 / 拖范围 / 展开折叠 / 勾选 / 滚入视野 |
+| `agentdesk_job_run` | 命令丢后台跑，立刻返回作业号 |
+| `agentdesk_job_list` | 列作业：状态、pid、输出量、命令行 |
+| `agentdesk_job_output` | 按游标增量取作业输出 |
+| `agentdesk_job_cancel` | 收掉作业，连子进程一起 |
+| `agentdesk_display` | 读子会话分辨率、色深、刷新率、缩放 |
+| `agentdesk_wait_uia` | 等某个控件出现 / 消失 / 变可用 |
+| `agentdesk_pull_file` | 把子会话里的文件取到本机 |
+| `agentdesk_window` | 单个窗口的操作：移动、缩放、置顶、关闭 |
+| `agentdesk_keep_awake` | 临时阻止子会话休眠 / 锁屏 |
+| `agentdesk_watchdog` | 看门狗：会话掉了自动拉回来 |
+| `agentdesk_annotated` | 在截图上标出控件编号，方便回话里指位置 |
+| `agentdesk_capture_rect` | 只截指定区域 |
+| `agentdesk_ocr` | 截图后做文字识别，回文本和坐标 |
+| `agentdesk_find_click` | 按画面上的文字找目标再点 |
 
 ## 它在协议里怎么自我介绍
 

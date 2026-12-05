@@ -137,6 +137,7 @@ public class NightWin {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -183,6 +184,18 @@ function Tap-Picture {
     [void][NightWin]::GetWindowRect($handle, [ref]$rect)
     $width = $rect.Right - $rect.Left
     $height = $rect.Bottom - $rect.Top
+    if ($width -lt 400 -or $height -lt 300) {
+        # 控制台被最小化（最小化窗口是 160x28）或被拖成一条缝：先还原再量一次。
+        # 半夜有人在机器上干别的事、或者窗口被误最小化，都会把这一轮整成 FAIL，
+        # 但那不是产品的问题——还原了还点不到才算真失败。
+        [void][NightWin]::ShowWindow($handle, 9)   # SW_RESTORE
+        Start-Sleep -Milliseconds 600
+        [void][NightWin]::GetWindowRect($handle, [ref]$rect)
+        $width = $rect.Right - $rect.Left
+        $height = $rect.Bottom - $rect.Top
+        Add-Log "控制台原本很小，已尝试还原（现在 ${width}x${height}）"
+    }
+
     if ($width -lt 400 -or $height -lt 300) {
         Add-Log "控制台窗口太小（${width}x${height}），跳过这一轮" 'WARN'
         return $false

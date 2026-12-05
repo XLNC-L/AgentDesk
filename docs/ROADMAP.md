@@ -114,12 +114,45 @@
 | 3 | 多 agent 方案 B 会话内分区 | 未开始 | 等真有「两个 agent 同时干活」的需求，成本高 |
 | 4 | 多 agent 方案 C 多子会话 | 实测判死 | 平台限制已实测确认；SuperRDP 是新路径，**未复测** |
 | 5 | 代码签名 | 缺 | SignPath 申请被拒，0.1.4 仍未签，SmartScreen 会拦 |
-| 6 | MCP 端到端验证 | 未验 | 安装时特意 `/MERGETASKS="!mcpregister"` 跳过；`docs/MCP.md` 没跑过真机 |
-| 7 | Release 页缺校验信息 | 缺 | sha256 只落在本地日志，下载页没有，用户没法自查完整性 |
-| 8 | `AgentDeskLongRun` 触发器 | 半修 | 路径已指 E 盘，但触发器是 12-04 00:37 一次性、已过期，不会自己跑 |
-| 9 | limitations 缺 SuperRDP 条目 | 缺 | 「客户端版只一个活动会话」那条应补一句可选前置 |
+| 6 | MCP 端到端验证 | ✅ 完成 | 真机 stdio 探针跑通：37 个工具，`status` / `display` 全 OK；`docs/MCP.md` 已按实际补到 37 |
+| 7 | Release 页缺校验信息 | ✅ 完成 | v0.1.4 / v0.1.5 说明里都有 sha256 + 字节数 + `Get-FileHash` 用法 |
+| 8 | `AgentDeskLongRun` 触发器 | ✅ 完成 | 过期的一次性触发器已移除，改为纯手动（触发器数 0），参数指回 E 盘 |
+| 9 | limitations 缺 SuperRDP 条目 | ✅ 完成 | 第 163 行补「可选前置：RDPWrap / SuperRDP」，写明补丁点、EULA、更新失效、不随包分发 |
 | 10 | B4 改分辨率 | 明确不做 | 只读 + 诚实拒绝，已封版，不是欠账 |
-| 11 | README 版本号 | ✅ 已补 | badge 与下载表格已从 0.1.3 改到 0.1.4（改动未 commit/push） |
+| 11 | README 版本号 | ✅ 完成 | 0.1.4 已推；0.1.5 发版时同步到 0.1.5 |
+
+## 剩余待办（2026-12-05 0.1.5 发版后盘点）
+
+按「用户能感知到缺什么」排序，不按实现难度。
+
+### 一、接管还没做完的那半（P1，用户原话明确要过）
+
+1. **用户一动手就自动接管**：现在必须先 `takeover --for 120` 让出来，人在预览窗里直接点鼠标是无效的（会被 `block` 挡住或落到本机桌面）。要做的是在预览控件上捕获本机键鼠并自动进入接管态，同时给 agent 发一条"暂停观察"通知，**不掐断 agent 的连接**。这是"临时接手"真正的手感所在。
+2. **接管期间的"暂停"语义**：接管时给 agent 推一条消息（MCP `notifications/message` 或工具返回值里挂 pending 提示），让它自己观察而不是继续盲发命令；交还时再推一条"可以继续了 + 变化摘要"。现在只有命令被拒时的错误文本，agent 不看错误就不知道。
+3. **变更报告落盘 + `takeover report`**：次数、每段时长、窗口增删、起止截图，存 `%LOCALAPPDATA%\AgentDesk\takeover\<id>.json`，可事后查、可跨会话引用。现在是即时回执，过期就没了。
+4. **UIA 值 diff 与首尾截图**：现在只比窗口标题集合，能看出"开了什么窗"，看不出"填了什么、勾了什么"。补：接管前后对同一组控件取值比对 + release 时各存一张截图。
+5. **控制台上的两个按钮**（接管 / 交还）：现在只有 CLI 和 MCP，人坐在电脑前要开终端才能接手。
+
+### 二、多 agent（P2）
+
+6. **`/api/lease` 的 HTTP 入口**：CLI 和 MCP 都有了，HTTP 网关没加，`docs/HTTP.md` 也没写。
+7. **方案 B 会话内分区**：等真有"两个 agent 同时干活"的需求再做，成本高、收益未验证。
+8. **方案 C 多子会话 + SuperRDP 复测**：平台限制已实测判死，SuperRDP 是唯一新路径，但改 `termsrv.dll` 违反工作站 EULA、每次 Windows 更新失效、杀软会拦。要不要复测先定态度：只能私人实验，不能进发行版。
+
+### 三、发布与分发（P3）
+
+9. **代码签名**：SignPath 被拒。备选是 Azure Trusted Signing（要企业资质）、Certum / Sectigo 便宜 OV 证书（个人可买，约 ¥1000/年）、或继续不签 + 文档里写清 SmartScreen 步骤。
+10. **MCP 注册进安装器**：安装时现在特意 `/MERGETASKS="!mcpregister"` 跳过，等于自动注册这条路没在真机上验过。文档已对齐 37 工具，但"装完就能被 Claude Code 认到"没验。
+11. **`PromptText`（MCP instructions）没提 `lease`**：连上来的 agent 不会知道有座位这回事。
+
+### 四、小账（顺手就清）
+
+12. `agentdesk-cli windows` 没有前台窗口标记，所以接管 diff 只能比标题；加一列 `foreground` 就能说"人把焦点从 A 挪到了 B"。
+13. README 里"也可以随时接手"这句，在自动抢占实现前只算部分兑现。
+14. `AgentDeskLongRun` 的 Description 没设上（`Set-ScheduledTask` 不支持 `-Description`），用 `Register-ScheduledTask -Xml` 能绕，小事。
+15. 小黑盒帖子发出后的评论回复（用户侧，不属于代码）。
+
+
 
 ## 明确不做
 

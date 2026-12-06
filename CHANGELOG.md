@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-06
+
 ### Added
 
 - **画面上能看见 agent 正在点哪儿**：Agent 在子会话里挂了一个分层窗口，每次 `click` / `move` / `drag` / `wheel` 就在那个位置亮一个圆润的指示圈（一层柔光 + 圆头细环 + 环内薄雾 + 中心实心点，点击时扩散一圈波纹），1.4 秒没动作就淡成一颗常驻淡影（去掉柔光和薄雾、环收细、约 38% 不透明度）留在最后位置——人随时能看出 agent 停在哪儿，不用赶在它动的那一下盯着看。配色看指针底下的画面自动切：暗底用亮天蓝（`#38BDF8`），浅底用深蓝（`#0369A1`）并换成白色垫边，白底、黑壁纸、深色编辑区都看得清。窗口是 `WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW`：点击穿透、不抢焦点、不进任务栏、不出现在 `windows` 清单和接管 diff 里；抓图时照常拍进去——正好能看出 agent 点了哪儿。淡出时先贴一帧全透明再撤窗口，RDP 画面上不会留在原地变成残影。人接管画面（`takeover`）的那段时间会自动把圈收起来，交回 agent 再放开——人自己在动手时，画面里不该还挂着 agent 的圈。控制台进画中画时自动放大到 136 px（画面缩到一半，圈不放大就看不见），退出回 80 px；也能手动 `agentdesk-cli pointer --size N` / `--on` / `--off`。画面指纹会把圈占的那块挖掉，所以 `wait --stable`、`click --verify`、过程帧都不再被圈的淡出误判（实测 `--stable` 通常 1.5~3 秒返回、静止 26 秒的接管只留 1 张过程帧）
@@ -62,6 +64,9 @@
 - **画面没连上时一直转圈**：`ConnectFailed` 现在会带出断开原因（比如子会话被别人占着、16 秒握手超时），可用「再试一次」；不再只显示「正在连接画面…」让人干等
 - **观看模式挡住输入的原因查清了**：真正起作用的是 `_control.Enabled = false`——Windows 把 `WS_DISABLED` 传给 `UIMainClass → UIContainerClass → IHWindowClass`（Input Capture Window），键鼠消息到不了 RDP 客户端（UIA 实测两态 `enabled=True/False`）。原来额外设的 `EnableMouseInput` / `EnableKeyboardInput` 是只写属性（读回一律「不支持」），实测也没有任何差别，一并去掉；日志改成读控件 HWND 的真实 `IsWindowEnabled`
 - **观看模式重启后显示只读、实际还能操作**：RDP 客户端连上时会把输入开关冲回默认，连接成功后要重新压一次；同时挡掉观看模式下误触发的「自动接管」
+- **关那个登录报错框之前，先确认它真是「跨设备接续」的**：光凭标题里的中文提示就发 `WM_CLOSE` 会误伤——任何一个标题叫「Windows 无法访问指定设备」的框都可能被顺手关掉（比如 PowerShell 弹出的同类报错）。现在中文标题那条必须再核对窗口归属进程名含 `CrossDeviceResume` 才动手；标题里直接带 `CrossDeviceResume` 的那条本来就够特异，照旧直接认。同时校验 `PostMessage` 返回值，关不掉就写「发关闭消息失败（0x…）」，不再谎报成功
+- **夜间验收脚本的 JSON 解析只吃 stdout**：以前把 stdout + stderr 一起喂 `ConvertFrom-Json`，只要 stderr 上有一句提示就解析失败、静默返回 `$null`，通宵跑表现为「判据莫名跳过」。现在 `Invoke-Cli` 分开交回 `Out` / `Err`，`Invoke-CliJson` 只解析 `Out`
+- 夜间验收脚本只认 PowerShell 7+：删掉 5.1 的退路（那段本来就跑不到——脚本是 UTF-8 无 BOM + 大量中文，5.1 加载即报 85 个解析错误；即便补 BOM，5.1 也没有 `Kill(bool)` 重载，超时只能杀根进程）。头部加 `#Requires -Version 7.0`，版本不对直接报错退出
 
 ## [0.1.5] - 2026-12-05
 

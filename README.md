@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.5-2ea44f?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.6-2ea44f?style=for-the-badge" alt="Download"></a>
   <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20Pro-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"></a>
   <img src="https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET 8">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="MIT">
@@ -28,7 +28,7 @@
   <img src="docs/images/console.png" width="860" alt="AgentDesk 控制台：子会话桌面就嵌在窗口里">
 </p>
 
-<p align="center"><sub>控制台窗口：agent 的桌面就嵌在中间那块画面里。你看着它干活，看到不对就直接在画面上动手——输入自动转到你手上、agent 就地暂停观察；停手若干秒自动交回（默认 25 秒，设置里可改 5~600），交回时它会收到「你动了多久、开了什么窗口、改了哪些控件」。</sub></p>
+<p align="center"><sub>控制台窗口：agent 的桌面就嵌在中间那块画面里。你看着它干活，看到不对就直接在画面上动手——输入自动转到你手上、agent 就地暂停观察；停手若干秒自动交回（默认 25 秒，设置里可改 5~600），交回时它会收到「你动了多久、开了什么窗口、改了哪些控件」。画面里那颗小圈标着 agent 此刻在点哪儿，松手 1.4 秒后淡成常驻淡影留在原位，配色跟着底下的画面自动换。</sub></p>
 
 ## 下载
 
@@ -36,7 +36,7 @@
 
 | | 单 exe 安装器（推荐） | zip 便携版 |
 | --- | --- | --- |
-| 文件 | `AgentDesk-0.1.5-setup.exe` | `AgentDesk-0.1.5-win-x64.zip` |
+| 文件 | `AgentDesk-0.1.6-setup.exe` | `AgentDesk-0.1.6-win-x64.zip` |
 | 怎么装 | 双击 → UAC 点「是」→ 确认目录 → 下一步 | 解压 → 双击「安装.cmd」→ 回答几个问题 |
 | 怎么卸 | 控制面板「程序和功能」→ AgentDesk | 双击「卸载.cmd」 |
 | 适合 | 大多数人 | 想看清每一步、或要自定义目录 |
@@ -100,6 +100,7 @@ docs/                架构、限制、ADR
 
 - Windows 10 1809 及以上 / Windows 11，**专业版或更高**（家庭版无法承载子会话）
 - .NET SDK 8.0+
+- 跑 `tools/` 下的验收脚本（`nightly-acceptance.ps1`）需要 **PowerShell 7+**，脚本头部带 `#Requires -Version 7.0`，5.1 会直接报错退出
 
 ```powershell
 dotnet build AgentDesk.sln -c Release

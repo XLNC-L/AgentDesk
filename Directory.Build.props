@@ -10,7 +10,7 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <Company>AgentDesk</Company>
     <Product>AgentDesk</Product>
-    <Version>0.1.5</Version>
+    <Version>0.1.6</Version>
     <Authors>AgentDesk contributors</Authors>
     <Copyright>Copyright (c) 2026 AgentDesk contributors</Copyright>
   </PropertyGroup>

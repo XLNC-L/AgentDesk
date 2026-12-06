@@ -104,25 +104,31 @@ function Invoke-Cli {
     foreach ($one in $Arguments) { [void]$psi.ArgumentList.Add([string]$one) }
 
     try { $proc = [System.Diagnostics.Process]::Start($psi) }
-    catch { return [pscustomobject]@{ Text = "（起不来：$($_.Exception.Message)）"; Code = 1 } }
+    catch { return [pscustomobject]@{ Text = "（起不来：$($_.Exception.Message)）"; Out = ''; Err = ''; Code = 1 } }
 
     $stdout = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEndAsync()
     if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
         try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
-        return [pscustomobject]@{ Text = "（超时 $TimeoutSeconds 秒）"; Code = 124 }
+        return [pscustomobject]@{ Text = "（超时 $TimeoutSeconds 秒）"; Out = ''; Err = ''; Code = 124 }
     }
 
     [void]$proc.WaitForExit()
-    return [pscustomobject]@{ Text = ($stdout.Result + $stderr.Result); Code = $proc.ExitCode }
+    $outText = $stdout.Result
+    $errText = $stderr.Result
+    # Text 是两路合起来（给 -match 判据用，顺序无关）；Out 只有 stdout，解析 JSON 必须用它，
+    # 否则 stderr 上任何一句提示（"调用方 验收" 这种）都会让 ConvertFrom-Json 直接失败。
+    return [pscustomobject]@{ Text = ($outText + $errText); Out = $outText; Err = $errText; Code = $proc.ExitCode }
 }
 
 function Invoke-CliJson {
     param([string[]]$Arguments, [int]$TimeoutSeconds = 90)
     $arguments = $Arguments + @('--client', $Client, '--json')
     $raw = Invoke-Cli -Arguments $arguments -TimeoutSeconds $TimeoutSeconds
+    # 只取 stdout：CLI 的 --json 回执走 stdout，stderr 是给人看的提示。
+    $payload = if ($null -ne $raw.Out -and $raw.Out.Trim()) { $raw.Out } else { $raw.Text }
     try {
-        return ($raw.Text | ConvertFrom-Json)
+        return ($payload | ConvertFrom-Json)
     }
     catch {
         return $null

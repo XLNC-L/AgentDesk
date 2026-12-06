@@ -27,6 +27,10 @@
     pwsh tools\nightly-acceptance.ps1 -Preflight
 #>
 
+# 本脚本只用 PowerShell 7+（pwsh）。Windows PowerShell 5.1 连加载都不行（UTF-8 无 BOM 的中文脚本），
+# 也没有 Kill(bool) 重载，超时会留下子进程。
+#Requires -Version 7.0
+
 param(
     [double]$Hours = 8,
     [string]$Client = '通宵验收',
@@ -91,15 +95,13 @@ function Invoke-Cli {
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
-    if ($psi.PSObject.Properties.Name -contains 'ArgumentList') {
-        foreach ($one in $Arguments) { [void]$psi.ArgumentList.Add([string]$one) }
+    if ($psi.PSObject.Properties.Name -notcontains 'ArgumentList') {
+        # 这里不再为 Windows PowerShell 5.1 留退路：本脚本是 UTF-8 无 BOM + 大量中文，
+        # 5.1 连加载都过不去；就算补了 BOM，它也没有 Kill(bool) 重载，超时只能杀根进程。
+        # 与其留一段永远跑不到的分支，不如把要求写在头上（见 #Requires）。
+        throw '需要 PowerShell 7+（当前会话是 ' + $PSVersionTable.PSVersion + '）'
     }
-    else {
-        # Windows PowerShell 5.1 没有 ArgumentList，退回到拼字符串（带空格的加引号）。
-        $psi.Arguments = (@($Arguments | ForEach-Object {
-                    if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { [string]$_ }
-                }) -join ' ')
-    }
+    foreach ($one in $Arguments) { [void]$psi.ArgumentList.Add([string]$one) }
 
     try { $proc = [System.Diagnostics.Process]::Start($psi) }
     catch { return [pscustomobject]@{ Text = "（起不来：$($_.Exception.Message)）"; Code = 1 } }

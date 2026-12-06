@@ -41,6 +41,10 @@ internal static class Program
         heartbeat.IsBackground = true;
         heartbeat.Start();
 
+        // 登录瞬间 CrossDeviceResume 会弹一个「Windows 无法访问指定设备」的系统框，
+        // 混在桌面上碍事。启动后盯 60 秒，认准那个框关掉，别的不动。
+        LogonDialogSweeper.Start();
+
         var endpoint = WaitEndpoint(TimeSpan.FromSeconds(90));
         if (endpoint is null)
         {

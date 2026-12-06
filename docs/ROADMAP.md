@@ -138,7 +138,7 @@
 
 ### 二、多 agent（P2）
 
-6. **`/api/lease` 的 HTTP 入口**：CLI 和 MCP 都有了，HTTP 网关没加，`docs/HTTP.md` 也没写。
+6. ✅ **`/api/lease` 的 HTTP 入口**：`HttpGateway` 白名单已含 `Lease` / `Occupant`（`Http/HttpGateway.cs:82`），`docs/HTTP.md` 命令清单也列了 `lease` / `occupant`。
 7. **方案 B 会话内分区**：等真有"两个 agent 同时干活"的需求再做，成本高、收益未验证。
 8. **方案 C 多子会话 + SuperRDP 复测**：平台限制已实测判死，SuperRDP 是唯一新路径，但改 `termsrv.dll` 违反工作站 EULA、每次 Windows 更新失效、杀软会拦。要不要复测先定态度：只能私人实验，不能进发行版。
 

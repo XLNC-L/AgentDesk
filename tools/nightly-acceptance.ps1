@@ -77,23 +77,42 @@ function Add-Log {
 
 function Invoke-Cli {
     param([string[]]$Arguments, [int]$TimeoutSeconds = 90)
-    $job = Start-Job -ScriptBlock {
-        param($exe, $argv)
-        # 子作业默认按系统 ANSI 解码，CLI 是 UTF-8，不设这行中文回执会变成乱码，
-        # 后面所有"-match 中文"的判据就全失效了。
-        try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { }
-        $out = & $exe @argv 2>&1 | Out-String
-        [pscustomobject]@{ Text = $out; Code = $LASTEXITCODE }
-    } -ArgumentList $cli, $Arguments
-    if (-not (Wait-Job $job -Timeout $TimeoutSeconds)) {
-        Stop-Job $job -ErrorAction SilentlyContinue
-        Remove-Job $job -Force -ErrorAction SilentlyContinue
+
+    # 直接起进程，不再套 Start-Job：Stop-Job 掐掉的只是那段 PowerShell，
+    # 里面 & 出来的 agentdesk-cli.exe 会留成孤儿（复核报告 P6）。
+    # 自己起的进程自己收：超时 Kill(entireProcessTree)，连它拉起的子进程一起带走。
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $cli
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    # CLI 回执是 UTF-8，不显式指定编码中文判据会乱码。
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $psi.StandardOutputEncoding = $utf8
+    $psi.StandardErrorEncoding = $utf8
+    if ($psi.PSObject.Properties.Name -contains 'ArgumentList') {
+        foreach ($one in $Arguments) { [void]$psi.ArgumentList.Add([string]$one) }
+    }
+    else {
+        # Windows PowerShell 5.1 没有 ArgumentList，退回到拼字符串（带空格的加引号）。
+        $psi.Arguments = (@($Arguments | ForEach-Object {
+                    if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { [string]$_ }
+                }) -join ' ')
+    }
+
+    try { $proc = [System.Diagnostics.Process]::Start($psi) }
+    catch { return [pscustomobject]@{ Text = "（起不来：$($_.Exception.Message)）"; Code = 1 } }
+
+    $stdout = $proc.StandardOutput.ReadToEndAsync()
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+        try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
         return [pscustomobject]@{ Text = "（超时 $TimeoutSeconds 秒）"; Code = 124 }
     }
-    $result = Receive-Job $job
-    Remove-Job $job -Force -ErrorAction SilentlyContinue
-    if ($null -eq $result) { return [pscustomobject]@{ Text = ''; Code = 1 } }
-    return $result
+
+    [void]$proc.WaitForExit()
+    return [pscustomobject]@{ Text = ($stdout.Result + $stderr.Result); Code = $proc.ExitCode }
 }
 
 function Invoke-CliJson {

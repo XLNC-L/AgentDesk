@@ -133,6 +133,9 @@ internal sealed class IpcServer
         Commands.WatchMode,
         Commands.SetInputBlock,
         Commands.Audit,
+        // occupant 是控制台自己查"谁占着 RDP"的内部探针：不算 agent 干了什么。
+        // 不排掉的话，控制台一启动顶栏就变成「AgentDesk Agent · 正在执行 occupant」。
+        Commands.Occupant,
         Commands.AgentPs,
         Commands.AgentJobList,
         Commands.AgentJobOutput,
@@ -225,18 +228,43 @@ internal sealed class IpcServer
     // 截图/OCR 写盘计数：攒够一批再检查目录大小，不必每张都扫一遍。
     private int _shotWrites;
 
+    /// <summary>后台常驻模式：会话没在跑时，收到命令先把它建出来再执行。</summary>
+    private readonly bool _onDemandSession;
+
+    /// <summary>这些命令只查状态、或本身就管会话生死，不需要先有会话。</summary>
+    private static readonly HashSet<string> SessionFree = new(StringComparer.Ordinal)
+    {
+        Commands.Status,
+        Commands.Start,
+        Commands.Logoff,
+        Commands.Shutdown,
+        Commands.Environment,
+        Commands.EnvironmentPlan,
+        Commands.EnvironmentCheck,
+        Commands.EnvironmentFix,
+        Commands.Occupant,
+        Commands.KickOccupant,
+        Commands.Audit,
+        Commands.Lease,
+        Commands.Takeover,
+        Commands.WatchMode,
+        Commands.SetInputBlock,
+    };
+
     public IpcServer(
         SessionController controller,
         AgentChannel agent,
         Action<string> log,
         Action shutdown,
-        string shotDirectory)
+        string shotDirectory,
+        bool onDemandSession = false)
     {
         _controller = controller;
         _agent = agent;
         _log = log;
         _shutdown = shutdown;
         _shotDirectory = shotDirectory;
+        _onDemandSession = onDemandSession;
         _audit = new AuditLog(
             Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -728,6 +756,74 @@ internal sealed class IpcServer
     public string DispatchExternal(string command, JsonElement arguments, string? caller) =>
         Dispatch(command, arguments, caller);
 
+    /// <summary>
+    /// 后台常驻：真要进子会话干活的命令到了，而会话还没跑，就先把会话建出来。
+    /// <para>
+    /// 建会话这一步只能由控制台完成（它带 mstscax，用 ConnectToChildSession 连出来），
+    /// 所以这里只把 Host 推到 Connecting；控制台轮询到就会接画面，会话随之出现、Agent 随之拉起。
+    /// </para>
+    /// 返回 null 表示可以继续执行；返回文字表示建不起来，这条命令不该往下走。
+    /// </summary>
+    private string? EnsureSessionFor(string command)
+    {
+        if (!_onDemandSession || SessionFree.Contains(command))
+        {
+            return null;
+        }
+
+        var state = _controller.State;
+        if (state == SessionState.Running)
+        {
+            return null;
+        }
+
+        if (state is SessionState.Idle or SessionState.LoggedOff or SessionState.Failed)
+        {
+            _log($"后台常驻：{command} 来了，当前 {state}，先把会话建出来");
+            _controller.StartAsync().ContinueWith(
+                task =>
+                {
+                    var error = task.Exception?.GetBaseException();
+                    if (error is not null)
+                    {
+                        _log("按需建会话失败：" + error.Message);
+                    }
+                },
+                TaskScheduler.Default);
+        }
+
+        // 控制台不在就没人能把会话连出来，早点说清楚，别让人等到超时。
+        var consoleAge = Volatile.Read(ref _consoleSeenAt) == 0
+            ? long.MaxValue
+            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Volatile.Read(ref _consoleSeenAt);
+
+        if (consoleAge > 5000)
+        {
+            _log("后台常驻：要建会话，但控制台已经 "
+                 + (consoleAge == long.MaxValue ? "从未" : consoleAge + " ms") + " 没来轮询");
+            return "后台服务在跑，但控制台不在，建不了会话。把 AgentDesk 主程序打开（收在托盘里也算），再试一次。";
+        }
+
+        var deadline = Environment.TickCount64 + 60_000;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (_controller.State == SessionState.Running)
+            {
+                _log($"按需建会话完成，{command} 继续下发");
+                return null;
+            }
+
+            if (_controller.State == SessionState.Failed)
+            {
+                return "会话没起来：" + (_controller.LastError ?? "后台没给原因，看 host.log。");
+            }
+
+            Thread.Sleep(300);
+        }
+
+        return $"等了 60 秒会话还没起来（当前 {_controller.State}），这条命令没执行。再试一次，或者用 status 看卡在哪。";
+    }
+
     private string Dispatch(string command, JsonElement arguments, string? caller = null)
     {
         // 不带参数的动手指令（start / logoff / shutdown）传过来是 JSON null，
@@ -745,6 +841,12 @@ internal sealed class IpcServer
         }
 
         RecordActivity(command);
+
+        // 后台常驻：命令要用子会话，但会话还没建——先建出来再执行（等的时候这条连接是独占的，不影响别的轮询）。
+        if (EnsureSessionFor(command) is { } notReady)
+        {
+            return JsonSerializer.Serialize(new ResponseDto(false, notReady), JsonOptions);
+        }
 
         var started = System.Diagnostics.Stopwatch.StartNew();
         var response = Invoke(command, arguments, caller);

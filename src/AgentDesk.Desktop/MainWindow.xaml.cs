@@ -105,6 +105,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>后台服务在不在（轮询结果缓存，UI 线程读这个，不再自己探端点）。</summary>
     private bool _hostOnline;
 
+    /// <summary>后台常驻：窗口在屏幕外，会话等 agent 第一条命令再建；关窗口不退出。</summary>
+    private bool _backgroundMode;
+
+    /// <summary>进后台之前窗口在哪，回来时放回原处。</summary>
+    private double _backgroundLeft = double.NaN;
+    private double _backgroundTop = double.NaN;
+
     private static bool IsElevatedProcess()
     {
         try
@@ -286,6 +293,20 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             if (!_autoTakeover)
             {
+                return;
+            }
+
+            // 没有外部 agent 在操作这个分身时，"接管"只是凭空占住座位：
+            // 顶栏那个按钮已经灰了，自动接管这条路也得一起停。
+            // 人直接在画面上干活照旧，动作该记的审计一条不少（那是 Host 侧记的，和这里无关）。
+            if (!_agentAttached)
+            {
+                if (!_autoTakeoverSkippedLogged)
+                {
+                    _autoTakeoverSkippedLogged = true;
+                    App.Log("画面上有输入，但现在没有 agent 在操作分身：不自动接管");
+                }
+
                 return;
             }
 
@@ -889,6 +910,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 StatusText.Text = "后台服务未运行";
                 _tray?.SetStatus("空闲", "后台服务未运行");
 
+                // 后台服务都不在了，接管/交还必然用不上：跟着一起灰。
+                _agentAttached = false;
+                SetTakeoverLabel(false);
+
                 // 刚点过「启动并连接」：Host 起来要两三秒，这段时间别把卡片刷回去，
                 // 否则转圈一闪就被「尚未启动」顶掉，看着像点了没反应。
                 if (_startingUp && DateTime.UtcNow - _startedAt < TimeSpan.FromSeconds(12))
@@ -932,6 +957,28 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _polling = false;
         }
     }
+
+    private void UpdateTakeoverAvailability(StatusDto status, bool paused)
+    {
+        // "有 agent 在操作"的判据：会话真在跑，而且至少有一个外部调用方动过手。
+        // 控制台自己的轮询不算（Host 那边专门挡掉了 ConsoleClient）。
+        // 已经被人占着座位时一律可用——否则"交还"会跟着一起灰掉，人就被锁在画面上了。
+        var attached = paused
+                       || (status.State == "Running" && !string.IsNullOrWhiteSpace(status.ClientName));
+
+        if (_agentAttached && !attached)
+        {
+            _autoTakeoverSkippedLogged = false;
+        }
+
+        _agentAttached = attached;
+    }
+
+    /// <summary>有没有外部 agent 正在操作这个分身：接管/交还、自动接管都看它。</summary>
+    private bool _agentAttached;
+
+    /// <summary>「画面上有人动，但没 agent 可接管」这条日志只写一次，别按键刷屏。</summary>
+    private bool _autoTakeoverSkippedLogged;
 
     private void ApplyStatus(StatusDto status)
     {
@@ -982,6 +1029,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             shownPaused = _takeoverLocalPaused;
         }
 
+        UpdateTakeoverAvailability(status, shownPaused);
         SetTakeoverLabel(shownPaused, App.Settings.ShowIcons && App.Settings.IconOnly);
 
         // Connecting 也要算"该我去连"：Host 在这个状态就是在等控制台的
@@ -1057,6 +1105,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     "点击「重新开一个分身」，AgentDesk 会重启后台服务并重新建立会话（约 15 秒）。",
                     "重新开一个分身", restartHost: true, dot: RedDot);
                 ApplyLoggedOffDetail();
+            }
+
+            return;
+        }
+
+        // 后台常驻且会话还没建：这不是"正在准备"，是压根没开始，说清楚省得人干等。
+        if (_backgroundMode && !live && status.State == "Idle")
+        {
+            SetDot(AmberDot);
+            if (!_paused)
+            {
+                ShowOverlay("后台常驻中",
+                    "会话还没建，agent 一叫就自动建；这一片等你打开窗口看它干活。",
+                    null, dot: AmberDot);
+                ActionText.Text = "后台常驻 · 等 agent 来活儿";
             }
 
             return;
@@ -1777,16 +1840,18 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void SetTakeoverLabel(bool paused, bool? iconOnly = null)
     {
         var only = iconOnly ?? (App.Settings.ShowIcons && App.Settings.IconOnly);
+        var enabled = _agentAttached;
 
         // 这一句每秒的 status 轮询都会走到。内容没变就别碰按钮：
         // 每帧重设 ToolTip 会让鼠标停在上头时提示反复弹出、按钮跟着闪。
-        if (_takeoverLabelPaused == paused && _takeoverLabelIconOnly == only)
+        if (_takeoverLabelPaused == paused && _takeoverLabelIconOnly == only && _takeoverLabelEnabled == enabled)
         {
             return;
         }
 
         _takeoverLabelPaused = paused;
         _takeoverLabelIconOnly = only;
+        _takeoverLabelEnabled = enabled;
 
         var text = paused ? "交还" : "接管";
 
@@ -1794,15 +1859,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // 鼠标正停在按钮上时，这两次赋值会让提示"冒出来—缩回去"，看起来就是闪。
         TakeoverButton.Content = only ? null : text;
         TakeoverButton.Padding = only ? new Thickness(8, 0, 8, 0) : new Thickness(11, 0, 11, 0);
-        TakeoverButton.ToolTip = paused
-            ? "把画面交回给 agent：交还时它会收到你动了多久、改了什么。"
-            : "把画面交给你：agent 的点击输入暂停，你直接操作。也可以直接在画面上动手，会自动接管。";
+        TakeoverButton.IsEnabled = enabled;
+
+        // 灰着的时候要说明白为什么灰：不然人只会以为程序坏了，反复去点。
+        TakeoverButton.ToolTip = !enabled
+            ? "现在没有 agent 在操作这个分身，接管 / 交还都用不上。等 agent 连上来动手之后，这个按钮才会亮。"
+            : paused
+                ? "把画面交回给 agent：交还时它会收到你动了多久、改了什么。"
+                : "把画面交给你：agent 的点击输入暂停，你直接操作。也可以直接在画面上动手，会自动接管。";
 
         TakeoverIcon.Symbol = paused ? SymbolRegular.ArrowUndo24 : SymbolRegular.HandRight24;
     }
 
     private bool? _takeoverLabelPaused;
     private bool _takeoverLabelIconOnly;
+    private bool _takeoverLabelEnabled;
 
     /// <summary>本地说了算的接管状态，持续到 <see cref="_takeoverLocalUntilTicks"/>。</summary>
     private bool _takeoverLocalPaused;
@@ -2099,10 +2170,87 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>
     /// 第二次启动被拦下时，把已有窗口从「收在托盘 / 最小化 / 被别的窗口挡着」拉回前台。
     /// </summary>
+    /// <summary>
+    /// 后台常驻（登录时由计划任务带 <c>--background</c> 拉起）：窗口搬到屏幕外、托盘留个图标，
+    /// 后台服务先起来但先不建会话——agent 第一条命令到了再按需建，省得白占那个唯一的子会话名额。
+    /// </summary>
+    internal async void EnterBackgroundMode()
+    {
+        _backgroundMode = true;
+
+        // Show() 之后窗口还没被摆位，Left/Top 可能是 NaN——那样记下来的是个空值，
+        // 回头叫回窗口就只能算出个离屏坐标（实测停在 -21845）。这里按工作区居中兜个底。
+        var area = SystemParameters.WorkArea;
+        var width = double.IsNaN(Width) || Width <= 0 ? (ActualWidth > 0 ? ActualWidth : 1300) : Width;
+        var height = double.IsNaN(Height) || Height <= 0 ? (ActualHeight > 0 ? ActualHeight : 830) : Height;
+        _backgroundLeft = double.IsNaN(Left) ? area.Left + Math.Max(0, (area.Width - width) / 2) : Left;
+        _backgroundTop = double.IsNaN(Top) ? area.Top + Math.Max(0, (area.Height - height) / 2) : Top;
+
+        MoveOffscreen("后台常驻：agent 随时可用");
+        _tray?.SetStatus("后台常驻", "等 agent 的命令");
+        App.Log($"后台常驻模式：不显示主窗口，会话按需创建（记下位置 {_backgroundLeft:F0},{_backgroundTop:F0}）");
+
+        if (!_elevated)
+        {
+            App.Log("后台常驻：当前没有管理员权限，后台服务拉不起来，等用户打开窗口再提权");
+            return;
+        }
+
+        try
+        {
+            if (await Task.Run(IpcClient.IsHostRunning))
+            {
+                return;
+            }
+
+            await StartHostAsync();
+        }
+        catch (Exception ex)
+        {
+            App.Log("后台常驻：拉起后台服务失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>把窗口挪到屏幕外：看着像关了，其实布局和画面连接都还在。</summary>
+    private void MoveOffscreen(string note)
+    {
+        ShowInTaskbar = false;
+        Left = -32000;
+        Top = -32000;
+        ActionText.Text = note;
+    }
+
+    /// <summary>从后台回到人眼前：任务栏图标回来，窗口挪回原来的位置（每次都算一遍，幂等）。</summary>
+    private void RestoreFromBackground()
+    {
+        if (!_backgroundMode)
+        {
+            return;
+        }
+
+        ShowInTaskbar = true;
+        var area = SystemParameters.WorkArea;
+        var width = double.IsNaN(Width) || Width <= 0 ? (ActualWidth > 0 ? ActualWidth : 1300) : Width;
+        var height = double.IsNaN(Height) || Height <= 0 ? (ActualHeight > 0 ? ActualHeight : 830) : Height;
+        var left = double.IsNaN(_backgroundLeft) ? area.Left + Math.Max(0, (area.Width - width) / 2) : _backgroundLeft;
+        var top = double.IsNaN(_backgroundTop) ? area.Top + Math.Max(0, (area.Height - height) / 2) : _backgroundTop;
+
+        // 分辨率变小过也不至于跑到屏幕外：夹回工作区。
+        left = Math.Min(Math.Max(left, area.Left), Math.Max(area.Left, area.Right - width));
+        top = Math.Min(Math.Max(top, area.Top), Math.Max(area.Top, area.Bottom - height));
+
+        if (Math.Abs(Left - left) > 0.5 || Math.Abs(Top - top) > 0.5)
+        {
+            Left = left;
+            Top = top;
+        }
+    }
+
     private void BringToFront()
     {
         try
         {
+            RestoreFromBackground();
             if (!IsVisible)
             {
                 Show();
@@ -2149,6 +2297,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         // 回来了就别再释放画面。
         CancelTrayRelease();
+
+        RestoreFromBackground();
 
         if (!IsVisible)
         {
@@ -2231,8 +2381,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var response = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Snapshot));
             if (response?.Ok == true && !string.IsNullOrEmpty(response.Message))
             {
-                ActionText.Text = "已保存：" + response.Message;
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{response.Message}\"") { UseShellExecute = true });
+                if (App.Settings.OpenShotFolder)
+                {
+                    ActionText.Text = "已保存：" + response.Message;
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{response.Message}\"") { UseShellExecute = true });
+                }
+                else
+                {
+                    // 关掉"打开文件夹"的人多半在连拍：只留路径，别让资源管理器一窗接一窗。
+                    ActionText.Text = "已保存（没打开文件夹）：" + response.Message;
+                }
             }
             else
             {
@@ -2295,12 +2453,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         AspectCheck.IsChecked = App.Settings.LockAspect;
         FillCheck.IsChecked = App.Settings.FillScreen;
         FillCheck.IsEnabled = App.Settings.LockAspect;
+        ShotFolderCheck.IsChecked = App.Settings.OpenShotFolder;
         SelectResolutionItem(App.Settings.DesktopSize);
         CloseAskRadio.IsChecked = App.Settings.CloseAction == "ask";
         CloseTrayRadio.IsChecked = App.Settings.CloseAction == "tray";
         CloseExitRadio.IsChecked = App.Settings.CloseAction == "exit";
         ReleaseCheck.IsChecked = App.Settings.ReleaseSurfaceOnTray;
         AlwaysAdminCheck.IsChecked = App.Settings.AlwaysAdmin;
+        // 以"系统里真有这个任务"为准：任务被人删了、被组策略清了，这里就不该还显示勾着。
+        BackgroundCheck.IsChecked = App.Settings.BackgroundOnLogon && BackgroundLaunch.IsInstalled();
         SyncSurfaceOptionStates();
 
         SettingsPane.Visibility = Visibility.Visible;
@@ -2461,6 +2622,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
+    /// <summary>「抓一帧」之后要不要跳资源管理器。立刻生效，不用等保存——下一张就按它走。</summary>
+    private void OnShotFolderChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.OpenShotFolder = ShotFolderCheck.IsChecked == true;
+    }
+
     private void OnAspectCheckChanged(object sender, RoutedEventArgs e)    {
         if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
         {
@@ -2515,6 +2687,20 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         App.Settings.ReleaseSurfaceOnTray = ReleaseCheck.IsChecked == true;
+    }
+
+    /// <summary>
+    /// 登录时自动在后台启动：勾选只改内存里的开关，建/删任务留给「保存」——
+    /// 建任务要管理员权限，失败还得能退回去，别在勾选那一下就把系统改了。
+    /// </summary>
+    private void OnBackgroundCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || SettingsPane.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        App.Settings.BackgroundOnLogon = BackgroundCheck.IsChecked == true;
     }
 
     private void OnAdaptiveCheckChanged(object sender, RoutedEventArgs e)
@@ -2668,12 +2854,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ResCombo.SelectedIndex = 0;
     }
 
-    private void OnSettingsSave(object sender, RoutedEventArgs e)
+    private async void OnSettingsSave(object sender, RoutedEventArgs e)
     {
         if (!ApplyAlwaysAdmin())
         {
             return;
         }
+
+        // 关掉自启动时先别问，等设置落盘、抽屉收起再问，不然弹窗盖在抽屉上像出错了。
+        var askStopBackground = ApplyBackgroundService();
 
         // 停手秒数可能还没离开输入框（直接点保存），这里再收一次。
         CommitAutoReleaseSeconds();
@@ -2682,6 +2871,109 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         App.Settings.Save();
         CloseSettings();
         ActionText.Text = "设置已保存";
+
+        if (askStopBackground)
+        {
+            await AskStopBackgroundAsync();
+        }
+    }
+
+    /// <summary>
+    /// 「登录时自动在后台启动」落地：勾上就建登录任务（要管理员），取消就删掉。
+    /// 返回值表示"删完任务后要不要问一句正在跑的这个怎么办"。
+    /// </summary>
+    private bool ApplyBackgroundService()
+    {
+        var want = App.Settings.BackgroundOnLogon;
+        var installed = BackgroundLaunch.IsInstalled();
+
+        if (want == installed)
+        {
+            // 界面和系统对齐：任务不在就别让设置里挂着"开"。
+            App.Settings.BackgroundOnLogon = installed;
+            return false;
+        }
+
+        if (want)
+        {
+            if (!AdminLaunch.IsElevated())
+            {
+                RevertBackground();
+                ShowError("要先有管理员权限", "建登录任务是系统级授权，得用管理员身份才行。"
+                    + "先把界面提到管理员（右上角「控制中心 → 退出」后重新以管理员身份打开，或在权限卡上点「立即提权」），再来勾这一项。");
+                return false;
+            }
+
+            var exe = Environment.ProcessPath;
+            try
+            {
+                BackgroundLaunch.Install(exe!);
+                App.Log($"已建后台常驻任务 {BackgroundLaunch.TaskName}（{exe}）");
+                ActionText.Text = "后台常驻已开：下次登录起自动待命";
+            }
+            catch (Exception ex)
+            {
+                App.Log("建后台常驻任务失败：" + ex);
+                RevertBackground();
+                ShowError("没建成后台启动任务", "建计划任务失败：" + ex.GetBaseException().Message
+                    + "\n\n开关已退回关闭状态，可以稍后再试，或者用「环境自检」看看任务计划程序有没有被组策略挡住。");
+                return false;
+            }
+
+            return false;
+        }
+
+        try
+        {
+            BackgroundLaunch.Uninstall();
+            App.Log($"已删后台常驻任务 {BackgroundLaunch.TaskName}");
+            ActionText.Text = "后台常驻已关：下次登录不再自动启动";
+        }
+        catch (Exception ex)
+        {
+            App.Log("删后台常驻任务失败：" + ex);
+            RevertBackground();
+            ShowError("没删掉后台启动任务", "删计划任务失败：" + ex.GetBaseException().Message
+                + "\n\n任务还在，下次登录仍会自动启动。可以再点一次保存，或在「任务计划程序」里删掉 "
+                + BackgroundLaunch.TaskName + "。");
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>开关退回原状，界面和内存一起回。</summary>
+    private void RevertBackground()
+    {
+        App.Settings.BackgroundOnLogon = BackgroundLaunch.IsInstalled();
+        BackgroundCheck.IsChecked = App.Settings.BackgroundOnLogon;
+    }
+
+    /// <summary>
+    /// 自启动刚关掉：现在这个还在这儿跑着，问一句要不要顺手停掉。
+    /// 停下来就等于退出（会话一起注销），所以默认停在「留着继续跑」。
+    /// </summary>
+    private async Task AskStopBackgroundAsync()
+    {
+        var choice = await ShowModalChoiceAsync(
+            "现在把后台服务关掉吗？",
+            "登录自启动已经关了，但这次打开的这个还在这儿跑。现在关掉就等于退出 AgentDesk："
+            + "会话注销、agent 停工，以后要再用得双击图标重新打开。",
+            SymbolRegular.Warning24,
+            ("留着继续跑", "keep", true),
+            ("现在就关", "close", false));
+
+        if (choice != "close")
+        {
+            return;
+        }
+
+        IsEnabled = false;
+        _timer.Stop();
+        App.Exiting = true;
+        await ShutdownAgentAsync("正在关闭后台服务…");
+        _forceClose = true;
+        Close();
     }
 
     /// <summary>
@@ -2942,10 +3234,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         try
         {
             // 控制台自己已经是管理员，直接起就行，不会再弹一次 UAC。
+            // --background：后台服务起来后先不建会话，等 agent 的命令再建（见 IpcServer.EnsureSessionFor）。
             await Task.Run(() => Process.Start(new ProcessStartInfo(path)
             {
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Minimized,
+                Arguments = _backgroundMode ? "--background" : string.Empty,
             }));
 
             ActionText.Text = "已拉起后台服务，等它就绪…";
@@ -3209,6 +3503,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        // 后台常驻：关窗口还是走原来那个询问（取消 / 注销并关闭 / 只关闭界面）。
+        // 唯一区别是没有会话的时候也要问一句——这时候关掉进程，后台服务就没了。
         var warn = ShouldWarnOnClose();
 
         // 设置里定了固定行为就照办，不再问。
@@ -3246,7 +3542,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         // 没有分身、也没有正在跑的活：直接关，不为一句废话让人多点两下。
-        if (!warn)
+        // 后台常驻例外：这时候关掉进程等于把服务停了，照旧问一句。
+        if (!warn && !_backgroundMode)
         {
             _timer.Stop();
             return;
@@ -3258,6 +3555,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             WindowState = WindowState.Normal;
         }
+
+        // 后台常驻时窗口可能在屏幕外：问之前先挪回来，不然弹窗弹在看不见的地方。
+        RestoreFromBackground();
 
         Dispatcher.InvokeAsync(async () =>
         {

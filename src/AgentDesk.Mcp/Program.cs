@@ -19,7 +19,18 @@ internal static class Program
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    private static string _caller = "MCP 客户端（未自报名字）";
+    private static string _caller = UnnamedCaller;
+
+    /// <summary>认不出来时统一显示这个，一眼就能看出"这条命令没人署名"。</summary>
+    private const string UnnamedCaller = "MCP 客户端（未自报名字）";
+
+    /// <summary>上一次自报的名字。MCP 客户端有时每条命令都起一个新进程，不落盘每次都得重报。</summary>
+    private static string CallerFile => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "AgentDesk",
+        "mcp-caller.txt");
+
+    private static bool HasName => !string.Equals(_caller, UnnamedCaller, StringComparison.Ordinal);
 
     /// <summary>
     /// 客户端在 initialize 里自报的名字（<c>clientInfo.name</c>）。
@@ -36,7 +47,19 @@ internal static class Program
         // MCP 进程是被客户端直接拉起来的，父进程就是它；认出来才能让控制台显示真名，
         // 而不是一律"未知的 MCP 客户端"。认不出也没关系：initialize 里客户端会自报名字。
         var startup = ClientDetector.Identify(null);
-        _caller = startup.Name ?? "MCP 客户端（未自报名字）";
+        _caller = startup.Name ?? UnnamedCaller;
+
+        // 认不出来时沿用上一次自报的名字：MCP 客户端常常每条命令起一个新进程，
+        // 只存在内存里的话"报过一次"等于没报。
+        if (startup.Name is null)
+        {
+            var saved = LoadSavedCaller();
+            if (!string.IsNullOrWhiteSpace(saved))
+            {
+                _caller = saved!;
+            }
+        }
+
         Log($"启动 pid={Environment.ProcessId} caller={_caller}（{startup.Source}）");
 
         string? line;
@@ -90,6 +113,59 @@ internal static class Program
         Log($"initialize 自报 clientInfo.name=「{_selfReported}」→ 调用方显示 {_caller}");
     }
 
+    /// <summary>
+    /// 换一个调用方名字，并落盘。
+    /// <para>
+    /// 名字会跟着每一条 IPC 走到 Host：控制台顶栏按它显示"谁在操作"，
+    /// 审计日志和接管记录也按它记账。所以只认第一个说得清的名字，别让后面的空值盖掉。
+    /// </para>
+    /// </summary>
+    private static void SetCaller(string raw, string source)
+    {
+        // 自己报的名字照原样用，不做品牌归并：「豆包 · 整理表格」比一个光秃秃的「豆包」有用得多。
+        // 归并只对 initialize 里的 clientInfo.name 做（那是客户端程序的 id，不是这次任务的身份）。
+        var normalized = raw.Trim();
+        if (normalized.Length == 0)
+        {
+            return;
+        }
+
+        if (normalized.Length > 40)
+        {
+            normalized = normalized[..40];
+        }
+
+        if (string.Equals(normalized, _caller, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _caller = normalized;
+        Log($"{source} 署名：「{raw.Trim()}」→ {_caller}");
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(CallerFile)!);
+            File.WriteAllText(CallerFile, _caller);
+        }
+        catch (Exception)
+        {
+            // 记不住只是下次要重报，不影响这条命令。
+        }
+    }
+
+    private static string? LoadSavedCaller()
+    {
+        try
+        {
+            return File.Exists(CallerFile) ? File.ReadAllText(CallerFile).Trim() : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static bool Handle(string line, out string? response)
     {        response = null;
         using var document = JsonDocument.Parse(line);
@@ -140,6 +216,9 @@ internal static class Program
 
     private const string Instructions =
         "这台机器上有一个 Windows 子会话（「桌面分身」），你在里面操作不会抢走人的前台焦点。"
+        + "第一步先 agentdesk_who {name:\"你的名字\"} 报上你是谁（模型名 + 这次干什么，例如「豆包 · 整理表格」）："
+        + "控制台顶栏和审计日志都按这个名字显示。没报名字时，点击 / 输入 / 启动这类动作会被拒，只读命令照常。"
+        + "也可以在任何一条命令里带 who 参数临时署名。"
         + "所有坐标都是子会话桌面的像素，左上角 (0,0)。"
         + "先 agentdesk_screenshot 或 agentdesk_windows 看清楚再动手；截图默认缩到 1280 宽，"
         + "图上的点要乘 (desktopWidth / width) 才是真坐标，回执里写了实际缩放。"
@@ -295,6 +374,48 @@ internal static class Program
             ? argsValue
             : default;
 
+        // 每条命令都能顺手署名：带一次，这个进程后面都按这个名字记。
+        if (Tools.DeclaredWho(arguments) is { } declared)
+        {
+            SetCaller(declared, "工具参数 who");
+        }
+
+        // 「我是谁」不进 Tools：它要改的是这个进程的身份，不是往子会话发命令。
+        if (name == "agentdesk_who")
+        {
+            var wanted = StrArg(arguments, "name");
+            if (!string.IsNullOrWhiteSpace(wanted))
+            {
+                SetCaller(wanted!, "agentdesk_who");
+            }
+
+            var who = HasName
+                ? $"现在被认成「{_caller}」。控制台顶栏、审计日志、接管记录都按这个名字显示。\n"
+                  + "要换名字再调一次 agentdesk_who {name:\"...\"}；每条命令带 who 也能临时改。"
+                : "还没报名字。控制台只能显示「MCP 客户端（未自报名字）」，事后没人知道是谁动的手。\n"
+                  + "随手写一个，例如 agentdesk_who {name:\"豆包 · 整理表格\"}；报过一次，这个进程后面都用它。";
+            return Ok(id, new
+            {
+                content = new[] { new { type = "text", text = who } },
+                isError = !HasName,
+            });
+        }
+
+        // 动手类命令必须先署名：这是"要求操作者报名字再操作"的落地。
+        // 只读命令不拦，先看一眼状态、截张图不需要报家门。
+        if (!HasName && Tools.NeedsSignature(name))
+        {
+            var gate = "⚠ 还没报名字，这条没执行。\n"
+                       + "先调 agentdesk_who {name:\"你的名字\"}（例如「豆包 · 整理表格」），"
+                       + "或者在这条命令里带上 who:\"你的名字\"，名字会显示在控制台顶栏和审计日志里。\n"
+                       + $"刚才要执行的是 {name}；报完名字再发一次就行，状态没变，不用重新截图。";
+            return Ok(id, new
+            {
+                content = new[] { new { type = "text", text = gate } },
+                isError = true,
+            });
+        }
+
         string text;
         var failed = false;
         try
@@ -309,7 +430,8 @@ internal static class Program
         }
 
         // 每条工具回执末尾带上"你现在被认成谁"，客户端第一次用就能发现署名不对。
-        text = text.TrimEnd() + "\n\n调用方  " + _caller;
+        text = text.TrimEnd() + "\n\n调用方  " + _caller
+               + (HasName ? string.Empty : "（还没报名字：调 agentdesk_who 报一次，控制台就显示你的名字）");
 
         // 人被接管中：把"先观察"放在最前面，agent 一定会读到。
         RefreshHumanPause();
@@ -343,6 +465,13 @@ internal static class Program
             id = id?.Clone(),
             error = new { code, message },
         }, Json);
+
+    private static string? StrArg(JsonElement arguments, string key) =>
+        arguments.ValueKind == JsonValueKind.Object
+        && arguments.TryGetProperty(key, out var value)
+        && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
 
     private static void Log(string message)
     {

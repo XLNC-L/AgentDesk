@@ -42,6 +42,10 @@ internal static class Program
         var controller = new SessionController(window, BuildOptions(), Logger.Write);
         controller.StateChanged += state => Logger.Write("状态 -> " + state);
 
+        // 后台常驻：登录时就起来，但先不建会话（省得白占每用户唯一那个子会话名额）。
+        // agent 的第一条命令到了才由 IpcServer 触发建会话，之后再一直保持。
+        var background = args.Any(arg => string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase));
+
         // Agent 通道必须在拉起 Agent 之前就准备好（Agent 连的是端点文件里的端口）。
         var agentChannel = new AgentChannel(Logger.Write);
         agentChannel.Start();
@@ -51,7 +55,8 @@ internal static class Program
             agentChannel,
             Logger.Write,
             () => Application.Exit(),
-            Path.Combine(local, "shots"));
+            Path.Combine(local, "shots"),
+            onDemandSession: background);
         server.Start();
 
         // 给非 C# 调用方的 HTTP 口（curl / Python / 网页 fetch）。
@@ -62,6 +67,12 @@ internal static class Program
 
         window.Shown += async (_, _) =>
         {
+            if (background)
+            {
+                Logger.Write("后台常驻模式：先不建会话，等 agent 的命令来了再建");
+                return;
+            }
+
             try
             {
                 await controller.StartAsync();

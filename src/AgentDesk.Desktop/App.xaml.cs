@@ -65,6 +65,12 @@ public partial class App : System.Windows.Application
         var window = new MainWindow();
         MainWindow = window;
         window.Show();
+
+        // 后台常驻：窗口直接搬到屏幕外，托盘留图标，会话等 agent 第一条命令再建。
+        if (e.Args.Any(arg => string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase)))
+        {
+            window.EnterBackgroundMode();
+        }
     }
 
     /// <summary>按当前设置应用主题和色板。</summary>

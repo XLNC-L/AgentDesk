@@ -33,7 +33,9 @@ public static class PromptText
         text.AppendLine("2) MCP（Claude Code / Cursor 之类支持 MCP 的客户端）");
         text.AppendLine("   在 MCP 配置里加：");
         text.AppendLine("   { \"mcpServers\": { \"agentdesk\": { \"command\": \"" + Escape(McpPath) + "\" } } }");
-        text.AppendLine("   工具名以 agentdesk_ 开头：status / screenshot / windows / uia / uia_click / uia_set /");
+        text.AppendLine("   第一条先 agentdesk_who { name: \"你的产品名 · 这次干什么\" } 报名字：控制台顶栏和审计日志按它显示，");
+        text.AppendLine("   没报名字时点击 / 输入 / 启动这类动作会被拒（只读命令照常）。之后每条工具也能带 who 临时署名。");
+        text.AppendLine("   工具名以 agentdesk_ 开头：who / status / screenshot / windows / uia / uia_click / uia_set /");
         text.AppendLine("   wait_uia / annotated / ocr / find_click / click / drag / move / scroll / type / key /");
         text.AppendLine("   clipboard_read / clipboard_write / push_file / pull_file / launch / shell / ps / kill /");
         text.AppendLine("   job_run / job_list / job_output / job_cancel / display / window / capture_rect / diff /");

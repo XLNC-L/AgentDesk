@@ -144,6 +144,8 @@ internal static class Tools
             Prop("x", "integer", "左上 x"), Prop("y", "integer", "左上 y"),
             Prop("width", "integer", "宽"), Prop("height", "integer", "高"),
             Prop("path", "string", "另存路径")),
+        Def("agentdesk_who", "报上你是谁。控制台顶栏、审计日志、接管记录都按这个名字显示。第一次调用任何动作类工具之前先调一次；之后每条命令也可以带 who 参数单独指定。",
+            Prop("name", "string", "你的名字，例如「豆包 · 整理表格」。不传就只回当前被认成谁")),
         Def("agentdesk_ocr", "认屏幕上的字（Windows 自带 OCR，中文）。UIA 里拿不到控件的自绘界面（QQ NT、Electron、游戏面板、纯画布）就靠它：返回每行文字和桌面坐标，另给一张画了框的标注图。",
             Prop("window", "string", "只认这个窗口（标题包含即可）；不给就整个桌面。窗口越小越快越准"),
             Prop("pid", "integer", "按进程 id 认窗口：播放器、编辑器这类标题跟着内容变的时候用这个，比标题可靠"),
@@ -159,9 +161,25 @@ internal static class Tools
             Prop("clicks", "integer", "点几次，默认 1")),
     ];
 
-    public static (string Text, bool Failed) Run(string name, JsonElement arguments, string caller) => name switch
+    /// <summary>调用方在参数里自报的名字（<c>who</c>）。没传返回 null。</summary>
+    public static string? DeclaredWho(JsonElement arguments) => Str(arguments, "who")?.Trim();
+
+    /// <summary>
+    /// 这条工具是不是"要动手"的。只读的不拦——先看一眼状态还要先报名，太折腾；
+    /// 点击、输入、起程序、删进程这些才要求署名，免得事后审计里只剩"未知调用方"。
+    /// </summary>
+    public static bool NeedsSignature(string tool) => !ReadOnlyTools.Contains(tool);
+
+    private static readonly HashSet<string> ReadOnlyTools = new(StringComparer.Ordinal)
     {
-        "agentdesk_status" => Status(caller),
+        "agentdesk_status", "agentdesk_screenshot", "agentdesk_windows", "agentdesk_uia",
+        "agentdesk_ocr", "agentdesk_annotated", "agentdesk_capture_rect", "agentdesk_diff",
+        "agentdesk_wait", "agentdesk_audit", "agentdesk_who", "agentdesk_ps",
+        "agentdesk_clipboard_read", "agentdesk_job_list", "agentdesk_job_output",
+    };
+
+    public static (string Text, bool Failed) Run(string name, JsonElement arguments, string caller) => name switch
+    {        "agentdesk_status" => Status(caller),
         "agentdesk_screenshot" => Send(caller, Commands.AgentCapture, new
         {
             maxWidth = Int(arguments, "maxWidth") ?? 1280,
@@ -1017,6 +1035,14 @@ internal static class Tools
         {
             props[pair.Key] = pair.Value;
         }
+
+        // 每个工具都能顺手带一个「署名」。客户端不一定在 initialize 里老实报名字，
+        // 也常常认不出父进程链，带上 who 就能让控制台显示得更准。不传就当没说，不影响任何行为。
+        props["who"] = new Dictionary<string, object>
+        {
+            ["type"] = "string",
+            ["description"] = "署名：告诉控制台你是谁，例如「豆包 · 整理表格」。第一次带上就行，之后这个进程都沿用；认不出调用方时，控制台只会显示「MCP 客户端」。",
+        };
 
         return new Dictionary<string, object>
         {

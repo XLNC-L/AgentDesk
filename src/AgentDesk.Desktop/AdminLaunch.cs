@@ -72,7 +72,7 @@ internal static class AdminLaunch
         definition.Settings.DisallowStartIfOnBatteries = false;
         definition.Settings.StopIfGoingOnBatteries = false;
         definition.Settings.ExecutionTimeLimit = "PT0S";
-        definition.Settings.MultipleInstances = 3; // Parallel：重复触发不要再起一个
+        definition.Settings.MultipleInstances = 2; // IgnoreNew：重复触发直接忽略，绝不把正在跑的那个杀掉
 
         definition.Principal.UserId = account;
         definition.Principal.LogonType = 3; // InteractiveToken

@@ -353,6 +353,13 @@
                                                Text="整块区域都用画面盖住，比例对不上就裁掉多出来的边（固定比例关掉时是拉伸，不裁边但会变形）。需要先勾「固定比例」。" />
                                 </CheckBox.ToolTip>
                             </CheckBox>
+                            <CheckBox x:Name="ShotFolderCheck" Content="抓一帧后打开所在文件夹" Margin="0,10,0,0"
+                                      Checked="OnShotFolderChanged" Unchecked="OnShotFolderChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="默认开。开着时点「抓一帧」会把保存目录打开并选中那张图；关掉就只把路径写在下边状态行，不弹资源管理器窗口。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
                             <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
 
                             <TextBlock Text="省内存" FontWeight="SemiBold" Margin="0,0,0,6"
@@ -367,6 +374,22 @@
                                 <CheckBox.ToolTip>
                                     <TextBlock TextWrapping="Wrap" MaxWidth="300"
                                                Text="在托盘里待够一分钟就把画面控件整个关掉，实测内存从 412 MB 降到 306 MB。代价是从托盘回来要点一下、重连等一两秒。agent 在子会话里干活不受影响，后台照跑。" />
+                                </CheckBox.ToolTip>
+                            </CheckBox>
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
+                            <TextBlock Text="后台常驻" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}">
+                                <TextBlock.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="agent 要的是「随时能用」，而会话只能由控制台连出来。开着这一项，登录后控制台就以后台形态待命：不占桌面、不建会话，agent 一叫就建，你双击图标才看得到画面。" />
+                                </TextBlock.ToolTip>
+                            </TextBlock>
+                            <CheckBox x:Name="BackgroundCheck" Content="登录时自动在后台启动" Margin="0,2,0,0"
+                                      Checked="OnBackgroundCheckChanged" Unchecked="OnBackgroundCheckChanged">
+                                <CheckBox.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="默认关。勾上会建一个登录触发的计划任务（最高权限，不弹 UAC），开机登进来就有后台服务在待命；关掉窗口、注销会话都不影响它，只有你自己选「注销并关闭」才停。取消勾选会删掉任务，并问你一句要不要把正在跑的这个也关掉。勾了这一项就不用再勾下面的「永久管理员权限」，任务本身就是管理员的。" />
                                 </CheckBox.ToolTip>
                             </CheckBox>
                             <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />

@@ -33,6 +33,12 @@ public sealed class UiSettings
 
     public bool BadgeOn { get; set; } = true;
 
+    /// <summary>
+    /// 「抓一帧」存下来之后要不要顺手打开它所在目录并选中文件。默认开（原来的行为）；
+    /// 连着抓几十张时关掉，免得资源管理器窗口一直往脸上弹。
+    /// </summary>
+    public bool OpenShotFolder { get; set; } = true;
+
     /// <summary>画面固定 16:9：窗口怎么缩放都不变形，比例不对时用背景留边。</summary>
     public bool LockAspect { get; set; } = true;
 
@@ -70,6 +76,13 @@ public sealed class UiSettings
     /// 不再每次弹 UAC。默认关。关掉会把任务删掉。
     /// </summary>
     public bool AlwaysAdmin { get; set; }
+
+    /// <summary>
+    /// 登录时自动在后台启动：建一个登录触发的计划任务，把控制台以「后台常驻」形态拉起来
+    /// （窗口在屏幕外、托盘留图标、会话等 agent 第一条命令再建）。默认关。
+    /// 关掉开关会删任务，并问一句要不要把正在跑的这个也关掉。
+    /// </summary>
+    public bool BackgroundOnLogon { get; set; }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -128,6 +141,7 @@ public sealed class UiSettings
         AutoTakeover = AutoTakeover,
         AutoReleaseSeconds = AutoReleaseSeconds,
         BadgeOn = BadgeOn,
+        OpenShotFolder = OpenShotFolder,
         LockAspect = LockAspect,
         FillScreen = FillScreen,
         DesktopSize = DesktopSize,
@@ -135,6 +149,7 @@ public sealed class UiSettings
         CloseAction = CloseAction,
         ReleaseSurfaceOnTray = ReleaseSurfaceOnTray,
         AlwaysAdmin = AlwaysAdmin,
+        BackgroundOnLogon = BackgroundOnLogon,
     };
 
     public void CopyFrom(UiSettings other)
@@ -145,6 +160,7 @@ public sealed class UiSettings
         AutoTakeover = other.AutoTakeover;
         AutoReleaseSeconds = other.AutoReleaseSeconds;
         BadgeOn = other.BadgeOn;
+        OpenShotFolder = other.OpenShotFolder;
         LockAspect = other.LockAspect;
         FillScreen = other.FillScreen;
         DesktopSize = other.DesktopSize;
@@ -152,6 +168,7 @@ public sealed class UiSettings
         CloseAction = other.CloseAction;
         ReleaseSurfaceOnTray = other.ReleaseSurfaceOnTray;
         AlwaysAdmin = other.AlwaysAdmin;
+        BackgroundOnLogon = other.BackgroundOnLogon;
     }
 }
 

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using AgentDesk.Core.Contract;
 using AgentDesk.Session.Interop;
+using AgentDesk.Session.Launcher;
 using Microsoft.Win32;
 
 namespace AgentDesk.Session;
@@ -24,6 +25,7 @@ public sealed class EnvironmentProbe
         new("elevated", "管理员权限"),
         new("child-session-api", "系统版本支持"),
         new("child-sessions-enabled", "子会话能力"),
+        new("task-launch", "计划任务拉起"),
         new("termservice", "远程桌面服务"),
         new("rdp-host", "远程桌面主机开关"),
         new("edition", "系统版本"),
@@ -37,6 +39,7 @@ public sealed class EnvironmentProbe
         "elevated" => CheckElevated(),
         "child-session-api" => CheckChildSessionApi(),
         "child-sessions-enabled" => CheckChildSessionsEnabled(),
+        "task-launch" => CheckTaskLaunch(),
         "termservice" => CheckTermService(),
         "rdp-host" => CheckRdpHost(),
         "edition" => CheckEdition(),
@@ -139,6 +142,34 @@ public sealed class EnvironmentProbe
                 ? "这个开关是整机设置，Host 每次启动也会确保它处于开启状态。"
                 : "处理：在环境自检里点「修复」，Host 会调用 WTSEnableChildSessions(true)。",
             Fixable: !enabled);
+    }
+
+    /// <summary>
+    /// 计划任务拉起：真跑一遍"注册临时任务、立刻删掉"，不拉起任何进程。
+    /// <para>
+    /// 子会话建起来之后，Agent 要靠计划任务以指定会话身份启动；这一步被挡住时，
+    /// 会话照样能建、能登录，却停在「拉起后目标进程始终未出现」，日志里只留一句
+    /// 笼统的 COM E_FAIL。前面八项都查不到这里，所以单列一项。
+    /// </para>
+    /// </summary>
+    private static EnvironmentItemDto CheckTaskLaunch()
+    {
+        var ok = TaskLauncher.Probe(out var detail);
+
+        return new EnvironmentItemDto(
+            "task-launch",
+            ok ? "ok" : "blocked",
+            "计划任务拉起",
+            ok
+                ? "能注册临时计划任务（把 Agent 塞进子会话靠的就是它）"
+                : "注册临时计划任务失败：" + detail,
+            ok
+                ? "子会话建好之后，Agent 靠一个隐藏的临时计划任务以指定会话身份启动，确认成功就立刻删掉。"
+                  + "这项通过只代表注册接口可用，真正的拉起仍会在建会话之后回查进程。"
+                : "常见原因：安全软件的主动防御拦截了创建计划任务（360、火绒、企业管控等），或组策略禁止创建任务。"
+                  + "处理：把 AgentDesk 加入安全软件信任区，或在组策略里放开「任务计划程序」，改完点「再试一次」。"
+                  + "这项失败时的典型现象是：会话能建起来也能登录，但停在「拉起后目标进程始终未出现」。",
+            Fixable: false);
     }
 
     private static EnvironmentItemDto CheckTermService()

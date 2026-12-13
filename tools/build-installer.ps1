@@ -62,7 +62,9 @@ $iscc = @(
     'C:\Program Files\Inno Setup 7\ISCC.exe',
     'C:\Program Files (x86)\Inno Setup 7\ISCC.exe',
     'C:\Program Files\Inno Setup 6\ISCC.exe',
-    'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+    'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
+    "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw '找不到 ISCC.exe：先装 Inno Setup（https://jrsoftware.org/isdl.php）' }
 Ok "编译器 $iscc"

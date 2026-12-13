@@ -60,17 +60,89 @@ public sealed class TaskLauncher
         return taskName;
     }
 
+    /// <summary>探针子进程的启动参数。Host 收到这个参数时只跑一次注册就退出。</summary>
+    public const string ProbeArgument = "--probe-task";
+
     /// <summary>
-    /// 自检用：只做"注册一个临时任务、立刻删掉"，不拉起任何进程。
+    /// 自检用：起一个短命子进程去注册临时任务，只看它的退出码，不在本进程里碰 COM。
     /// <para>
-    /// 真实拉起时如果被安全软件或组策略挡住，抛出来的是一句笼统的
-    /// <c>HRESULT E_FAIL from a call to a COM component</c>，事后很难判断是环境问题还是代码问题。
-    /// 这项自检把同一条 COM 注册路径提前跑一遍，失败时就能直接把原因摆出来。
-    /// 注册时置为禁用状态，即便 finally 里删除失败留下残留，也不会被触发。
+    /// 必须放子进程里做。实测过一次：同样的 COM 序列在 Host 进程内执行时，Host 无声消失
+    /// （没有转储、没有事件日志、没有收尾日志），而独立进程跑同一段代码只是抛异常。
+    /// 安全软件拦截"创建计划任务"时经常是直接结束进程，放在 Host 里跑等于拿正在服务的那条命去试。
+    /// 子进程被杀，父进程照样能拿到非零退出码，那本身就是"被拦截"的确凿证据。
     /// </para>
     /// </summary>
-    /// <param name="detail">成功时的简述，失败时的原始异常消息。</param>
+    /// <param name="detail">成功时的简述，失败时的原因（含子进程退出码）。</param>
     public static bool Probe(out string detail)
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe))
+        {
+            detail = "取不到当前程序路径，无法启动探针子进程";
+            return false;
+        }
+
+        try
+        {
+            var info = new ProcessStartInfo(exe, ProbeArgument)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                WorkingDirectory = AppContext.BaseDirectory,
+            };
+
+            using var child = Process.Start(info);
+            if (child is null)
+            {
+                detail = "探针子进程没能启动";
+                return false;
+            }
+
+            if (!child.WaitForExit(15000))
+            {
+                try
+                {
+                    child.Kill(entireProcessTree: true);
+                }
+                catch (Exception)
+                {
+                    // 杀不掉就算了，结论仍然是超时。
+                }
+
+                detail = "探针子进程 15 秒没有返回（可能被安全软件挂起或正在等待人工确认）";
+                return false;
+            }
+
+            var output = (child.StandardOutput.ReadToEnd() + child.StandardError.ReadToEnd()).Trim();
+
+            if (child.ExitCode == 0)
+            {
+                detail = output.Length == 0 ? "临时任务注册成功" : output;
+                return true;
+            }
+
+            if (child.ExitCode == 2)
+            {
+                detail = output.Length == 0 ? "注册临时计划任务失败（没有返回原因）" : output;
+                return false;
+            }
+
+            // 不是约定的退出码：多半是被外部终止（访问冲突 0xC0000005、被安全软件结束等）。
+            detail = $"探针子进程异常结束（退出码 0x{child.ExitCode:X8}）"
+                     + (output.Length == 0 ? "，没有任何输出" : "：" + output);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            detail = "启动探针子进程失败：" + ex.GetBaseException().Message;
+            return false;
+        }
+    }
+
+    /// <summary>探针子进程的入口：只做一次"注册临时任务、立刻删掉"，用退出码回报结果。</summary>
+    public static int RunProbeWorker()
     {
         var taskName = "AgentDesk-Probe-" + Guid.NewGuid().ToString("N");
 
@@ -106,13 +178,16 @@ public sealed class TaskLauncher
 
             root.RegisterTaskDefinition(taskName, definition, 2, account, null, 3, null);
 
-            detail = "临时任务注册成功";
-            return true;
+            // 子进程没有自己的控制台，这三行是写给父进程的重定向管道。
+            Console.Out.WriteLine("临时任务注册成功");
+            Console.Out.Flush();
+            return 0;
         }
         catch (Exception ex)
         {
-            detail = ex.GetBaseException().Message;
-            return false;
+            Console.Out.WriteLine(ex.GetBaseException().Message);
+            Console.Out.Flush();
+            return 2;
         }
         finally
         {

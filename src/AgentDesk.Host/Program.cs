@@ -5,6 +5,7 @@ using AgentDesk.Host.Gateway;
 using AgentDesk.Host.Ipc;
 using AgentDesk.Session;
 using AgentDesk.Session.Interop;
+using AgentDesk.Session.Launcher;
 using AgentDesk.Session.Viewer;
 
 namespace AgentDesk.Host;
@@ -16,6 +17,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // 自检探针的子进程形态：在初始化日志、互斥体、任何服务之前就退出去。
+        // 这里只做一次计划任务注册，结果用退出码和标准输出回报给父进程。
+        if (args.Length > 0 && string.Equals(args[0], TaskLauncher.ProbeArgument, StringComparison.OrdinalIgnoreCase))
+        {
+            return TaskLauncher.RunProbeWorker();
+        }
+
         var local = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDesk");
         Logger.Init(Path.Combine(local, "logs", "host.log"));

@@ -1347,24 +1347,23 @@ internal sealed class IpcServer
 
     private string Invoke(string command, JsonElement arguments, string? caller)
     {
-        // 观看模式和人工接管都是"人在操作"，agent 一律不许动手。
+        // 只有人工接管期间才拦 agent。观看模式（_watchMode）只管挡本机键鼠——
+        // 那是控制台禁用 RDP 控件做到的，不该顺手把 agent 也冻住：
+        // 「人看着就让 AI 停手」是"接管"该管的事，不是"观看"。
         var humanUntil = Volatile.Read(ref _ownerUntilTicks);
         var humanOwned = humanUntil > DateTime.UtcNow.Ticks;
-        if ((_watchMode || humanOwned) && IsInputCommand(command))
+        if (humanOwned && IsInputCommand(command))
         {
             if (command is not Commands.AgentMove)
             {
-                _log("观看模式拒绝输入命令：" + command);
+                _log("人工接管拒绝输入命令：" + command);
             }
 
-            var message = humanOwned
-                ? $"人工正在操作，输入被拒绝。还剩 {Math.Max(1, (humanUntil - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerSecond)} 秒自动交回"
+            var message = $"人工正在操作，输入被拒绝。还剩 {Math.Max(1, (humanUntil - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerSecond)} 秒自动交回"
                   + (_ownerReason is null ? string.Empty : $"（原因：{_ownerReason}）")
                   + "。**先别继续发输入命令**：用 agentdesk-screenshot 或 agentdesk-cli windows 看一眼人在改什么，等他交回；"
                   + "确认人已经走开再拿回控制权：agentdesk-cli takeover --release（MCP 工具：agentdesk_takeover release=true）。"
-                  + "人在操作期间交还回执会给出他改了什么、动了多久。"
-                : "观看模式已开启：输入命令被拒绝（这是只看不动的状态，防止误操作）。"
-                  + "人工接管期间本来就是这样的；要交回给 agent 操作，先关掉观看模式：agentdesk-cli watch --off（MCP：agentdesk_watch enabled=false）。";
+                  + "人在操作期间交还回执会给出他改了什么、动了多久。";
             return JsonSerializer.Serialize(new ResponseDto(false, message), JsonOptions);
         }
 

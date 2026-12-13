@@ -1036,7 +1036,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // ConnectToChildSession 把子会话真建出来，等是等不来的。
         var live = status.State is "Running" or "Launching" or "Ready" or "WaitingForSession" or "Connecting";
 
-        if (status.State == "Failed")
+        // agent 发过 start、但当时没会话：Host 把请求写进 status，由控制台替它把会话建出来。
+        // 子会话只能由带 mstscax 的控制台建（ConnectToChildSession），Host 自己没法从 IPC 里开。
+        // 这个判断必须放在 Failed 分支前面：会话一旦丢失，状态就停在 Failed，
+        // 如果先 return，下面接管重建那段永远走不到，界面会死锁在「会话启动失败」，点「再试一次」也没反应。
+        var pendingStart = status.StartRequestedAtUnixMs > 0
+            && status.StartRequestedAtUnixMs != _autoStartStamp
+            && !_paused
+            && _elevated
+            && !_startingUp;
+
+        if (status.State == "Failed" && !pendingStart)
         {
             SetDot(RedDot);
             if (!_paused)
@@ -1049,13 +1059,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
-        // agent 发过 start 但当时没会话：Host 把请求写进 status，这里替它把会话建出来。
-        // 子会话只能由带 mstscax 的控制台建（ConnectToChildSession），Host 自己没法从 IPC 里开。
-        if (status.StartRequestedAtUnixMs > 0
-            && status.StartRequestedAtUnixMs != _autoStartStamp
-            && !_paused
-            && _elevated
-            && !_startingUp)
+        if (pendingStart)
         {
             _autoStartStamp = status.StartRequestedAtUnixMs;
 
@@ -1207,7 +1211,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
 
             HideOverlay();
-            ActionText.Text = _watchMode ? "观看模式：画面只读，键鼠进不去子会话" : "画面已连通，可以直接在画面里操作";
+            ActionText.Text = _watchMode ? "观看模式：键鼠进不去子会话（AI 照常操作）" : "画面已连通，可以直接在画面里操作";
         }
         else
         {
@@ -1786,7 +1790,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _watchMode = next;
             ApplyWatchUi();
             UpdateBadge();
-            ActionText.Text = next ? "观看模式已开启：画面只读，键鼠不会进子会话" : "观看模式已关闭：可以直接操作子会话";
+            ActionText.Text = next ? "观看模式已开启：鼠标键盘不会进子会话，AI 照常操作" : "观看模式已关闭：可以直接操作子会话";
         }
         catch (Exception ex)
         {
@@ -1903,7 +1907,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         var show = _badgeOn && _lastState is "Running" or "Launching";
         WatchBadge.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        BadgeText.Text = _watchMode ? "观看中 · 只读" : "可接管";
+        BadgeText.Text = _watchMode ? "观看中 · 键鼠屏蔽" : "可接管";
     }
 
     private void OnPauseClick(object sender, RoutedEventArgs e)
@@ -2490,7 +2494,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         try
         {
-            var path = AgentDesk.Core.Contract.PromptText.McpPath.Replace("\\", "\\\\");
+            var mcp = AgentDesk.Core.Contract.PromptText.McpPath;
+            if (!System.IO.File.Exists(mcp))
+            {
+                ActionText.Text = "没找到 agentdesk-mcp.exe：先构建 AgentDesk.Mcp，或把 MCP 放到控制台同目录";
+                return;
+            }
+
+            var path = mcp.Replace("\\", "\\\\");
             var json = "{\n  \"mcpServers\": {\n    \"agentdesk\": {\n      \"command\": \"" + path + "\"\n    }\n  }\n}";
             System.Windows.Clipboard.SetText(json);
             ActionText.Text = "MCP 配置已复制：贴进 MCP 客户端的配置文件";

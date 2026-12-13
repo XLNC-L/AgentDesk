@@ -102,11 +102,25 @@ internal sealed class RdpSurface : IDisposable
             return;
         }
 
-        var advanced = Get(ocx, "AdvancedSettings7") ?? Get(ocx, "AdvancedSettings2");
-        if (advanced is not null)
+        // SmartSizing 挂在 AdvancedSettings2 上。以前这里优先用 AdvancedSettings7，
+        // 而 7 上并没有这个属性，Set 又是静默吞异常的，结果就是日志写着
+        // "自适应缩放已打开"，画面上依旧是 1:1 裁剪 + 滚动条。
+        // 两个都写一遍，再回读一次，把真实生效值打进日志。
+        var report = new List<string>();
+        foreach (var name in new[] { "AdvancedSettings2", "AdvancedSettings7" })
         {
+            var advanced = Get(ocx, name);
+            if (advanced is null)
+            {
+                report.Add($"{name}=不存在");
+                continue;
+            }
+
             Set(advanced, "SmartSizing", enabled);
+            report.Add($"{name}.SmartSizing={Get(advanced, "SmartSizing")?.ToString() ?? "读不到"}");
         }
+
+        App.Log($"SmartSizing 设为 {enabled}：{string.Join("；", report)}");
     }
 
     /// <summary>

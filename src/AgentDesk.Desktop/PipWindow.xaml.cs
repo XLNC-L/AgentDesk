@@ -55,14 +55,40 @@ public partial class PipWindow : Window
 
     public void ShowAgain()
     {
-        Show();
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        // 两个都实测过：窗口状态明明可见、坐标也在屏内，人却看不见。
+        // 一是首帧合成被 DWM 吞掉（Show 完立刻 Activate，布局还没跑完）；
+        // 二是被别的置顶窗口压到后面（Windows 的置顶是"最后设置的那个在上"）。
+        // 抖动一次 Topmost 能强制重新参与 Z 序合成，比只调 Activate 可靠。
+        Topmost = false;
+        Topmost = true;
+
         Activate();
+
         if (!_timer.IsEnabled)
         {
             _timer.Start();
         }
 
         PlaceBottomRightIfOffScreen();
+
+        // 这个窗口以前出过"任务视图里有、屏幕上看不见"的问题：位置、可见性、DWM 遮蔽全都正常，
+        // 但 WPF 走 AllowsTransparency 提交的分层位图是全透明的。现在已改成普通不透明窗口。
+        // 再出问题先看这行日志里的坐标是不是落在屏幕外。
+        App.Log($"画中画已显示：{Left},{Top} {ActualWidth}x{ActualHeight} 可见={IsVisible} 激活={IsActive}");
+
+        // 首帧真正布局完再校正一次：Show 的瞬间 ActualWidth 还是 0，
+        // 这时候算出来的位置虽然是常量 480/300，但控件层可能尚未挂上，
+        // 留一次延迟校正兜底。
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            PlaceBottomRightIfOffScreen();
+            App.Log($"画中画布局后：{Left},{Top} {ActualWidth}x{ActualHeight} 状态={WindowState} 置顶={Topmost}");
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     /// <summary>主窗口轮询到的状态顺手同步过来：谁在操作、会话还在不在。</summary>

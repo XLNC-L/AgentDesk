@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         Title="AgentDesk 画中画"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStyle="None" Background="#0A0A0A"
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
         Width="480" Height="300"
         WindowStartupLocation="Manual" SnapsToDevicePixels="True">

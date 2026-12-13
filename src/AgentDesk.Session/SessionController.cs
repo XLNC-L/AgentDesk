@@ -76,15 +76,27 @@ public sealed class SessionController
             _log($"既有会话进程数={processes.Count}");
             _log($"检测到已有子会话 {existing}：状态 {state}，进程 {processes.Count} 个");
 
-            var owner = ResidualSessionPolicy.Detect(processes);
-            if (owner != ResidualOwner.Unknown)
+            // 系统会一直记着上一次的子会话 id，哪怕那个会话早就注销掉了。
+            // 以前这里只看"有没有 id"，于是把空壳（状态 Unknown、0 个进程）当成活会话复用：
+            // RDP 连一个不存在的会话，Windows 现场新建一个，登录界面于是又要人重新输账号，
+            // 而 B 端把 Agent 拉进那个空壳 id 必然失败。现场记录：读到 3（Unknown/0 进程），
+            // 实际登录进的是新开的 4。
+            if (ChildSessionApi.IsGone(existing))
             {
-                LastError = ResidualSessionPolicy.Describe(owner, existing);
-                Transition(SessionState.Failed);
-                throw new InvalidOperationException(LastError);
+                _log($"系统记录的子会话 {existing} 已不存在（状态 {state}），忽略，等控制台新建");
             }
+            else
+            {
+                var owner = ResidualSessionPolicy.Detect(processes);
+                if (owner != ResidualOwner.Unknown)
+                {
+                    LastError = ResidualSessionPolicy.Describe(owner, existing);
+                    Transition(SessionState.Failed);
+                    throw new InvalidOperationException(LastError);
+                }
 
-            _log($"复用已有子会话 {existing}");
+                _log($"复用已有子会话 {existing}");
+            }
         }
 
         // 画面和连接都归控制台，Host 只等"会话出现"再往里拉起 Agent。
@@ -94,7 +106,7 @@ public sealed class SessionController
         var deadline = DateTime.Now + TimeSpan.FromSeconds(120);
         while (DateTime.Now < deadline)
         {
-            if (ChildSessionApi.TryGetId(out var id) && id != 0)
+            if (ChildSessionApi.TryGetId(out var id) && id != 0 && !ChildSessionApi.IsGone(id))
             {
                 ChildSessionId = id;
                 break;

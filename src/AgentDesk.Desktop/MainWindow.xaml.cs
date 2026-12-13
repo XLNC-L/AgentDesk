@@ -191,6 +191,47 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     /// <summary>
+    /// 扔掉当前的 RDP 控件（不碰会话本身）。重连前必须走这条路：
+    /// 控件实例经历过一次 258 之后就再也连不上了，只有换一个新实例才行。
+    /// </summary>
+    private void DropSurface()
+    {
+        if (_surface is null)
+        {
+            return;
+        }
+
+        var surface = _surface;
+        _surface = null;
+        try
+        {
+            surface.ConnectFailed -= OnSurfaceConnectFailed;
+        }
+        catch
+        {
+            // 解绑失败不影响后面重建。
+        }
+
+        try
+        {
+            SurfaceSlot.Children.Remove(surface.Host);
+        }
+        catch
+        {
+            // 已经不在树上了就算了。
+        }
+
+        try
+        {
+            surface.Dispose();
+        }
+        catch
+        {
+            // 释放失败不影响新建。
+        }
+    }
+
+    /// <summary>
     /// 连接半路断了（16 秒的 TCP 超时、被别的客户端顶掉）：不能再让界面一直转圈，
     /// 得把原因摆出来、给一个「再试一次」。断线原因在后台线程给，这里切回 UI 线程。
     /// </summary>
@@ -1525,10 +1566,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // 断开状态隔一会儿才重试一次，避免抖动式重连。
         // 连不上时逐次拉长间隔（6 → 12 → 24 → 30 秒封顶）：等凭据框的那段时间里，
         // 每 6 秒硬连一次都会抛一个异常，日志和界面都被刷得看不出真问题。
-        var retrySeconds = Math.Min(30, 6 * (1 << Math.Min(_connectFailures, 2)));
+        var retrySeconds = _connectFailures <= 0 ? 6 : Math.Min(30, 10 + _connectFailures * 5);
         if (_lastConnectAttempt != DateTime.MinValue && (DateTime.Now - _lastConnectAttempt).TotalSeconds < retrySeconds)
         {
             return;
+        }
+
+        // 258（没有远程桌面客户端访问许可证）这类失败会把 RDP 控件实例的内部连接状态弄脏：
+        // 现场规律很稳定——控制台启动后第一次连接必成，之后同一个进程里所有重连都报 258。
+        // 靠退避等待解决不了，唯一稳的路子是把控件整个扔掉重建，等于把客户端状态清零。
+        if (_connectFailures > 0 && _surface is not null)
+        {
+            App.Log($"重连前重建 RDP 控件（累计失败 {_connectFailures} 次）");
+            DropSurface();
         }
 
         EnsureSurface();
@@ -1545,6 +1595,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             var (connectW, connectH) = App.Settings.AdaptiveScale
                 ? FixedDesktopSize ?? (1920, 1080)
                 : (1920, 1080);
+
+            // 存过子会话密码就自动登录，不用每次在画面上手输。
+            _surface.Password = App.Settings.SessionPassword;
 
             var ok = _surface.Connect(connectW, connectH, out var error);
             _connectRequested = ok;
@@ -2466,6 +2519,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         AlwaysAdminCheck.IsChecked = App.Settings.AlwaysAdmin;
         // 以"系统里真有这个任务"为准：任务被人删了、被组策略清了，这里就不该还显示勾着。
         BackgroundCheck.IsChecked = App.Settings.BackgroundOnLogon && BackgroundLaunch.IsInstalled();
+        SessionPasswordBox.Password = App.Settings.SessionPassword;
         SyncSurfaceOptionStates();
 
         SettingsPane.Visibility = Visibility.Visible;
@@ -2878,6 +2932,22 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // 停手秒数可能还没离开输入框（直接点保存），这里再收一次。
         CommitAutoReleaseSeconds();
         _autoTakeover = App.Settings.AutoTakeover;
+
+        // 密码框平时不往外读，只在保存这一刻取一次；变了就顺手喂给当前控件，
+        // 下次重连直接生效，不用再关一次程序。
+        var password = SessionPasswordBox.Password;
+        if (!string.Equals(password, App.Settings.SessionPassword, StringComparison.Ordinal))
+        {
+            App.Settings.SessionPassword = password;
+            if (_surface is not null)
+            {
+                _surface.Password = password;
+            }
+
+            App.Log(string.IsNullOrEmpty(password)
+                ? "已清除子会话密码，以后连接会弹凭据框"
+                : "已保存子会话密码（DPAPI 加密），下次连接自动登录");
+        }
 
         App.Settings.Save();
         CloseSettings();

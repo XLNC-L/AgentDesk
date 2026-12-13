@@ -12,6 +12,20 @@ public sealed class UiSettings
     /// <summary>system / dark / light。</summary>
     public string Theme { get; set; } = "system";
 
+    /// <summary>
+    /// 子会话的登录密码，DPAPI 加密后的 base64（见 <see cref="Secret"/>）。
+    /// 存着它，画面重连时就能自动登录，不用每次手输；留空就还是弹凭据框。
+    /// </summary>
+    public string SessionPasswordCipher { get; set; } = string.Empty;
+
+    /// <summary>明文密码的读写口，落盘走加密字段。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string SessionPassword
+    {
+        get => Secret.Unprotect(SessionPasswordCipher);
+        set => SessionPasswordCipher = Secret.Protect(value);
+    }
+
     /// <summary>工具条按钮上要不要显示图标（有人嫌图标粗糙就关掉）。</summary>
     public bool ShowIcons { get; set; } = true;
 
@@ -136,6 +150,7 @@ public sealed class UiSettings
     public UiSettings Clone() => new()
     {
         Theme = Theme,
+        SessionPasswordCipher = SessionPasswordCipher,
         ShowIcons = ShowIcons,
         IconOnly = IconOnly,
         AutoTakeover = AutoTakeover,
@@ -155,6 +170,7 @@ public sealed class UiSettings
     public void CopyFrom(UiSettings other)
     {
         Theme = other.Theme;
+        SessionPasswordCipher = other.SessionPasswordCipher;
         ShowIcons = other.ShowIcons;
         IconOnly = other.IconOnly;
         AutoTakeover = other.AutoTakeover;

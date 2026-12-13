@@ -45,6 +45,10 @@ internal static class Program
         // 混在桌面上碍事。启动后盯 60 秒，认准那个框关掉，别的不动。
         LogonDialogSweeper.Start();
 
+        // 子会话空闲几分钟就会被锁屏，锁上之后抓屏和点击全废（BitBlt 错误码 0）。
+        // 这条线程常驻，只为压住锁屏，不做别的。
+        IdleGuard.Start();
+
         var endpoint = WaitEndpoint(TimeSpan.FromSeconds(90));
         if (endpoint is null)
         {

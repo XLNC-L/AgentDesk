@@ -411,6 +411,22 @@
 
                             <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
 
+                            <TextBlock Text="子会话登录" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}">
+                                <TextBlock.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="子会话一锁屏，画面就抓不到也点不动，只能注销重开。在这里存一次密码，以后每次连接都由控件自己登录进去。" />
+                                </TextBlock.ToolTip>
+                            </TextBlock>
+                            <PasswordBox x:Name="SessionPasswordBox" Margin="0,0,0,6"
+                                         ToolTip="留空则每次连接弹凭据框手输" />
+                            <TextBlock TextWrapping="Wrap" Margin="0,0,0,2"
+                                       Style="{StaticResource CaptionText}"
+                                       Foreground="{DynamicResource AdTextSecondary}"
+                                       Text="密码用 Windows DPAPI 加密后存在本机，换用户或换机器都解不开。系统密码改过之后要回来重新填。" />
+
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
                             <TextBlock Text="AI 接入" FontWeight="SemiBold" Margin="0,0,0,6"
                                        Foreground="{DynamicResource AdTextPrimary}">
                                 <TextBlock.ToolTip>

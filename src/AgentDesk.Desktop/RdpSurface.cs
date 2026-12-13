@@ -70,6 +70,12 @@ internal sealed class RdpSurface : IDisposable
 
     public bool IsConnected => State == 1;
 
+    /// <summary>
+    /// 子会话的登录密码（明文，只在内存里过一手，落盘由 <see cref="UiSettings"/> 做 DPAPI 加密）。
+    /// 给了密码就不弹凭据框、连上直接进桌面；不给就退回原来的"预填用户名 + 弹框"。
+    /// </summary>
+    public string? Password { get; set; }
+
     /// <summary>观看模式下把控件禁掉，鼠标键盘就不会再落到子会话里。</summary>
     public void SetInputEnabled(bool enabled)
     {
@@ -506,9 +512,14 @@ internal sealed class RdpSurface : IDisposable
             // 密码留空交给用户自己输——他只管粘密码，不用猜账号。
             PreFillCredentials(ocx);
 
+            // 有存好的密码就自己送上去，连上直接进桌面；没有才弹框让人输。
+            // 这一步必须在 Connect 之前——控件一旦开始连，凭据就定死了。
+            var hasPassword = ApplyPassword(ocx);
+
             // 没有可用凭据时必须让我们看见那个框：默认行为是客户端自己拿当前令牌去试，
             // 试不通就把状态打回 0，界面上只剩一句「正在连接画面…」，人完全不知道要干什么。
-            Set(ocx, "PromptForCredentials", true);
+            // 有密码就不弹了：弹出来反而挡住自动登录，人还得手动点掉。
+            Set(ocx, "PromptForCredentials", !hasPassword);
 
             // 这一句是关键：不填服务器地址，直接连到本用户的子会话。
             var flag = (object)true;
@@ -639,6 +650,52 @@ internal sealed class RdpSurface : IDisposable
         {
             App.Log("预填用户名失败：" + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 把保存的子会话密码送进 RDP 控件。mstscax 收密码的路子有好几条
+    /// （顶层 ClearTextPassword、AdvancedSettings2/7、NonScriptable），
+    /// 不同版本认的对象不一样，所以都试一遍，写进去一处就够。
+    /// </summary>
+    private bool ApplyPassword(object ocx)
+    {
+        if (string.IsNullOrWhiteSpace(Password))
+        {
+            return false;
+        }
+
+        var written = 0;
+        object?[] targets =
+        {
+            ocx,
+            Get(ocx, "AdvancedSettings2"),
+            Get(ocx, "AdvancedSettings7"),
+            Get(ocx, "NonScriptable"),
+        };
+
+        foreach (var target in targets)
+        {
+            if (target is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                target.GetType().InvokeMember(
+                    "ClearTextPassword", BindingFlags.SetProperty, null, target, new object[] { Password });
+                written++;
+            }
+            catch
+            {
+                // 这个对象不认 ClearTextPassword，换下一个。
+            }
+        }
+
+        App.Log(written > 0
+            ? $"已带上保存的子会话密码（写入 {written} 处），这次不弹凭据框"
+            : "保存的密码没能写进控件，退回弹凭据框手输");
+        return written > 0;
     }
 
     public void Disconnect()

@@ -34,6 +34,21 @@ internal sealed class TrayIcon : IDisposable
     /// <summary>菜单打开那一刻的前台窗口，用来判断"前台被别人拿走了"。</summary>
     private IntPtr _openForeground;
 
+    /// <summary>
+    /// WinForms 的 NotifyIcon 不接受外部查询"图标还在不在"，
+    /// 但 Shell_NotifyIconGetRect 需要 (窗口句柄, uID) 这一对，只能从内部字段取。
+    /// 字段名在 .NET Framework 里是 <c>window</c> / <c>id</c>，.NET 8 里带了前缀（<c>_window</c> / <c>_id</c>），
+    /// 所以按类型找、不按名字死磕；找不到就退化成不探测，不影响图标本身。
+    /// </summary>
+    private static readonly System.Reflection.FieldInfo? WindowField = typeof(System.Windows.Forms.NotifyIcon)
+        .GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+        .FirstOrDefault(f => typeof(System.Windows.Forms.NativeWindow).IsAssignableFrom(f.FieldType));
+
+    private static readonly System.Reflection.FieldInfo? IdField = typeof(System.Windows.Forms.NotifyIcon)
+        .GetFields(System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+        .FirstOrDefault(f => (f.FieldType == typeof(uint) || f.FieldType == typeof(int))
+            && f.Name.Contains("id", StringComparison.OrdinalIgnoreCase));
+
     private bool _disposed;
 
     /// <summary>单击图标：回到主界面（专注模式下就是退出专注）。</summary>
@@ -91,6 +106,89 @@ internal sealed class TrayIcon : IDisposable
         _menu.Opened += (_, _) => _watch.Start();
         _menu.Closed += (_, _) => _watch.Stop();
         _watch.Tick += (_, _) => WatchOutsideClick();
+
+        BackgroundLog.Write("托盘图标已创建 · " + Describe());
+    }
+
+    /// <summary>托盘图标的登记坐标，写日志和探测都用它。</summary>
+    internal string Describe()
+    {
+        var icon = NotifyHandle;
+        return $"句柄=0x{icon.ToInt64():X} id={NotifyId} 屏={System.Windows.Forms.SystemInformation.MonitorCount}";
+    }
+
+    /// <summary>托盘图标挂在哪个消息窗口上；拿不到返回 0。</summary>
+    internal IntPtr NotifyHandle
+    {
+        get
+        {
+            try
+            {
+                return WindowField?.GetValue(_icon) is System.Windows.Forms.NativeWindow window
+                    ? window.Handle
+                    : IntPtr.Zero;
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        }
+    }
+
+    /// <summary>托盘图标在这块窗口里的 uID；拿不到返回 0。</summary>
+    internal int NotifyId
+    {
+        get
+        {
+            try
+            {
+                return IdField?.GetValue(_icon) switch
+                {
+                    uint u => (int)u,
+                    int i => i,
+                    _ => 0,
+                };
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+    }
+
+    /// <summary>图标真的可见着吗。WinForms 的 Visible 只表示"我打算显示"，不代表系统收下了。</summary>
+    internal bool Visible
+    {
+        get
+        {
+            try
+            {
+                return _icon.Visible;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 重新登记一次图标。Explorer 重启或图标被系统清掉之后，靠它把图标捞回来。
+    /// 先关再开：WinForms 在 Visible 已经为 true 时再赋 true 是空操作，不会重新发 NIM_ADD。
+    /// </summary>
+    internal bool ReAdd()
+    {
+        try
+        {
+            _icon.Visible = false;
+            _icon.Visible = true;
+            return _icon.Visible;
+        }
+        catch (Exception ex)
+        {
+            BackgroundLog.Write("托盘重建失败 · " + ex.GetType().Name + "：" + ex.Message);
+            return false;
+        }
     }
 
     private static MenuItem Item(string header, Action action)
@@ -400,5 +498,7 @@ internal sealed class TrayIcon : IDisposable
         _menu.IsOpen = false;
         _icon.Visible = false;
         _icon.Dispose();
+
+        BackgroundLog.Write("托盘图标已销毁 · 主动 Dispose");
     }
 }

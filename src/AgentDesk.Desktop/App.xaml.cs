@@ -17,6 +17,8 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        BackgroundLog.Write("控制台启动 · 参数=" + (e.Args.Length == 0 ? "(无)" : string.Join(" ", e.Args)));
+
         DispatcherUnhandledException += OnUnhandled;
         AppDomain.CurrentDomain.UnhandledException += (_, args) => Log("未处理异常：" + args.ExceptionObject);
 
@@ -154,6 +156,12 @@ public partial class App : System.Windows.Application
 
     /// <summary>用户已经选了「退出并注销分身」，窗口正在拆：这之后再出错只落盘，别再弹窗拦着进程退出。</summary>
     internal static bool Exiting;
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        BackgroundLog.Write("控制台退出 · 退出码=" + e.ApplicationExitCode);
+        base.OnExit(e);
+    }
 
     private void OnUnhandled(object? sender, DispatcherUnhandledExceptionEventArgs e)
     {

@@ -53,6 +53,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private StatusDto? _lastStatus;
     private PipWindow? _pip;
     private TrayIcon? _tray;
+
+    /// <summary>托盘看护：定时探测图标还在不在，丢了就捞回来并记账。</summary>
+    private TrayWatchdog? _trayWatch;
     private bool _trayBalloonShown;
     private DateTime _lastConnectAttempt = DateTime.MinValue;
     private int _settleToken;
@@ -139,6 +142,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _tray.ExitRequested += QuitFromTray;
         _tray.SetStatus("空闲", "待命");
 
+        // 图标建好立刻接管：之后的每一秒它是不是还在，都有人盯着。
+        _trayWatch = new TrayWatchdog(_tray);
+
         // 有人又双击了一次 exe：那个进程已经在喊"把老窗口亮出来"，这里负责真的亮。
         SingleInstance.Activated += () =>
         {
@@ -169,6 +175,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 _pip.Close();
                 _pip = null;
             }
+
+            _trayWatch?.Dispose();
+            _trayWatch = null;
 
             _tray?.Dispose();
             _tray = null;
@@ -2102,7 +2111,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     /// <summary>托盘单击 / 菜单「打开主界面」：从托盘（或专注模式）回到主界面。</summary>
-    private void RestoreFromTray() => ExitFocusMode();
+    private void RestoreFromTray()
+    {
+        BackgroundLog.Write("托盘点击 · 回到主界面");
+        ExitFocusMode();
+    }
 
     /// <summary>托盘菜单「退出」：这是明确要退，不再问。</summary>
     /// <summary>
@@ -2111,6 +2124,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private void QuitFromTray()
     {
+        BackgroundLog.Write("托盘菜单 · 点了退出（注销分身并关控制台）");
         _askingClose = true;
         Dispatcher.InvokeAsync(async () =>
         {
@@ -2139,6 +2153,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>把控制台收进托盘：任务栏、屏幕都腾出来，后台照跑，操作不打断。</summary>
     private void HideToTray(string note)
     {
+        BackgroundLog.Write("收进托盘 · " + note);
+
         if (_pip is { IsVisible: true })
         {
             _pip.Hide();
@@ -2306,6 +2322,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     internal async void EnterBackgroundMode()
     {
         _backgroundMode = true;
+        BackgroundLog.Write("进入后台常驻 · 窗口摆到屏幕外，只留托盘");
 
         // Show() 之后窗口还没被摆位，Left/Top 可能是 NaN——那样记下来的是个空值，
         // 回头叫回窗口就只能算出个离屏坐标（实测停在 -21845）。这里按工作区居中兜个底。

@@ -53,6 +53,7 @@ foreach ($p in $projects) {
 Copy-Item (Join-Path $repo 'installer\README.txt') "$stage\README.txt" -Force
 Copy-Item (Join-Path $repo 'CHANGELOG.md') "$stage\CHANGELOG.md" -Force
 if (Test-Path (Join-Path $repo 'LICENSE')) { Copy-Item (Join-Path $repo 'LICENSE') "$stage\LICENSE" -Force }
+Copy-Item (Join-Path $repo 'installer\revert-rules.ps1') "$stage\revert-rules.ps1" -Force
 $count = (Get-ChildItem "$stage\app" -Recurse -File).Count
 Ok "app $count 个文件"
 

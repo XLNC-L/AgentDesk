@@ -248,6 +248,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                   + "关掉它再点「再试一次」；一直不行就注销会话重新开一个。"
                 : "点「再试一次」重连；还不行就点右上角齿轮里的「注销会话」，让它重新建一个。";
 
+            // 258 是客户端许可层的问题，等多久都不会好，只有把许可缓存清掉重新协商才有救。
+            // 第一次失败先让它自然重试（可能是偶发），连续两次还报 258 才动手，别每次抖动都去写注册表。
+            if (reason.Contains("258") && _connectFailures >= 2)
+            {
+                var cleared = LicenseCache.TryClear(out var note);
+                App.Log($"258 兜底（第 {_connectFailures} 次失败）：{note}");
+                if (cleared)
+                {
+                    hint = "已经清掉这台机器的远程桌面许可缓存，下一次重连会重新协商许可。\n"
+                           + "点「再试一次」；一般一次就能连上，还不行就注销会话重开一个。";
+                }
+            }
+
             // 顺手查一下"到底是谁占着"。只报出来，不在界面上替人下手：
             // 占用方可能是别人正在用的程序，杀不杀由人决定（CLI 的 occupant --kick 才动手）。
             var action = "再试一次";
@@ -1021,6 +1034,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>「画面上有人动，但没 agent 可接管」这条日志只写一次，别按键刷屏。</summary>
     private bool _autoTakeoverSkippedLogged;
 
+    /// <summary>已经用托盘气球提示过的外部调用方。同一个名字只提示一次，别让人每轮都被弹。</summary>
+    private string? _notifiedClient;
+
     private void ApplyStatus(StatusDto status)
     {
         _lastState = status.State;
@@ -1028,6 +1044,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _lastStatus = status;
         _startingUp = false;
         _pip?.UpdateStatus(status);
+
+        // 外部 agent 工具接手的第一次要说一声：用户没点任何东西，鼠标却在自己动，会以为中病毒了。
+        NotifyClientIfNew(status);
 
         // Agent 卡死后 Host 正在自愈（或刚自愈完）。文案不在这里抢着写：
         // 先照常把画面和按钮状态刷完，最后再盖上去，免得恢复期间把别的刷新挡住。
@@ -1045,6 +1064,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
         StatusText.Text = $"后台服务在线 · {connectedSession} · {StateText(status.State)}";
         _tray?.SetStatus(SubtitleText.Text, $"{connectedSession} · {StateText(status.State)}");
+
+        // 画中画得有会话才有画面。注销之后还让人点，就会顺手建一个新会话，
+        // 看着像"注销没生效"；托盘菜单和顶栏那个按钮一起跟着走。
+        var pipAvailable = PipAvailable(status);
+        _tray?.SetPipEnabled(pipAvailable);
+        PipButton.IsEnabled = pipAvailable;
 
         if (_watchMode != status.WatchMode && !_busyWithClick)
         {
@@ -1296,6 +1321,38 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>把 IPC 命令翻成人话：这行字是给人看的，不是给日志看的。文案在 Core 里，命令行工具共用。</summary>
     private static string DescribeCommand(string command) => CommandText.Describe(command);
+
+    /// <summary>
+    /// 有外部 agent 工具第一次接手时，托盘弹一句：谁在调用、不想要它动手怎么办。
+    /// <para>
+    /// 同一个名字只提示一次，否则控制台每秒轮询一次 status，会弹成刷屏。
+    /// 只认两分钟内的记录：程序刚启动时 status 里带的是上一次运行留下的旧名字，那个不该弹。
+    /// 用户自己（命令行 --client）也算外部调用方，一样提示，避免"我明明没动它却在动"。
+    /// </para>
+    /// </summary>
+    private void NotifyClientIfNew(StatusDto status)
+    {
+        var name = status.ClientName;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        var at = status.ClientAtUnixMs;
+        if (at <= 0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - at > 120_000)
+        {
+            return;
+        }
+
+        if (string.Equals(name, _notifiedClient, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _notifiedClient = name;
+        _tray?.Balloon("有 Agent 在操作这个分身", name + " 正在调用 AgentDesk。不想要它接着动手就点托盘图标回来接管。");
+        App.Log($"外部调用方接入：{name}（已弹托盘提示）");
+    }
 
     /// <summary>
     /// 顶部那行"谁在干活"。有外部 agent 接入（它带了自己的 client 名）就报它的名字，
@@ -2004,9 +2061,24 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         EnterFocusMode();
     }
 
+    /// <summary>
+    /// 画中画有没有东西可看：得有一个真在跑的会话。注销 / 空闲 / 失败时都没有，
+    /// 这时候点它只会顺带把新会话建起来，用户会以为注销没生效。
+    /// </summary>
+    private static bool PipAvailable(StatusDto? status) =>
+        status is { ChildSessionId: > 0 }
+        && status.State is not ("Idle" or "LoggedOff" or "Failed");
+
     /// <summary>进专注模式：只留小窗，主窗口（和任务栏图标）一起收掉。托盘的「专注模式」走同一条路。</summary>
     private void EnterFocusMode()
     {
+        // 兜底：托盘菜单和按钮都已经变灰了，这里再拦一道，防的是状态还没轮询过来的那几百毫秒。
+        if (!PipAvailable(_lastStatus))
+        {
+            ActionText.Text = "还没有分身会话，画中画没有画面可看";
+            return;
+        }
+
         if (_pip is null)
         {
             _pip = new PipWindow(this);
@@ -2240,8 +2312,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         var area = SystemParameters.WorkArea;
         var width = double.IsNaN(Width) || Width <= 0 ? (ActualWidth > 0 ? ActualWidth : 1300) : Width;
         var height = double.IsNaN(Height) || Height <= 0 ? (ActualHeight > 0 ? ActualHeight : 830) : Height;
-        _backgroundLeft = double.IsNaN(Left) ? area.Left + Math.Max(0, (area.Width - width) / 2) : Left;
-        _backgroundTop = double.IsNaN(Top) ? area.Top + Math.Max(0, (area.Height - height) / 2) : Top;
+        // 后台常驻时 App 会在 Show 之前就把窗口摆到 -32000，所以「已经在屏幕外」也要按工作区居中算，
+        // 否则回头点托盘叫回来，窗口会停在一个看不见的地方。
+        _backgroundLeft = double.IsNaN(Left) || Left < -30000 ? area.Left + Math.Max(0, (area.Width - width) / 2) : Left;
+        _backgroundTop = double.IsNaN(Top) || Top < -30000 ? area.Top + Math.Max(0, (area.Height - height) / 2) : Top;
 
         MoveOffscreen("后台常驻：agent 随时可用");
         _tray?.SetStatus("后台常驻", "等 agent 的命令");
@@ -2266,6 +2340,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             App.Log("后台常驻：拉起后台服务失败：" + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 护栏在上一次启动里拦下了一个误启动的副本：事情已经处理完，不需要任何操作，
+    /// 所以在底部状态条留一句就够，不弹模态框——弹了反而像出了故障。
+    /// </summary>
+    internal void ShowGuardNotice()
+    {
+        ActionText.Text = "已自动拦下一次误启动，不影响使用";
     }
 
     /// <summary>把窗口挪到屏幕外：看着像关了，其实布局和画面连接都还在。</summary>
@@ -2521,6 +2604,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         BackgroundCheck.IsChecked = App.Settings.BackgroundOnLogon && BackgroundLaunch.IsInstalled();
         SessionPasswordBox.Password = App.Settings.SessionPassword;
         SyncSurfaceOptionStates();
+        RefreshRuleTargets();
 
         SettingsPane.Visibility = Visibility.Visible;
         EnvPane.Visibility = Visibility.Collapsed;
@@ -2565,6 +2649,196 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             ActionText.Text = "复制失败：" + ex.Message;
         }
+    }
+
+    // ── Agent 规则文件：写入 / 一键还原 ─────────────────────────────
+
+    /// <summary>列表里每行的状态文字，写完 / 还原完要回来改它。</summary>
+    private readonly Dictionary<string, TextBlock> _ruleStatus = new();
+
+    /// <summary>重建规则文件列表：一行一个文件，带状态和移除按钮。</summary>
+    private void RefreshRuleTargets()
+    {
+        RuleTargetList.Children.Clear();
+        _ruleStatus.Clear();
+
+        var targets = App.Settings.RuleTargets;
+        RuleEmptyHint.Visibility = targets.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var path in targets.ToList())
+        {
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            var name = new TextBlock
+            {
+                Text = Path.GetFileName(path),
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = path,
+            };
+            name.SetResourceReference(TextBlock.ForegroundProperty, "AdTextPrimary");
+
+            var state = new TextBlock
+            {
+                Text = File.Exists(path) ? "还没写入" : "文件不见了",
+                FontSize = 11,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = path,
+            };
+            state.SetResourceReference(TextBlock.ForegroundProperty, "AdTextSecondary");
+
+            info.Children.Add(name);
+            info.Children.Add(state);
+            Grid.SetColumn(info, 0);
+            row.Children.Add(info);
+
+            var remove = new UiButton
+            {
+                Content = "移除",
+                Padding = new Thickness(10, 2, 10, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            remove.Click += (_, _) =>
+            {
+                App.Settings.RuleTargets.Remove(path);
+                App.Settings.Save();
+                RefreshRuleTargets();
+                ActionText.Text = "已从列表移除；文件里写进去的内容还在，要撤点「一键还原」";
+            };
+            Grid.SetColumn(remove, 1);
+            row.Children.Add(remove);
+
+            RuleTargetList.Children.Add(row);
+            _ruleStatus[path] = state;
+        }
+    }
+
+    /// <summary>选规则文件。只收本机已有文件，不做自动扫描——各家把规则放哪儿没个准。</summary>
+    private void OnRuleAddClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择要接入的 agent 规则文件",
+            Filter = "规则文件|*.md;*.mdc;*.txt;*.cursorrules;*.instructions|所有文件|*.*",
+            Multiselect = true,
+            CheckFileExists = true,
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        var added = 0;
+        foreach (var path in dialog.FileNames)
+        {
+            if (App.Settings.RuleTargets.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            App.Settings.RuleTargets.Add(path);
+            added++;
+        }
+
+        App.Settings.Save();
+        RefreshRuleTargets();
+        ActionText.Text = added > 0
+            ? $"已添加 {added} 个文件，点「写入全部」生效"
+            : "这些文件已经在列表里了";
+    }
+
+    /// <summary>逐个写入。一个文件失败不影响其余文件。</summary>
+    private async void OnRuleApplyAllClick(object sender, RoutedEventArgs e)
+    {
+        var targets = App.Settings.RuleTargets.ToList();
+        if (targets.Count == 0)
+        {
+            ActionText.Text = "先选一个规则文件";
+            return;
+        }
+
+        var ok = 0;
+        var problems = new List<string>();
+        foreach (var path in targets)
+        {
+            var good = RuleWriter.TryApply(path, out var message);
+            if (good)
+            {
+                ok++;
+            }
+            else
+            {
+                problems.Add(Path.GetFileName(path) + "：" + message);
+            }
+
+            if (_ruleStatus.TryGetValue(path, out var state))
+            {
+                state.Text = (good ? "已写入 · " : "失败 · ") + message;
+            }
+
+            await Task.Yield();
+        }
+
+        ActionText.Text = problems.Count == 0
+            ? $"写入完成：{ok} 个文件"
+            : $"写入 {ok} 个，{problems.Count} 个没成功——" + problems[0];
+    }
+
+    /// <summary>一键还原：把每个文件里的受管段落整段删掉，成功的从列表摘掉。</summary>
+    private async void OnRuleRevertAllClick(object sender, RoutedEventArgs e)
+    {
+        var targets = App.Settings.RuleTargets.ToList();
+        if (targets.Count == 0)
+        {
+            ActionText.Text = "列表是空的，没有要还原的文件";
+            return;
+        }
+
+        var confirmed = await ShowModalAsync("把所有文件里的 AgentDesk 段落撤掉？",
+            "只删两端标记之间的那一段，文件里其他内容一个字不动。还原之后列表也会清空。",
+            "还原", "取消", SymbolRegular.ArrowUndo24);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        var ok = 0;
+        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var firstProblem = string.Empty;
+
+        foreach (var path in targets)
+        {
+            var good = RuleWriter.TryRevert(path, out var message);
+            if (good)
+            {
+                ok++;
+            }
+            else
+            {
+                failed.Add(path);
+                firstProblem = firstProblem.Length == 0 ? Path.GetFileName(path) + "：" + message : firstProblem;
+            }
+
+            if (_ruleStatus.TryGetValue(path, out var state))
+            {
+                state.Text = (good ? "已还原 · " : "还原失败 · ") + message;
+            }
+
+            await Task.Yield();
+        }
+
+        // 还原成功的从列表摘掉；失败的留着，好让人知道哪个还得手工收拾。
+        App.Settings.RuleTargets.RemoveAll(path => !failed.Contains(path));
+        App.Settings.Save();
+        RefreshRuleTargets();
+
+        ActionText.Text = failed.Count == 0
+            ? $"已还原 {ok} 个文件"
+            : $"还原 {ok} 个，{failed.Count} 个没成功——" + firstProblem;
     }
 
     private static async Task FlashCopyAsync(System.Windows.Controls.ContentControl button, string text)
@@ -2991,6 +3265,24 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 BackgroundLaunch.Install(exe!);
                 App.Log($"已建后台常驻任务 {BackgroundLaunch.TaskName}（{exe}）");
                 ActionText.Text = "后台常驻已开：下次登录起自动待命";
+
+                // 两个登录任务不能并存：一次登录会把两个控制台都拉起来，后起的那个敲一下门，
+                // 就把已经在后台的这个叫回前台——界面自己跳出来，后台常驻等于没做成。
+                // 后台任务本身已经是最高权限，那个前台任务留着纯属添乱，顺手清掉。
+                if (AdminLaunch.IsInstalled())
+                {
+                    try
+                    {
+                        AdminLaunch.Uninstall();
+                        App.Settings.AlwaysAdmin = false;
+                        AlwaysAdminCheck.IsChecked = false;
+                        App.Log($"已删掉重复的开机任务 {AdminLaunch.TaskName}（和后台常驻二选一）");
+                    }
+                    catch (Exception ex)
+                    {
+                        App.Log("删重复的开机任务失败：" + ex.GetBaseException().Message);
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -3066,6 +3358,28 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         var want = App.Settings.AlwaysAdmin;
         var installed = AdminLaunch.IsInstalled();
+
+        // 后台常驻开着的时候这个开关没有意义：登录拉起的就是管理员身份的后台实例。
+        // 两个登录任务并存会把界面弹到脸上，所以这里直接把设置归位，不弹错、也不留任务。
+        if (want && BackgroundLaunch.IsInstalled())
+        {
+            App.Settings.AlwaysAdmin = false;
+            AlwaysAdminCheck.IsChecked = false;
+            if (installed)
+            {
+                try
+                {
+                    AdminLaunch.Uninstall();
+                    App.Log($"后台常驻顶着，已删开机任务 {AdminLaunch.TaskName}（二选一）");
+                }
+                catch (Exception ex)
+                {
+                    App.Log("删重复开机任务失败：" + ex.GetBaseException().Message);
+                }
+            }
+
+            return true;
+        }
 
         if (want == installed)
         {
@@ -3389,6 +3703,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 ActionText.Text = "会话已注销，画面已断开";
                 StatusText.Text = "后台服务在线 · 无子会话 · 已注销";
                 SetDot(AmberDot);
+
+                // 当场把画中画入口关掉，不等下一轮轮询：这段时间点它会把新会话建出来。
+                _tray?.SetPipEnabled(false);
+                PipButton.IsEnabled = false;
 
                 // 不等下一次轮询：注销是用户亲手点的，卡片必须当场换掉。
                 ShowOverlay("桌面分身已注销",

@@ -21,6 +21,16 @@ public partial class App : System.Windows.Application
         AppDomain.CurrentDomain.UnhandledException += (_, args) => Log("未处理异常：" + args.ExceptionObject);
 
         Settings = UiSettings.Load();
+
+        // 控制台只能在用户自己的桌面上跑。落进分身会话会把那个会话占住，RDP 连不进来只得另建，
+        // Agent 和画面从此分家（现场：Agent 在会话 5、画面在会话 7，抓屏全部 BitBlt 失败）。
+        // 顺带清理跨会话的重复实例——Local\ 互斥按会话隔离，挡不住别的会话里的那一份。
+        if (!SessionGuard.EnsureOnUserDesktop())
+        {
+            Shutdown();
+            return;
+        }
+
         ApplyTheme();
 
         // 「永久管理员权限」开着：这次要是被普通权限拉起来的（双击 exe、从托盘还原等），
@@ -62,12 +72,37 @@ public partial class App : System.Windows.Application
 
         // 权限不再另开一扇窗挡在前面：主窗口照常出来，缺权限的提示在窗口里讲。
         // 这样有权限的人看到的就是正常界面，一次都不用多点。
+        // 后台常驻要判断得早：Show 之前就得把窗口摆到屏幕外，否则开机时窗口会在眼前闪一下。
+        var background = e.Args.Any(arg => string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase));
+
         var window = new MainWindow();
         MainWindow = window;
+
+        if (background)
+        {
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -32000;
+            window.Top = -32000;
+            window.ShowInTaskbar = false;
+        }
+
         window.Show();
 
+        // 上一次在分身会话里被拦下的提示，出界面之后再说，免得人以为点了没反应。
+        var notice = SessionGuard.TakeNotice();
+        if (notice is not null)
+        {
+            Log("会话护栏提示：" + notice.Replace("\n", " "));
+            // 这是"上一次已经被处理掉了、这次不需要做任何操作"的事，弹模态框只会让人以为出了故障。
+            // 状态条留一句就够，细节在 desktop.log 里。
+            if (!background)
+            {
+                window.ShowGuardNotice();
+            }
+        }
+
         // 后台常驻：窗口直接搬到屏幕外，托盘留图标，会话等 agent 第一条命令再建。
-        if (e.Args.Any(arg => string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase)))
+        if (background)
         {
             window.EnterBackgroundMode();
         }

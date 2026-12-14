@@ -450,6 +450,37 @@
                                     </ui:Button.ToolTip>
                                 </ui:Button>
                             </WrapPanel>
+
+                            <Border Height="1" Margin="0,14" Background="{DynamicResource ControlElevationBorderBrush}" />
+
+                            <TextBlock Text="Agent 规则文件" FontWeight="SemiBold" Margin="0,0,0,6"
+                                       Foreground="{DynamicResource AdTextPrimary}">
+                                <TextBlock.ToolTip>
+                                    <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                               Text="把接入规则写进 agent 自己的规则文件（CLAUDE.md、.cursorrules、AGENTS.md 等），它下次开会话就知道该走 AgentDesk。只动两端标记之间的内容，文件其余部分一个字不改。" />
+                                </TextBlock.ToolTip>
+                            </TextBlock>
+
+                            <StackPanel x:Name="RuleTargetList" Margin="0,0,0,6" />
+
+                            <TextBlock x:Name="RuleEmptyHint" TextWrapping="Wrap" Margin="0,0,0,6"
+                                       Style="{StaticResource CaptionText}"
+                                       Foreground="{DynamicResource AdTextSecondary}"
+                                       Text="还没有添加文件。选一个 agent 的规则文件，写入之后它就会按 AgentDesk 的方式操作这台电脑。" />
+
+                            <WrapPanel>
+                                <ui:Button Style="{StaticResource AdAnimButton}" Content="选择文件…"
+                                           Margin="0,0,8,6" Click="OnRuleAddClick" />
+                                <ui:Button Style="{StaticResource AdAnimButtonAccent}" Content="写入全部"
+                                           Margin="0,0,8,6" Click="OnRuleApplyAllClick" />
+                                <ui:Button Style="{StaticResource AdAnimButton}" Content="一键还原"
+                                           Margin="0,0,0,6" Click="OnRuleRevertAllClick">
+                                    <ui:Button.ToolTip>
+                                        <TextBlock TextWrapping="Wrap" MaxWidth="300"
+                                                   Text="把所有已添加文件里的 AgentDesk 段落整段删掉，恢复成没接入过的样子；文件其余内容不受影响，列表也会一起清空。" />
+                                    </ui:Button.ToolTip>
+                                </ui:Button>
+                            </WrapPanel>
                         </StackPanel>
                     </ScrollViewer>
 

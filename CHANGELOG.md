@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-14
+
+### Added
+
+- **Agent 规则文件接入**：设置页新增「Agent 规则文件」组，手动选择 CLAUDE.md、.cursorrules、AGENTS.md 这类文件，一键写入 AgentDesk 的接入说明。写入内容夹在 `<!-- agentdesk:begin -->` 和 `<!-- agentdesk:end -->` 之间，重写只替换这一段，文件里其他地方一个字不动；编码（UTF-8 / UTF-8 BOM / UTF-16）、换行（CRLF / LF）、末尾换行都按原样保留，写回走临时文件原子替换
+- 「一键还原」：把所有文件里的 AgentDesk 段落撤掉，撤完压掉多余空行。标记只有一半、或顺序反了，直接报错不动文件
+- 卸载时自动还原这些规则文件，不用手动清理
+
+### Changed
+
+- **安装默认个人模式**：装到 `%LOCALAPPDATA%`，不再弹「为所有用户 / 仅为我」的选择框，也不再弹 UAC。要给所有用户装用 `setup.exe /ALLUSERS`
+- 换行风格按文件里第一个换行符判定，写回时不再把整份文件统一成一种换行
+
+### Fixed
+
+- **卸载残留**：补上计划任务（`AgentDesk-Background`、`AgentDesk-Launch-*`）、`HKCU\Software\AgentDesk` 注册表项、PATH 条目的清理；个人数据（日志、会话记录、界面配置）按用户选择保留
+- **UTF-16 规则文件还原失效**：原来用 AnsiString 按 ASCII 搜标记，UTF-16 文件里标记是双字节编码，搜不到就漏掉。改为由随包的 `revert-rules.ps1` 按编码解码后处理
+- 规则还原后文件尾部多出空行
+
 ## [0.1.8] - 2026-12-14
 
 ### Fixed

@@ -144,6 +144,28 @@ public static class ChildSessionApi
         return names;
     }
 
+    /// <summary>
+    /// 这是个空壳会话吗：还挂在 WTS 里，但桌面早拆了。
+    /// <para>
+    /// 典型现场：日志断开后没注销干净，会话停在 Disconnected，里面只剩 csrss 和
+    /// DefenderSessionHelper，dwm 已经不在了。这种会话 RDP 连进去只会撞到登录界面，
+    /// 而被 <c>WTSGetChildSessionId</c> 读到时又会被当成"已有会话"复用，Agent 永远进不去。
+    /// 正常会话一定有 dwm.exe，用这个当判据。
+    /// </para>
+    /// </summary>
+    public static bool IsEmptyShell(uint sessionId)
+    {
+        var state = GetStateName(sessionId);
+        if (state is "Unknown" or "Down" or "Reset" or "Listen")
+        {
+            // 这些状态本来就算已经没了，交给 IsGone 处理。
+            return false;
+        }
+
+        var names = GetProcessNames(sessionId);
+        return !names.Contains("dwm", StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>子会话里是否已经有桌面外壳（登录完成的标志）。</summary>
     public static bool HasShell(uint sessionId)
     {

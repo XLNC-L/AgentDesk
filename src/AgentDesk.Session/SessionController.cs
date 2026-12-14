@@ -85,6 +85,22 @@ public sealed class SessionController
             {
                 _log($"系统记录的子会话 {existing} 已不存在（状态 {state}），忽略，等控制台新建");
             }
+            else if (ChildSessionApi.IsEmptyShell(existing))
+            {
+                // 断连后没注销干净的骨架会话：dwm 已经没了，RDP 连进去只会撞登录界面，
+                // 而被 WTSGetChildSessionId 读到时又会被当成"已有会话"复用，Agent 永远进不去。
+                _log($"系统记录的子会话 {existing} 是空壳（状态 {state}，进程 {processes.Count} 个，没有 dwm），注销它");
+                ChildSessionApi.Logoff(existing);
+
+                for (var wait = 0; wait < 50 && !ChildSessionApi.IsGone(existing); wait++)
+                {
+                    await Task.Delay(200).ConfigureAwait(true);
+                }
+
+                _log(ChildSessionApi.IsGone(existing)
+                    ? $"空壳会话 {existing} 已清理"
+                    : $"空壳会话 {existing} 清理超时，继续往下走");
+            }
             else
             {
                 var owner = ResidualSessionPolicy.Detect(processes);
@@ -223,6 +239,29 @@ public sealed class SessionController
         ChildSessionMarker.Clear();
         InputBlocked = false;
         Transition(SessionState.LoggedOff);
+    }
+
+    /// <summary>
+    /// 系统报的子会话号变了（旧的被注销、控制台另建了一个）：把 Agent 挪进新会话。
+    /// <para>
+    /// 不挪的后果今天现场见过：Agent 留在会话 5 干活，人看到的却是会话 7 的画面，
+    /// 抓屏全是 BitBlt 错误码 0，界面上还写着"Agent 运行中"。两边一旦分家，所有操作都是空的。
+    /// </para>
+    /// </summary>
+    public async Task<bool> RetargetAsync(uint sessionId)
+    {
+        if (sessionId == 0 || string.IsNullOrEmpty(_options.TargetPath))
+        {
+            return false;
+        }
+
+        _log($"子会话改判：{ChildSessionId} → {sessionId}，把 Agent 挪过去");
+        ChildSessionId = sessionId;
+        ChildSessionMarker.Write(sessionId);
+        InputBlocked = true;
+
+        await LaunchAsync().ConfigureAwait(true);
+        return State == SessionState.Running;
     }
 
     /// <summary>

@@ -96,6 +96,7 @@ internal static class Program
         var lastAgentRevive = DateTime.MinValue;
         var lastSessionState = string.Empty;
         var lastRecover = DateTime.MinValue;
+        var lastRetarget = DateTime.MinValue;
         var guard = new System.Windows.Forms.Timer { Interval = 3000 };
         guard.Tick += async (_, _) =>
         {
@@ -128,6 +129,30 @@ internal static class Program
             if (!ChildSessionApi.TryGetId(out var sessionId))
             {
                 controller.MarkLost("子会话已不存在（可能被注销或 RDP 连接已断开）");
+                return;
+            }
+
+            // 子会话换了人：系统报的 id 和 Host 记录的不一致，说明旧会话被注销、控制台另建了一个。
+            // 这时 Agent 还留在旧会话里——人看新会话的画面、Agent 在旧会话里点，两边全是空操作。
+            // 按系统为准把 Agent 挪过去，这是"自愈"里最要紧的一条。
+            if (controller.ChildSessionId != 0
+                && sessionId != controller.ChildSessionId
+                && DateTime.Now - lastRetarget > TimeSpan.FromSeconds(15))
+            {
+                lastRetarget = DateTime.Now;
+                Logger.Write($"系统子会话 {sessionId} 与记录 {controller.ChildSessionId} 不一致，把 Agent 挪过去");
+                try
+                {
+                    if (!await controller.RetargetAsync(sessionId))
+                    {
+                        Logger.Write("改判后 Agent 没起来，等下一轮再看");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Write("改判失败：" + ex.GetBaseException().Message);
+                }
+
                 return;
             }
 

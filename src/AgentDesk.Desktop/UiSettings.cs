@@ -76,9 +76,10 @@ public sealed class UiSettings
     public bool AdaptiveScale { get; set; } = true;
 
     /// <summary>
-    /// 关窗口时怎么办：ask 每次问一句、tray 收进右下角托盘让 agent 继续跑、exit 直接退出不问。
+    /// 关窗口时怎么办：tray 收进右下角托盘让 agent 继续跑（默认）、ask 每次问一句、exit 直接退出不问。
+    /// 默认收托盘是因为这套东西的价值就在后台常驻——顺手点个 × 把后台带走，agent 就再也接不上了。
     /// </summary>
-    public string CloseAction { get; set; } = "ask";
+    public string CloseAction { get; set; } = "tray";
 
     // ── 省内存：默认关。目前只有一条真有用的：托盘待久了把画面控件释放掉。──
 
@@ -97,6 +98,12 @@ public sealed class UiSettings
     /// 关掉开关会删任务，并问一句要不要把正在跑的这个也关掉。
     /// </summary>
     public bool BackgroundOnLogon { get; set; }
+
+    /// <summary>
+    /// 已经接管的第三方规则文件（CLAUDE.md、.cursorrules、AGENTS.md 之类）。
+    /// 只记路径：正文写在文件自己的受管段落里，这里不留副本，免得两边对不上。
+    /// </summary>
+    public List<string> RuleTargets { get; set; } = new();
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -140,6 +147,13 @@ public sealed class UiSettings
             }
 
             File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOptions));
+
+            // 卸载器不解析 JSON，只认这份纯文本清单：每行一个规则文件路径。
+            // 卸载时按它把写进别人文件里的 AgentDesk 段落撤掉，不留尾巴。
+            if (!string.IsNullOrEmpty(directory))
+            {
+                File.WriteAllLines(Path.Combine(directory, "rules-targets.txt"), RuleTargets);
+            }
         }
         catch (Exception ex)
         {
@@ -165,6 +179,7 @@ public sealed class UiSettings
         ReleaseSurfaceOnTray = ReleaseSurfaceOnTray,
         AlwaysAdmin = AlwaysAdmin,
         BackgroundOnLogon = BackgroundOnLogon,
+        RuleTargets = new List<string>(RuleTargets),
     };
 
     public void CopyFrom(UiSettings other)
@@ -185,6 +200,7 @@ public sealed class UiSettings
         ReleaseSurfaceOnTray = other.ReleaseSurfaceOnTray;
         AlwaysAdmin = other.AlwaysAdmin;
         BackgroundOnLogon = other.BackgroundOnLogon;
+        RuleTargets = new List<string>(other.RuleTargets);
     }
 }
 

@@ -22,6 +22,9 @@ internal sealed class TrayIcon : IDisposable
     private readonly ContextMenu _menu;
     private readonly MenuItem _statusItem;
 
+    /// <summary>「专注模式」那一项：没有会话时要置灰，否则点一下会顺手把新会话建出来。</summary>
+    private readonly MenuItem _pipItem;
+
     /// <summary>菜单打开期间盯着鼠标按键，点在菜单外面就收掉。</summary>
     private readonly System.Windows.Threading.DispatcherTimer _watch = new()
     {
@@ -78,7 +81,8 @@ internal sealed class TrayIcon : IDisposable
         _menu.SetResourceReference(Control.BackgroundProperty, "AdCardBackground");
 
         _menu.Items.Add(Item("打开主界面", () => OpenRequested?.Invoke()));
-        _menu.Items.Add(Item("专注模式（小窗）", () => FocusRequested?.Invoke()));
+        _pipItem = Item("专注模式（小窗）", () => FocusRequested?.Invoke());
+        _menu.Items.Add(_pipItem);
         _menu.Items.Add(new Separator());
         _menu.Items.Add(_statusItem);
         _menu.Items.Add(new Separator());
@@ -89,11 +93,26 @@ internal sealed class TrayIcon : IDisposable
         _watch.Tick += (_, _) => WatchOutsideClick();
     }
 
-    private static object Item(string header, Action action)
+    private static MenuItem Item(string header, Action action)
     {
         var item = new MenuItem { Header = header };
         item.Click += (_, _) => action();
         return item;
+    }
+
+    /// <summary>
+    /// 「专注模式」跟着会话状态开关。注销之后点它只会顺手把新会话建出来，
+    /// 用户看到的是"我明明注销了，怎么又冒出来一个"——所以没会话就置灰。
+    /// </summary>
+    public void SetPipEnabled(bool enabled, string? reason = null)
+    {
+        if (_pipItem.IsEnabled == enabled)
+        {
+            return;
+        }
+
+        _pipItem.IsEnabled = enabled;
+        _pipItem.ToolTip = enabled ? null : reason ?? "还没有分身会话，没有画面可看";
     }
 
     /// <summary>主窗口收起来的时候给一句提示，只给一次。</summary>

@@ -29,8 +29,10 @@ DefaultDirName={localappdata}\AgentDesk
 DefaultGroupName=AgentDesk
 DisableProgramGroupPage=yes
 DisableDirPage=no
-PrivilegesRequired=admin
-PrivilegesRequiredOverridesAllowed=dialog
+; 默认个人安装：装到 %LOCALAPPDATA%，不弹权限对话框、不弹 UAC。
+; 确实要给所有用户装，用 setup.exe /ALLUSERS（会请求提权）。
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=commandline
 OutputDir=..\dist
 OutputBaseFilename=AgentDesk-{#MyAppVersion}-setup
 SetupIconFile=..\src\AgentDesk.Desktop\Assets\AgentDesk.ico
@@ -58,6 +60,7 @@ Source: "{#StageDir}\app\*"; DestDir: "{app}\app"; Flags: ignoreversion recurses
 Source: "{#StageDir}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#StageDir}\revert-rules.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\AgentDesk"; Filename: "{app}\app\{#MyAppExeName}"; WorkingDir: "{app}\app"; IconFilename: "{app}\app\{#MyAppExeName}"
@@ -163,6 +166,44 @@ end;
 var
   RemoveUserData: Boolean;
 
+procedure RevertRuleFiles;
+var
+  ListPath, ScriptPath: string;
+  ResultCode: Integer;
+begin
+  ListPath := ExpandConstant('{app}\rules-targets.txt');
+  if not FileExists(ListPath) then exit;
+
+  ScriptPath := ExpandConstant('{app}\revert-rules.ps1');
+  if not FileExists(ScriptPath) then exit;
+
+  // 交给随包安装的 revert-rules.ps1 做：Pascal 的 AnsiString 只能按 ASCII 找标记，
+  // UTF-16 文件里标记是双字节编码，会漏掉；切割后的空行清理也要跟程序端一致。
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '" -List "' + ListPath + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+procedure DeleteScheduledTasks;
+var
+  ResultCode: Integer;
+begin
+  // 登录任务：不删的话，卸载完下次开机会尝试拉起一个已经不存在的程序。
+  Exec(ExpandConstant('{sys}\schtasks.exe'),
+    '/Delete /TN "AgentDesk-Background" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  // AgentDesk-Launch-<hash>：每建一个子会话就临时注册一个，名字带随机 hash，只能按前缀扫。
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -Command "Get-ScheduledTask -TaskName ''AgentDesk-*'' ' +
+    '-ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+procedure DeleteAppRegistry;
+begin
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\AgentDesk');
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   RemoveUserData := False;
@@ -174,14 +215,24 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     // 顺序讲究：向导的"确定要卸载吗"在这一步之前已经问过了，
-    // 所以"要不要连运行数据一起删"放在这里问，不会抢在确认卸载前面。
+    // 所以"要不要连个人数据一起删"放在这里问，不会抢在确认卸载前面。
     if not UninstallSilent then
     begin
-      if MsgBox('是否同时删除运行数据（日志、抓屏、会话记录、界面配置）？' + #13#10 +
-                '选择“否”只删程序，这些文件保留。', mbConfirmation, MB_YESNO) = IDYES then
+      if MsgBox('要不要连个人数据一起删掉？' + #13#10 + #13#10 +
+                '会删：日志、截图、会话记录、界面配置、保存的登录密码。' + #13#10 +
+                '选「否」：只卸程序，这些留在 ' + ExpandConstant('{app}') + '。' + #13#10 + #13#10 +
+                '计划任务、注册表项、PATH 条目，以及写进 agent 规则文件里的 AgentDesk 段落，' +
+                '不管选哪个都会清掉。',
+                mbConfirmation, MB_YESNO) = IDYES then
         RemoveUserData := True;
     end;
+
     KillRunningProcesses;
+
+    // 下面这些是"程序留下的痕迹"，不算个人数据：留着会让下次开机跑一个不存在的程序。
+    RevertRuleFiles;
+    DeleteScheduledTasks;
+    DeleteAppRegistry;
     RemoveFromUserPath;
   end;
   if (CurUninstallStep = usPostUninstall) and RemoveUserData then
@@ -189,7 +240,10 @@ begin
     DelTree(ExpandConstant('{app}\logs'), True, True, True);
     DelTree(ExpandConstant('{app}\shots'), True, True, True);
     DelTree(ExpandConstant('{app}\agent'), True, True, True);
+    DelTree(ExpandConstant('{app}\backup'), True, True, True);
     DeleteFile(ExpandConstant('{app}\ui.json'));
+    DeleteFile(ExpandConstant('{app}\rules-targets.txt'));
+    DeleteFile(ExpandConstant('{app}\mcp-caller.txt'));
     DeleteFile(ExpandConstant('{app}\agent.endpoint'));
     DeleteFile(ExpandConstant('{app}\host.endpoint'));
     DeleteFile(ExpandConstant('{app}\http.endpoint'));

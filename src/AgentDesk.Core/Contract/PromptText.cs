@@ -107,6 +107,7 @@ public static class PromptText
         text.AppendLine("- 目标窗口不在前台时 find --click 会拒点，加 --auto-activate 让它先切过去重认；");
         text.AppendLine("  窗口标题会随内容变（播放器、编辑器）时用 --pid 而不是 --window。");
         text.AppendLine("- 多个 agent 共用这台机器时先 lease --ttl 120，干久了 renew，干完 release；只读命令不用租。");
+        text.AppendLine("- 任务完成后保存结果，确认无人接管、没有其他人使用或未完成作业，主动用 agentdesk_logoff {allowDangerous:true} 或 logoff --allow-dangerous 注销本次唤起的分身。用户要求保留时除外。");
         text.AppendLine("- 注销会话、退出后台服务、执行脚本默认被拒，确实要做加 --allow-dangerous。");
         text.AppendLine("- 密码、验证码用 type --secret，正文不会进审计日志。");
         text.AppendLine("- 返回 ok=false 时 message 已写清原因和下一步，照着做，别反复重试同一条。");

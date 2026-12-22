@@ -2,13 +2,9 @@
 
 `agentdesk-mcp.exe` 是个 stdio 的 MCP 服务器，把 AgentDesk 的动作包成工具。Claude Code、Cursor、Claude Desktop 之类支持 MCP 的客户端都能接。
 
-## 装
+## 安装
 
-```powershell
-.\tools\install-cli.ps1
-```
-
-顺手会装到 `%LOCALAPPDATA%\AgentDesk\bin\agentdesk-mcp.exe`（和命令行工具同一个目录）。
+使用 [Windows 安装器](https://github.com/XLNC-L/AgentDesk/releases/latest) 时，MCP 服务端位于安装目录的 `app` 文件夹。升级后重新连接客户端，刷新工具列表。若使用源码仓库的 `tools/install-cli.ps1` 单独安装，程序位于 `%LOCALAPPDATA%\AgentDesk\bin`。
 
 ## 配
 
@@ -18,7 +14,7 @@
 {
   "mcpServers": {
     "agentdesk": {
-      "command": "C:\\Users\\<你>\\AppData\\Local\\AgentDesk\\bin\\agentdesk-mcp.exe"
+      "command": "C:\\Users\\<你>\\AppData\\Local\\AgentDesk\\app\\agentdesk-mcp.exe"
     }
   }
 }
@@ -35,15 +31,16 @@
 }
 ```
 
-不设就用「MCP 客户端」。
+未配置名字时会尝试自动识别。也可以用 `agentdesk_who` 署名。
 
 ## 工具
 
-38 个，名字都以 `agentdesk_` 开头（2026-12-05 真机 `tools/list` 核对；比上一版多 `agentdesk_lease`）。
+v0.1.10 提供 40 个工具。后台待命时先查询状态，截图或列窗口会唤起分身。任务完成后先保存结果，确认没有人接管、其他使用者或未完成作业，再调用 `agentdesk_logoff`，参数为 `{"allowDangerous":true}`。注销会关闭分身程序，保留 Host。用户要求保留分身时请勿注销。
 
 | 工具 | 干什么 |
 | --- | --- |
-| `agentdesk_status` | 会话在不在、谁在操作、控制权归谁、有没有排队 |
+| `agentdesk_status` | 只查询状态，不唤起分身 |
+| `agentdesk_logoff` | 注销分身并收起画中画，需要显式传入 `allowDangerous: true` |
 | `agentdesk_screenshot` | 截图，回路径和尺寸（默认缩到 1280 宽） |
 | `agentdesk_windows` | 顶层窗口清单 |
 | `agentdesk_uia` | 控件树：类型、名字、矩形、可用动作 |
@@ -73,7 +70,7 @@
 | `agentdesk_wait_uia` | 等某个控件出现 / 消失 / 变可用 |
 | `agentdesk_pull_file` | 把子会话里的文件取到本机 |
 | `agentdesk_window` | 单个窗口的操作：移动、缩放、置顶、关闭 |
-| `agentdesk_keep_awake` | 临时阻止子会话休眠 / 锁屏 |
+| `agentdesk_keep_awake` | 临时请求保持唤醒，系统锁屏策略仍可能生效 |
 | `agentdesk_watchdog` | 看门狗：会话掉了自动拉回来 |
 | `agentdesk_annotated` | 在截图上标出控件编号，方便回话里指位置 |
 | `agentdesk_capture_rect` | 只截指定区域 |

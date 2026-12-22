@@ -2190,6 +2190,7 @@ internal static class Program
         "Ready" => "会话已就绪",
         "Launching" => "正在启动 Agent",
         "Running" => "Agent 运行中",
+        "LoggingOff" => "正在注销",
         "LoggedOff" => "已注销",
         "Failed" => "失败",
         _ => state,

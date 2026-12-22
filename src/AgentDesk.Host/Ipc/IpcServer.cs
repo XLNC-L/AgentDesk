@@ -235,6 +235,7 @@ internal sealed class IpcServer
     private static readonly HashSet<string> SessionFree = new(StringComparer.Ordinal)
     {
         Commands.Status,
+        Commands.AgentStatus,
         Commands.Start,
         Commands.Logoff,
         Commands.Shutdown,
@@ -643,7 +644,7 @@ internal sealed class IpcServer
                             var caller = document.RootElement.TryGetProperty("client", out var cl) && cl.ValueKind == JsonValueKind.String
                                 ? cl.GetString()
                                 : null;
-                            quiet = command is Commands.AgentMove or Commands.AgentWheel;
+                            quiet = command is Commands.AgentMove or Commands.AgentWheel || IsPreview(command, caller);
 
                             // 只读命令（status / windows / ocr / capture…）也要记名字：
                             // 原来这里传 null，等于"agent 只看不点就永远显示 AgentDesk Agent"，
@@ -756,14 +757,19 @@ internal sealed class IpcServer
     public string DispatchExternal(string command, JsonElement arguments, string? caller) =>
         Dispatch(command, arguments, caller);
 
-    /// <summary>
-    /// 后台常驻：真要进子会话干活的命令到了，而会话还没跑，就先把会话建出来。
-    /// <para>
-    /// 建会话这一步只能由控制台完成（它带 mstscax，用 ConnectToChildSession 连出来），
-    /// 所以这里只把 Host 推到 Connecting；控制台轮询到就会接画面，会话随之出现、Agent 随之拉起。
-    /// </para>
-    /// 返回 null 表示可以继续执行；返回文字表示建不起来，这条命令不该往下走。
-    /// </summary>
+    // start 立即返回；需要用到子会话的命令在 EnsureSessionFor 里等同一次启动完成。
+    private async Task StartOnDemandAsync()
+    {
+        try
+        {
+            await _controller.StartAsync(connectFromHost: true).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log("按需建会话失败：" + ex.GetBaseException().Message);
+        }
+    }
+
     private string? EnsureSessionFor(string command)
     {
         if (!_onDemandSession || SessionFree.Contains(command))
@@ -780,28 +786,7 @@ internal sealed class IpcServer
         if (state is SessionState.Idle or SessionState.LoggedOff or SessionState.Failed)
         {
             _log($"后台常驻：{command} 来了，当前 {state}，先把会话建出来");
-            _controller.StartAsync().ContinueWith(
-                task =>
-                {
-                    var error = task.Exception?.GetBaseException();
-                    if (error is not null)
-                    {
-                        _log("按需建会话失败：" + error.Message);
-                    }
-                },
-                TaskScheduler.Default);
-        }
-
-        // 控制台不在就没人能把会话连出来，早点说清楚，别让人等到超时。
-        var consoleAge = Volatile.Read(ref _consoleSeenAt) == 0
-            ? long.MaxValue
-            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - Volatile.Read(ref _consoleSeenAt);
-
-        if (consoleAge > 5000)
-        {
-            _log("后台常驻：要建会话，但控制台已经 "
-                 + (consoleAge == long.MaxValue ? "从未" : consoleAge + " ms") + " 没来轮询");
-            return "后台服务在跑，但控制台不在，建不了会话。把 AgentDesk 主程序打开（收在托盘里也算），再试一次。";
+            _ = StartOnDemandAsync();
         }
 
         var deadline = Environment.TickCount64 + 60_000;
@@ -811,6 +796,11 @@ internal sealed class IpcServer
             {
                 _log($"按需建会话完成，{command} 继续下发");
                 return null;
+            }
+
+            if (_controller.State is SessionState.LoggingOff or SessionState.LoggedOff)
+            {
+                return "分身正在注销，命令未执行。";
             }
 
             if (_controller.State == SessionState.Failed)
@@ -824,6 +814,9 @@ internal sealed class IpcServer
         return $"等了 60 秒会话还没起来（当前 {_controller.State}），这条命令没执行。再试一次，或者用 status 看卡在哪。";
     }
 
+    private static bool IsPreview(string command, string? caller) =>
+        caller == IpcClient.ConsoleClient && command is Commands.AgentCapture or Commands.Pointer;
+
     private string Dispatch(string command, JsonElement arguments, string? caller = null)
     {
         // 不带参数的动手指令（start / logoff / shutdown）传过来是 JSON null，
@@ -834,16 +827,31 @@ internal sealed class IpcServer
             arguments = default;
         }
 
+        // 画中画的抓帧和指示圈只跟随现有会话。注销时即使还有一帧在路上，也不能重新唤醒。
+        var preview = IsPreview(command, caller);
+        if (_controller.State == SessionState.LoggingOff && (!SessionFree.Contains(command) || command == Commands.Start))
+        {
+            return JsonSerializer.Serialize(new ResponseDto(false, "分身正在注销，请稍后再试。"), JsonOptions);
+        }
+
+        if (preview && _controller.State != SessionState.Running)
+        {
+            return JsonSerializer.Serialize(new ResponseDto(false, "正在等分身画面就绪。"), JsonOptions);
+        }
+
         // 高频输入命令不逐条落日志：一次落盘就是一次同步文件写，几十次/秒会直接拖慢手感。
-        if (!DangerPolicy.IsNoise(command))
+        if (!preview && !DangerPolicy.IsNoise(command))
         {
             _log("IPC 命令：" + command);
         }
 
-        RecordActivity(command);
+        if (!preview)
+        {
+            RecordActivity(command);
+        }
 
         // 后台常驻：命令要用子会话，但会话还没建——先建出来再执行（等的时候这条连接是独占的，不影响别的轮询）。
-        if (EnsureSessionFor(command) is { } notReady)
+        if (!preview && EnsureSessionFor(command) is { } notReady)
         {
             return JsonSerializer.Serialize(new ResponseDto(false, notReady), JsonOptions);
         }
@@ -854,7 +862,7 @@ internal sealed class IpcServer
         Volatile.Write(ref _lastCommandMs, (int)started.ElapsedMilliseconds);
 
         // 审计只记会改状态的：查询和高频移动不写，否则日志一天就上百兆。
-        if (!DangerPolicy.IsNoise(command) && !DangerPolicy.IsQuery(command))
+        if (!preview && !DangerPolicy.IsNoise(command) && !DangerPolicy.IsQuery(command))
         {
             var ok = true;
             string? message = null;
@@ -1352,6 +1360,12 @@ internal sealed class IpcServer
         // 「人看着就让 AI 停手」是"接管"该管的事，不是"观看"。
         var humanUntil = Volatile.Read(ref _ownerUntilTicks);
         var humanOwned = humanUntil > DateTime.UtcNow.Ticks;
+        var agentLogoff = command == Commands.Logoff && caller != IpcClient.ConsoleClient;
+        if (agentLogoff && humanOwned)
+        {
+            return JsonSerializer.Serialize(new ResponseDto(false, "人正在接管分身，请等交回后再注销。"), JsonOptions);
+        }
+
         if (humanOwned && IsInputCommand(command))
         {
             if (command is not Commands.AgentMove)
@@ -1373,7 +1387,7 @@ internal sealed class IpcServer
         if (leaseUntil > DateTime.UtcNow.Ticks
             && Volatile.Read(ref _leaseOwner) is { Length: > 0 } leaseOwner
             && !string.Equals(caller, leaseOwner, StringComparison.OrdinalIgnoreCase)
-            && IsInputCommand(command)
+            && (IsInputCommand(command) || agentLogoff)
             && command is not Commands.Lease)
         {
             var left = Math.Max(1, (leaseUntil - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerSecond);
@@ -1543,7 +1557,8 @@ internal sealed class IpcServer
                     LastTakeoverEndedAtUnixMs: _lastTakeoverEndedAtUnixMs,
                     LastTakeoverSeconds: _lastTakeoverSeconds,
                     LastTakeoverAuto: _lastTakeoverAuto,
-                    LastTakeoverNote: _lastTakeoverNote);
+                    LastTakeoverNote: _lastTakeoverNote,
+                    BackgroundHost: _onDemandSession);
                 return JsonSerializer.Serialize(status, JsonOptions);
 
             case Commands.WatchMode:
@@ -1796,6 +1811,17 @@ internal sealed class IpcServer
                 return JsonSerializer.Serialize(new ResponseDto(path is not null, path), JsonOptions);
 
             case Commands.Logoff:
+                if (_controller.State == SessionState.LoggingOff)
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(true, "分身正在注销。"), JsonOptions);
+                }
+
+                if (_controller.State is SessionState.Enabling or SessionState.Connecting
+                    or SessionState.WaitingForSession or SessionState.Ready or SessionState.Launching)
+                {
+                    return JsonSerializer.Serialize(new ResponseDto(false, "分身正在启动，等启动完成再注销。"), JsonOptions);
+                }
+
                 _controller.Logoff();
                 return JsonSerializer.Serialize(new ResponseDto(true, "已注销"), JsonOptions);
 
@@ -1804,9 +1830,6 @@ internal sealed class IpcServer
                 return JsonSerializer.Serialize(new ResponseDto(true, "正在退出"), JsonOptions);
 
             case Commands.Start:
-                // 子会话只能由带 mstscax 的进程（控制台）用 ConnectToChildSession 建出来，
-                // Host 从 IPC 里偷偷开一条会把画面踢掉。所以这里不自己建，只"挂号"：
-                // 把请求写进 status，控制台轮询到就等价于点一次「启动并连接」。
                 if (_controller.State is SessionState.Running)
                 {
                     return JsonSerializer.Serialize(new ResponseDto(true,
@@ -1824,7 +1847,19 @@ internal sealed class IpcServer
                         + "或者 agentdesk-cli ensure --timeout 40 等它起好。"), JsonOptions);
                 }
 
-                // 控制台不在（几秒内没来轮询过）：挂号没人接，别回一句"已请求"让人白等。
+                if (_onDemandSession)
+                {
+                    _ = StartOnDemandAsync();
+                    if (_controller.State == SessionState.Failed)
+                    {
+                        return JsonSerializer.Serialize(new ResponseDto(false, _controller.LastError), JsonOptions);
+                    }
+
+                    return JsonSerializer.Serialize(new ResponseDto(true,
+                        "已请求 Host 在后台启动子会话，用 status 查看进度。"), JsonOptions);
+                }
+
+                // 前台模式由控制台连接，先确认有人接这条请求。
                 // 刚被控制台重启起来的 Host 还没被轮询过（_consoleSeenAt 是 0），
                 // 这时候给它两秒半等第一次轮询，别一口咬定"控制台没在跑"。
                 if (Volatile.Read(ref _consoleSeenAt) == 0)
@@ -1845,7 +1880,7 @@ internal sealed class IpcServer
                     _log("收到 start，但控制台已经 " + (consoleAge == long.MaxValue ? "从未" : consoleAge + " ms") + "没来轮询，拒绝挂号");
                     return JsonSerializer.Serialize(new ResponseDto(false,
                         "控制台没在跑，这条请求没人接。先把 AgentDesk 控制台打开（收在托盘里也算），再 start。"
-                        + "子会话只能由控制台建，后台服务自己起不来。"), JsonOptions);
+                        + "当前是前台模式，需要控制台连接画面。"), JsonOptions);
                 }
 
                 Volatile.Write(ref _startRequestedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());

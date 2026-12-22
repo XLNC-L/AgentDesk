@@ -96,7 +96,7 @@ public sealed class RdpHostWindow : Form
         }
     }
 
-    /// <summary>是否已连接。</summary>
+    /// <summary>已连接或连接中，此时不能再发起 Connect。</summary>
     public bool IsConnected
     {
         get
@@ -111,7 +111,7 @@ public sealed class RdpHostWindow : Form
 
                 // COM 返回的是 VT_I2/VT_I4，不是 VT_BOOL，必须转换后比较。
                 var state = Get(ocx, "Connected");
-                return state is not null && Convert.ToInt32(state, System.Globalization.CultureInfo.InvariantCulture) != 0;
+                return Convert.ToInt32(state, System.Globalization.CultureInfo.InvariantCulture) is 1 or 2;
             }
             catch (Exception)
             {
@@ -136,14 +136,13 @@ public sealed class RdpHostWindow : Form
         Set(ocx, "DisconnectedText", "子会话已断开");
         Log?.Invoke($"基本属性已设置，Server=localhost {desktopWidth}x{desktopHeight}");
 
-        // 键盘钩子模式 1：让组合键（Ctrl/Alt/Win）能合成进子会话，
-        // 这是纯 UIA / 窗口消息路线做不到的。
-        Step("SecuredSettings2", () =>
+        // 隐藏连接只负责维持桌面，不接管主会话的键鼠焦点。
+        Step("GrabFocusOnConnect", () =>
         {
-            var secured = Get(ocx, "SecuredSettings2");
-            if (secured is not null)
+            var advanced = Get(ocx, "AdvancedSettings7") ?? Get(ocx, "AdvancedSettings2");
+            if (advanced is not null)
             {
-                Set(secured, "KeyboardHookMode", 1);
+                Set(advanced, "GrabFocusOnConnect", false);
             }
         });
 
@@ -168,20 +167,19 @@ public sealed class RdpHostWindow : Form
             Set(advanced, "RDPPort", 3389);
             Set(advanced, "EnableCredSspSupport", true);
             Set(advanced, "EnableWindowsKey", 1);
-            Set(advanced, "SmartSizing", true);
+            // 与控制台一致，连接前开启 SmartSizing 会导致部分控件立即断开。
+            Set(advanced, "SmartSizing", false);
         });
 
-        Step("ConnectToChildSession", () =>
+        // 这是必需属性，失败时不能退化成普通的 localhost 远程桌面连接。
+        if (ocx is not IMsRdpExtendedSettings extended)
         {
-            if (ocx is not IMsRdpExtendedSettings extended)
-            {
-                throw new InvalidOperationException("控件不支持 IMsRdpExtendedSettings，无法设置 ConnectToChildSession。");
-            }
+            throw new InvalidOperationException("控件不支持 IMsRdpExtendedSettings，无法设置 ConnectToChildSession。");
+        }
 
-            object connectToChildSession = true;
-            extended.SetProperty("ConnectToChildSession", ref connectToChildSession);
-        });
-
+        object connectToChildSession = true;
+        extended.SetProperty("ConnectToChildSession", ref connectToChildSession);
+        _rdp.Enabled = false;
         Invoke(ocx, "Connect");
         Log?.Invoke("已发起 ConnectToChildSession");
 

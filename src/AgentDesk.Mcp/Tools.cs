@@ -17,6 +17,8 @@ internal static class Tools
 
     public static object[] Definitions =>
     [
+        Def("agentdesk_logoff", "任务完成或用户要求注销时关闭桌面分身，收起画中画，保留后台服务。会关闭分身里的所有程序。先保存成果，确认没有人工接管、其他人使用或未完成作业。",
+            Prop("allowDangerous", "boolean", "确认可关闭分身里的窗口后显式传 true。")),
         Def("agentdesk_status", "看当前状态：会话在不在、Agent 连没连、谁在操作、控制权归谁、有没有排队。动手前先看一眼。"),
         Def("agentdesk_screenshot", "抓子会话的当前画面，返回图片路径和实际尺寸。默认缩到 1280 宽，图上量到的坐标要按回执里的缩放换算成桌面像素。要原尺寸传 maxWidth:0。",
             Prop("maxWidth", "integer", "缩放后的宽度，默认 1280；0 表示不缩放"),
@@ -179,7 +181,9 @@ internal static class Tools
     };
 
     public static (string Text, bool Failed) Run(string name, JsonElement arguments, string caller) => name switch
-    {        "agentdesk_status" => Status(caller),
+    {
+        "agentdesk_status" => Status(caller),
+        "agentdesk_logoff" => Send(caller, Commands.Logoff, new { allowDangerous = Bool(arguments, "allowDangerous") }),
         "agentdesk_screenshot" => Send(caller, Commands.AgentCapture, new
         {
             maxWidth = Int(arguments, "maxWidth") ?? 1280,
@@ -971,11 +975,14 @@ internal static class Tools
 
         var state = Str(root, "state") ?? "?";
         var sessionId = Int(root, "childSessionId") ?? 0;
+        var standby = Bool(root, "backgroundHost") && state is "Idle" or "LoggedOff";
         var text = new StringBuilder();
         text.Append(state switch
         {
             "Running" => $"会话在跑（子会话 {sessionId}），可以开始操作。",
-            "Ready" or "Launching" => $"会话正在准备（{state}），稍等一下再动手。",
+            "LoggingOff" => "正在注销分身，后台服务将继续待命。",
+            _ when standby => "后台服务待命。直接调用 agentdesk_screenshot 或 agentdesk_windows 即可启动分身，任务完成后用 agentdesk_logoff 注销。",
+            "Enabling" or "Connecting" or "WaitingForSession" or "Ready" or "Launching" => $"会话正在准备（{state}），稍等一下再动手。",
             _ => $"会话状态是 {state}，现在动不了。让用户在控制台点「启动并连接」。",
         });
 
@@ -1023,7 +1030,7 @@ internal static class Tools
             text.Append("\n错误：" + error);
         }
 
-        var downs = state is not "Running";
+        var downs = !standby && state is not "Running";
         return (text.ToString(), downs);
     }
 

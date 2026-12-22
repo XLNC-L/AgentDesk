@@ -50,7 +50,12 @@ internal static class SessionGuard
     public static bool EnsureOnUserDesktop()
     {
         var self = CurrentSessionId;
-        var childIds = CollectChildSessions();
+        var childIds = CollectAgentSessions();
+        var marker = ChildSessionMarker.Read();
+        if (marker != 0)
+        {
+            childIds.Add((int)marker);
+        }
 
         // 第一道：控制台只能待在物理桌面那个会话里。
         // 计划任务是"登录时触发"，而分身会话（RDP 连进来的）也算一次登录，所以每次建会话都会
@@ -102,17 +107,10 @@ internal static class SessionGuard
         }
     }
 
-    /// <summary>分身会话的候选集合：标记文件里的 id，以及任何跑着 Agent 的会话。</summary>
-    private static HashSet<int> CollectChildSessions()
+    /// <summary>只返回当前还跑着 Agent 的会话。磁盘标记可能滞后，不能用来决定是否连接画面。</summary>
+    internal static HashSet<int> CollectAgentSessions()
     {
         var ids = new HashSet<int>();
-
-        var marker = ChildSessionMarker.Read();
-        if (marker != 0)
-        {
-            ids.Add((int)marker);
-        }
-
         foreach (var process in Process.GetProcessesByName("AgentDesk.Agent"))
         {
             try

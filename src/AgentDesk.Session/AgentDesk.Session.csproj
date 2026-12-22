@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="AgentDesk.Tests" />
     <ProjectReference Include="..\AgentDesk.Core\AgentDesk.Core.csproj" />
   </ItemGroup>
 

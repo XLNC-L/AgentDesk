@@ -968,6 +968,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _hostOnline = running;
             if (!running)
             {
+                CloseSessionPreview();
                 SetDot(GrayDot);
                 SubtitleText.Text = "没有 Agent 在操作";
                 StatusText.Text = "后台服务未运行";
@@ -1043,19 +1044,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>「画面上有人动，但没 agent 可接管」这条日志只写一次，别按键刷屏。</summary>
     private bool _autoTakeoverSkippedLogged;
 
-    /// <summary>已经用托盘气球提示过的外部调用方。同一个名字只提示一次，别让人每轮都被弹。</summary>
-    private string? _notifiedClient;
-
     private void ApplyStatus(StatusDto status)
     {
         _lastState = status.State;
         _lastSessionId = status.ChildSessionId;
         _lastStatus = status;
         _startingUp = false;
-        _pip?.UpdateStatus(status);
-
-        // 外部 agent 工具接手的第一次要说一声：用户没点任何东西，鼠标却在自己动，会以为中病毒了。
-        NotifyClientIfNew(status);
+        UpdateSessionPreview(status);
 
         // Agent 卡死后 Host 正在自愈（或刚自愈完）。文案不在这里抢着写：
         // 先照常把画面和按钮状态刷完，最后再盖上去，免得恢复期间把别的刷新挡住。
@@ -1107,12 +1102,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         UpdateTakeoverAvailability(status, shownPaused);
         SetTakeoverLabel(shownPaused, App.Settings.ShowIcons && App.Settings.IconOnly);
 
-        // Connecting 也要算"该我去连"：Host 在这个状态就是在等控制台的
-        // ConnectToChildSession 把子会话真建出来，等是等不来的。
-        var live = status.State is "Running" or "Launching" or "Ready" or "WaitingForSession" or "Connecting";
+        // 前台由控制台建会话。后台由 Host 建，等 Agent 就绪后再让可见窗口接画面。
+        var live = status is { State: "Running", ChildSessionId: > 0 }
+            || (!status.BackgroundHost && status.State is "Launching" or "Ready" or "WaitingForSession" or "Connecting");
 
-        // agent 发过 start、但当时没会话：Host 把请求写进 status，由控制台替它把会话建出来。
-        // 子会话只能由带 mstscax 的控制台建（ConnectToChildSession），Host 自己没法从 IPC 里开。
+        // 前台模式下，Host 把 agent 的 start 请求写进 status，由控制台建会话。
         // 这个判断必须放在 Failed 分支前面：会话一旦丢失，状态就停在 Failed，
         // 如果先 return，下面接管重建那段永远走不到，界面会死锁在「会话启动失败」，点「再试一次」也没反应。
         var pendingStart = status.StartRequestedAtUnixMs > 0
@@ -1154,7 +1148,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
 
             _lastAutoStartAt = DateTime.Now;
-            var rebuild = status.State is "LoggedOff" or "Failed" or "Idle";
+            // Idle 时重启会丢失正在处理的 start 请求。
+            var rebuild = status.State is "LoggedOff" or "Failed";
             _overlayRestartHost = rebuild;
             App.Log($"收到 agent 的 start 请求（{status.State}），控制台接管建会话");
             Dispatcher.InvokeAsync(async () =>
@@ -1171,6 +1166,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
         // 用户自己点了注销：这不是"正在准备"，别再摆那句让人干等的文案。
+        if (status.State == "LoggingOff")
+        {
+            _connectRequested = false;
+            ActionText.Text = "正在注销分身…";
+            ShowOverlay("正在注销分身…", "后台服务将继续待命。", null, dot: AmberDot, busy: true);
+            return;
+        }
+
         if (status.State == "LoggedOff")
         {
             _logoffAskedAt = default;
@@ -1181,7 +1184,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 ActionText.Text = "会话已注销，画面已断开";
                 ShowOverlay("桌面分身已注销",
-                    "点击「重新开一个分身」，AgentDesk 会重启后台服务并重新建立会话（约 15 秒）。",
+                    "点击「重新开一个分身」开始新会话。",
                     "重新开一个分身", restartHost: true, dot: RedDot);
                 ApplyLoggedOffDetail();
             }
@@ -1190,14 +1193,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         // 后台常驻且会话还没建：这不是"正在准备"，是压根没开始，说清楚省得人干等。
-        if (_backgroundMode && !live && status.State == "Idle")
+        if (status.BackgroundHost && status.State == "Idle")
         {
             SetDot(AmberDot);
             if (!_paused)
             {
                 ShowOverlay("后台常驻中",
-                    "会话还没建，agent 一叫就自动建；这一片等你打开窗口看它干活。",
-                    null, dot: AmberDot);
+                    "AI 首次操作时会自动创建分身，也可以手动启动。",
+                    "启动并连接", dot: AmberDot);
                 ActionText.Text = "后台常驻 · 等 agent 来活儿";
             }
 
@@ -1266,7 +1269,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             }
         }
 
-        EnsureSurfaceConnected();
+        EnsureSurfaceConnected(status);
 
         if (_surface?.IsConnected == true)
         {
@@ -1323,6 +1326,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         "Ready" => "会话已就绪",
         "Launching" => "正在启动 Agent",
         "Running" => "Agent 运行中",
+        "LoggingOff" => "正在注销",
         "LoggedOff" => "已注销",
         "Failed" => "失败",
         _ => state,
@@ -1330,38 +1334,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>把 IPC 命令翻成人话：这行字是给人看的，不是给日志看的。文案在 Core 里，命令行工具共用。</summary>
     private static string DescribeCommand(string command) => CommandText.Describe(command);
-
-    /// <summary>
-    /// 有外部 agent 工具第一次接手时，托盘弹一句：谁在调用、不想要它动手怎么办。
-    /// <para>
-    /// 同一个名字只提示一次，否则控制台每秒轮询一次 status，会弹成刷屏。
-    /// 只认两分钟内的记录：程序刚启动时 status 里带的是上一次运行留下的旧名字，那个不该弹。
-    /// 用户自己（命令行 --client）也算外部调用方，一样提示，避免"我明明没动它却在动"。
-    /// </para>
-    /// </summary>
-    private void NotifyClientIfNew(StatusDto status)
-    {
-        var name = status.ClientName;
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            return;
-        }
-
-        var at = status.ClientAtUnixMs;
-        if (at <= 0 || DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - at > 120_000)
-        {
-            return;
-        }
-
-        if (string.Equals(name, _notifiedClient, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        _notifiedClient = name;
-        _tray?.Balloon("有 Agent 在操作这个分身", name + " 正在调用 AgentDesk。不想要它接着动手就点托盘图标回来接管。");
-        App.Log($"外部调用方接入：{name}（已弹托盘提示）");
-    }
 
     /// <summary>
     /// 顶部那行"谁在干活"。有外部 agent 接入（它带了自己的 client 名）就报它的名字，
@@ -1587,7 +1559,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _deskApplied = false;
             EnsureSurface();
             QueueSettle();
-            EnsureSurfaceConnected();
+            // 下一轮 ApplyStatus 确认会话仍在后再接画面。
         }
 
         if ((DateTime.UtcNow - _lastHealthLog).TotalSeconds >= 60)
@@ -1608,12 +1580,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    private void EnsureSurfaceConnected()
+    // 只允许从 ApplyStatus 进入。托盘还原、控件重建都不能凭缓存发起 RDP。
+    private void EnsureSurfaceConnected(StatusDto status)
     {
         // 画面在托盘里被释放了：别偷偷重建重连。
         // 轮询一秒一次，不拦住的话刚释放就立刻又建一个，等于白省一轮内存。
         // 用户回到主界面时（ExitFocusMode）会把标记清掉并主动重连。
-        if (_surfaceReleased)
+        if (_surfaceReleased || (status.BackgroundHost && (!IsVisible || !ShowInTaskbar)))
         {
             return;
         }
@@ -1664,6 +1637,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
             // 存过子会话密码就自动登录，不用每次在画面上手输。
             _surface.Password = App.Settings.SessionPassword;
+
+            // RDP 连不到旧会话时会自行新建。控件初始化期间也可能发生注销，
+            // 所以接已有画面前，再核对该会话里的 Agent 进程。
+            if (status.State == "Running" && !SessionGuard.CollectAgentSessions().Contains(status.ChildSessionId))
+            {
+                App.Log($"会话 {status.ChildSessionId} 的 Agent 已不在，跳过画面连接");
+                return;
+            }
 
             var ok = _surface.Connect(connectW, connectH, out var error);
             _connectRequested = ok;
@@ -2076,7 +2057,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private static bool PipAvailable(StatusDto? status) =>
         status is { ChildSessionId: > 0 }
-        && status.State is not ("Idle" or "LoggedOff" or "Failed");
+        && status.State is not ("Idle" or "LoggingOff" or "LoggedOff" or "Failed");
 
     /// <summary>进专注模式：只留小窗，主窗口（和任务栏图标）一起收掉。托盘的「专注模式」走同一条路。</summary>
     private void EnterFocusMode()
@@ -2088,6 +2069,53 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        ShowSessionPreview(activate: true);
+    }
+
+    private bool _previewOffered;
+
+    private void UpdateSessionPreview(StatusDto status)
+    {
+        if (status.State is "Idle" or "LoggingOff" or "LoggedOff" or "Failed")
+        {
+            CloseSessionPreview();
+            return;
+        }
+
+        // 每轮会话只自动弹一次。用户已经打开主窗口或主动收起小窗时，不再打断。
+        if (!_previewOffered && status.BackgroundHost && _backgroundMode)
+        {
+            _previewOffered = true;
+            if (!IsVisible || !ShowInTaskbar)
+            {
+                ShowSessionPreview(activate: false);
+            }
+        }
+
+        if (_pip is { IsVisible: true })
+        {
+            _pip.UpdateStatus(status);
+            if (status.State == "Running")
+            {
+                SetPipState(true);
+            }
+        }
+    }
+
+    private void CloseSessionPreview()
+    {
+        _previewOffered = false;
+        if (_pip is { IsVisible: true })
+        {
+            _pip.RefreshPause();
+            _pip.Hide();
+            SetPipState(false);
+            App.Log("分身已结束，收起画中画");
+        }
+    }
+
+    private void ShowSessionPreview(bool activate)
+    {
         if (_pip is null)
         {
             _pip = new PipWindow(this);
@@ -2101,7 +2129,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             };
         }
 
-        _pip.ShowAgain();
+        _pip.ShowAgain(activate);
         _pip.UpdateStatus(_lastStatus);
         SetPipState(true);
         ActionText.Text = "已进入专注模式：鼠标移上去点「恢复」回来";
@@ -2480,24 +2508,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         SetPipState(false);
         ActionText.Text = "已回到主界面";
 
-        // 画面在托盘期间被释放过：控件要重建、连接要重来。
-        if (_surfaceReleased)
-        {
-            _surfaceReleased = false;
-            ActionText.Text = "画面已释放，正在重连…";
-            App.Log("从托盘回来：重建画面控件");
-            EnsureSurface();
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                UpdateSurfaceLayout();
-                EnsureSurfaceConnected();
-            }), DispatcherPriority.Loaded);
-        }
-
-        // RDP 控件被藏过一轮，回来时几何和重绘都得重新对齐一次。
+        // 从托盘打开只恢复界面。先问 Host，避免用上次的 Running 或尚未初始化的状态建会话。
+        _surfaceReleased = false;
         UpdateSurfaceLayout();
         QueueSettle();
-        EnsureSurfaceConnected();
+        _ = PollAsync();
     }
 
     private void SetPipState(bool on)
@@ -2509,6 +2524,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // 小窗里画面整体缩小，指示圈跟着放大一档，不然"agent 在点哪儿"就看不见了。
         // 发不出去（会话没起、后台服务不在）也无所谓，这只是观感。
+        if (_lastStatus?.State != "Running" || !_hostOnline)
+        {
+            _pipPointerSize = false;
+            return;
+        }
+
         if (_pipPointerSize != on)
         {
             _pipPointerSize = on;
@@ -3727,7 +3748,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
                 // 不等下一次轮询：注销是用户亲手点的，卡片必须当场换掉。
                 ShowOverlay("桌面分身已注销",
-                    "点击「重新开一个分身」，AgentDesk 会重启后台服务并重新建立会话（约 15 秒）。",
+                    "点击「重新开一个分身」开始新会话。",
                     "重新开一个分身", restartHost: true, dot: RedDot);
                 ApplyLoggedOffDetail();
             }
@@ -3837,6 +3858,32 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ShowOverlay("正在启动桌面分身…",
             "后台服务正在起来、接着建会话，建好会自动连上画面，这里会自己往下走。",
             "正在启动…", dot: AmberDot, busy: true);
+
+        // 后台 Host 已经在线时，手动启动和 AI 走同一条按需启动路径。
+        if (_hostOnline && _lastStatus is { BackgroundHost: true, State: "Idle" or "LoggedOff" or "Failed" })
+        {
+            try
+            {
+                var reply = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.Start));
+                if (reply.Ok)
+                {
+                    _ = PollAsync();
+                    return;
+                }
+
+                ShowOverlay("分身启动失败", reply.Message ?? "请检查后台服务。", "再试一次", dot: RedDot);
+            }
+            catch (Exception ex)
+            {
+                ShowOverlay("分身启动失败", ex.Message, "再试一次", dot: RedDot);
+            }
+            finally
+            {
+                _startingUp = false;
+            }
+
+            return;
+        }
 
         // 改属性不等于画出来：这一帧还在渲染队列里，紧接着同步建 RDP 控件会把 UI 线程占满，
         // 人看到的就是"点了没反应、转圈一秒多才动"。先强制布局 + 让出一帧，

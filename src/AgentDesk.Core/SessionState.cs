@@ -31,4 +31,7 @@ public enum SessionState
 
     /// <summary>任一步失败，<c>LastError</c> 保留原因。</summary>
     Failed = 8,
+
+    /// <summary>已请求注销，暂停抓帧、按需启动和 Agent 补拉。</summary>
+    LoggingOff = 9,
 }

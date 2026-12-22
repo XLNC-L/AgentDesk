@@ -229,7 +229,8 @@ public sealed record StatusDto(
     long LastTakeoverEndedAtUnixMs = 0,
     int LastTakeoverSeconds = 0,
     bool LastTakeoverAuto = false,
-    string? LastTakeoverNote = null);
+    string? LastTakeoverNote = null,
+    bool BackgroundHost = false);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

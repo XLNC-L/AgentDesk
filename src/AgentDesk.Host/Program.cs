@@ -47,6 +47,8 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
 
         var window = new RdpHostWindow();
+        // IPC 可能在 Application.Run 前收到第一条命令，先在 STA 线程上创建调度用的句柄。
+        _ = window.Handle;
         var controller = new SessionController(window, BuildOptions(), Logger.Write);
         controller.StateChanged += state => Logger.Write("状态 -> " + state);
 
@@ -100,18 +102,20 @@ internal static class Program
         var guard = new System.Windows.Forms.Timer { Interval = 3000 };
         guard.Tick += async (_, _) =>
         {
-            // 上一轮"等会话出现"超时了，但会话后来还是被控制台连了出来：接着走，不要死在 Failed。
+            // 上一轮等会话超时，只有会话确实出现了才恢复，避免用残留 id 反复重连。
             if (controller.State == SessionState.Failed
                 && controller.LastError is { } error
                 && error.Contains("超时", StringComparison.Ordinal)
-                && ChildSessionApi.TryGetId(out _)
+                && ChildSessionApi.TryGetId(out var recoveredId)
+                && !ChildSessionApi.IsGone(recoveredId)
+                && (!background || ChildSessionApi.GetStateName(recoveredId) != "Disconnected")
                 && DateTime.Now - lastRecover > TimeSpan.FromSeconds(5))
             {
                 lastRecover = DateTime.Now;
                 Logger.Write("会话已经出现，但上一轮等待超时了，重新走一遍启动流程");
                 try
                 {
-                    await controller.StartAsync();
+                    await controller.StartAsync(connectFromHost: background);
                 }
                 catch (Exception ex)
                 {
@@ -155,6 +159,8 @@ internal static class Program
 
                 return;
             }
+
+            controller.ObserveTrayApps();
 
             // 会话断开（Disconnected）是正常的：控制台的画面窗口关掉/重连时都会短暂断开，
             // 子会话本身还活着、Agent 还在跑，不能当成"会话没了"。只有会话真的不存在才算丢失。

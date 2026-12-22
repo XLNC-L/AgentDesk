@@ -384,6 +384,7 @@ internal sealed class HttpGateway
                 "动了手就用 capture 或 uia 确认结果，别假设成功。",
                 "返回里 ok=false 时 message 已写明原因和下一步；照它说的做，不要反复重试同一条。",
                 "人工接管期间会被拒（回执里有剩余秒数）；要抢就等，或用 takeover {\"released\":true}。",
+                "任务完成后保存结果，确认无人接管、没有其他人使用或未完成作业，主动 POST /api/logoff 并传 allowDangerous=true 注销本次唤起的分身。用户要求保留时除外。",
                 "logoff、shutdown、往系统目录投文件、跑脚本默认被拒，确实要做加 allowDangerous:true。",
             },
             commands,

@@ -16,6 +16,7 @@ public sealed class SessionController
     private readonly Action<string> _log;
     private readonly TaskLauncher _launcher;
     private string? _taskName;
+    private readonly TrayAppRecovery _trayApps = new();
 
     public SessionController(RdpHostWindow window, SessionOptions options, Action<string> log)
     {
@@ -26,7 +27,8 @@ public sealed class SessionController
         _window.Log = log;
     }
 
-    public SessionState State { get; private set; } = SessionState.Idle;
+    private volatile SessionState _state = SessionState.Idle;
+    public SessionState State => _state;
 
     public uint ChildSessionId { get; private set; }
 
@@ -37,7 +39,35 @@ public sealed class SessionController
     public event Action<SessionState>? StateChanged;
 
     /// <summary>创建并启动子会话，全程约 3-8 秒。</summary>
-    public async Task StartAsync()
+    public async Task StartAsync(bool connectFromHost = false)
+    {
+        // IPC/HTTP 来自线程池。把状态检查和启动一起交给 STA，多个请求同时到达也只连一次。
+        if (_window.InvokeRequired)
+        {
+            await (Task)_window.Invoke(new Func<Task>(() => StartAsync(connectFromHost)));
+            return;
+        }
+
+        if (State is not (SessionState.Idle or SessionState.LoggedOff or SessionState.Failed))
+        {
+            return;
+        }
+
+        LastError = null;
+        Transition(SessionState.Enabling);
+        try
+        {
+            await ConnectAndLaunchAsync(connectFromHost);
+        }
+        catch (Exception ex) when (State != SessionState.Failed)
+        {
+            LastError = ex.GetBaseException().Message;
+            Transition(SessionState.Failed);
+            throw;
+        }
+    }
+
+    private async Task ConnectAndLaunchAsync(bool connectFromHost)
     {
         if (!ChildSessionApi.IsElevated())
         {
@@ -47,25 +77,20 @@ public sealed class SessionController
         SessionConstraints.EnsureMatchesPrimary(_options.DesktopWidth, _options.DesktopHeight,
             Screen.PrimaryScreen?.Bounds.Width ?? 0, Screen.PrimaryScreen?.Bounds.Height ?? 0);
 
-        Transition(SessionState.Enabling);
         if (!ChildSessionApi.Enable())
         {
-            LastError = "WTSEnableChildSessions 失败（家庭版不支持子会话）。";
-            Transition(SessionState.Failed);
-            throw new InvalidOperationException(LastError);
+            throw new InvalidOperationException("WTSEnableChildSessions 失败（家庭版不支持子会话）。");
         }
 
         if (!ChildSessionApi.IsEnabled(out var enabled) || !enabled)
         {
-            LastError = "子会话能力未开启。";
-            Transition(SessionState.Failed);
-            throw new InvalidOperationException(LastError);
+            throw new InvalidOperationException("子会话能力未开启。");
         }
 
         _log("子会话能力已开启");
 
-        // 每个用户同时只能有一个子会话。现在会话由控制台自己的 RDP 控件创建（原生画面），
-        // Host 不再抢这个连接：已有会话能复用就复用，只有它属于 BetterGI 时才拒绝。
+        // 每个用户只有一个子会话。已有活动连接时直接复用，避免踢掉控制台画面。
+        var needConnection = connectFromHost;
         _log("开始检查既有子会话");
         if (ChildSessionApi.TryGetId(out var existing))
         {
@@ -83,7 +108,7 @@ public sealed class SessionController
             // 实际登录进的是新开的 4。
             if (ChildSessionApi.IsGone(existing))
             {
-                _log($"系统记录的子会话 {existing} 已不存在（状态 {state}），忽略，等控制台新建");
+                _log($"系统记录的子会话 {existing} 已不存在（状态 {state}），忽略，等待新会话");
             }
             else if (ChildSessionApi.IsEmptyShell(existing))
             {
@@ -106,41 +131,51 @@ public sealed class SessionController
                 var owner = ResidualSessionPolicy.Detect(processes);
                 if (owner != ResidualOwner.Unknown)
                 {
-                    LastError = ResidualSessionPolicy.Describe(owner, existing);
-                    Transition(SessionState.Failed);
-                    throw new InvalidOperationException(LastError);
+                    throw new InvalidOperationException(ResidualSessionPolicy.Describe(owner, existing));
                 }
 
+                needConnection = connectFromHost && state == "Disconnected";
                 _log($"复用已有子会话 {existing}");
             }
         }
 
-        // 画面和连接都归控制台，Host 只等"会话出现"再往里拉起 Agent。
+        _trayApps.RememberMainDesktop();
         Transition(SessionState.Connecting);
-        _log("等待控制台连接子会话（画面由控制台的原生 RDP 控件渲染）");
-
-        var deadline = DateTime.Now + TimeSpan.FromSeconds(120);
-        while (DateTime.Now < deadline)
+        if (needConnection && !_window.IsConnected)
         {
-            if (ChildSessionApi.TryGetId(out var id) && id != 0 && !ChildSessionApi.IsGone(id))
+            _log("后台常驻：由 Host 连接子会话");
+            _window.ConnectToChildSession(_options.DesktopWidth, _options.DesktopHeight);
+        }
+        else if (!connectFromHost)
+        {
+            _log("等待控制台连接子会话（画面由控制台的原生 RDP 控件渲染）");
+        }
+
+        var deadline = DateTime.Now + (connectFromHost ? _options.BindTimeout : TimeSpan.FromSeconds(120));
+        while (true)
+        {
+            if (ChildSessionApi.TryGetId(out var id) && !ChildSessionApi.IsGone(id)
+                && (!needConnection || ChildSessionApi.GetStateName(id) != "Disconnected"))
             {
                 ChildSessionId = id;
                 break;
             }
 
-            await Task.Delay(300).ConfigureAwait(true);
-        }
+            if (DateTime.Now >= deadline)
+            {
+                throw new InvalidOperationException(connectFromHost
+                    ? "Host 连接子会话超时，请检查 RDP 连接和登录状态。"
+                    : "等待子会话出现超时（控制台的画面窗口没有连上）。");
+            }
 
-        if (ChildSessionId == 0)
-        {
-            LastError = "等待子会话出现超时（控制台的画面窗口没有连上）。";
-            Transition(SessionState.Failed);
-            throw new InvalidOperationException(LastError);
+            await Task.Delay(300).ConfigureAwait(true);
         }
 
         _log($"子会话 id = {ChildSessionId}");
         ChildSessionMarker.Write(ChildSessionId);
 
+        // 隐藏窗口也要关掉输入捕获，避免连接后抢走本机键鼠。
+        InputBlocked = !needConnection || _window.SetInputBlocked(true);
         Transition(SessionState.Ready);
         await WaitForShellAsync().ConfigureAwait(true);
 
@@ -149,17 +184,11 @@ public sealed class SessionController
             _log($"会话 {ChildSessionId} 已结束 explorer（不需要桌面外壳）");
         }
 
-        await LaunchAsync().ConfigureAwait(true);
-
-        // 输入屏蔽是控制台的事：RDP 控件的 Input Capture Window 由画面上那个进程自己关掉，
-        // 提权端碰不到它（UIPI），也不该去碰。
-        InputBlocked = true;
-        _log("输入屏蔽随控制台的画面窗口生效（Agent 注入通道不受影响）");
+        await LaunchAsync(waitForDesktop: connectFromHost).ConfigureAwait(true);
     }
 
     /// <summary>
-    /// 输入屏蔽现在由控制台的画面窗口自己完成（它才拿得到 RDP 控件的 Input Capture Window）。
-    /// Host 这边只记录状态，保证旧的调用方不会以为它改动了什么。
+    /// 隐藏窗口始终屏蔽输入。可见画面的输入由控制台自己处理。
     /// </summary>
     public bool SetInputBlocked(bool blocked)
     {
@@ -197,7 +226,7 @@ public sealed class SessionController
     /// </summary>
     public void MarkLost(string reason)
     {
-        if (State is SessionState.Failed or SessionState.LoggedOff)
+        if (State is SessionState.Failed or SessionState.LoggingOff or SessionState.LoggedOff)
         {
             return;
         }
@@ -210,12 +239,29 @@ public sealed class SessionController
         Transition(SessionState.Failed);
     }
 
-    /// <summary>注销会话并清理临时任务。</summary>
-    public void Logoff()
+    /// <summary>随 Host 的健康检查记录已在分身中启动的托盘应用。</summary>
+    public void ObserveTrayApps()
     {
         if (ChildSessionId != 0)
         {
+            _trayApps.ObserveChild(ChildSessionId);
+        }
+    }
+
+    /// <summary>注销会话并清理临时任务。</summary>
+    public void Logoff()
+    {
+        if (State == SessionState.LoggingOff)
+        {
+            return;
+        }
+
+        Transition(SessionState.LoggingOff);
+        LastError = null;
+        if (ChildSessionId != 0)
+        {
             var id = ChildSessionId;
+            _trayApps.ObserveChild(id);
 
             // 只"请求"注销，然后自己轮询：WTSLogoffSession(wait:true) 要等会话里所有进程退场，
             // 碰上不肯退的程序能卡几十秒，这段时间控制台一问状态就被拖着，画面永远在"正在连接"。
@@ -228,7 +274,13 @@ public sealed class SessionController
             }
 
             // 超时也照样往下走：会话已经不可用了，留着状态没意义——但日志里要说清没等干净。
-            _log(ChildSessionApi.IsGone(id)
+            var gone = ChildSessionApi.IsGone(id);
+            if (gone)
+            {
+                _trayApps.Restore(_log);
+            }
+
+            _log(gone
                 ? $"已注销子会话 {id}"
                 : $"已请求注销子会话 {id}，15 秒后仍未完全退出（继续按已注销处理）");
         }
@@ -313,7 +365,7 @@ public sealed class SessionController
         _log($"会话 {ChildSessionId} 未检测到 explorer，继续拉起（可能已配置精简外壳）");
     }
 
-    private async Task LaunchAsync()
+    private async Task LaunchAsync(bool waitForDesktop = false)
     {
         if (string.IsNullOrEmpty(_options.TargetPath))
         {
@@ -352,6 +404,23 @@ public sealed class SessionController
                 _log($"回查确认：{Path.GetFileName(path)} 已在会话 {ChildSessionId} 运行");
                 _launcher.Delete(_taskName);
                 _taskName = null;
+
+                // 后台首条命令会在 Running 时立即执行。此时 explorer 和 Agent 都可能
+                // 已经起来，但登录画面还没退，抓屏会报 BitBlt 失败。
+                if (waitForDesktop)
+                {
+                    var deadline = DateTime.UtcNow + _options.ReadyTimeout;
+                    while (ChildSessionApi.HasProcess(sessionId, "LogonUI"))
+                    {
+                        if (DateTime.UtcNow >= deadline)
+                        {
+                            throw new InvalidOperationException($"子会话 {sessionId} 仍在登录界面，请检查登录状态。");
+                        }
+
+                        await Task.Delay(250).ConfigureAwait(true);
+                    }
+                }
+
                 Transition(SessionState.Running);
                 return;
             }
@@ -368,7 +437,7 @@ public sealed class SessionController
 
     private void Transition(SessionState state)
     {
-        State = state;
+        _state = state;
         StateChanged?.Invoke(state);
     }
 }

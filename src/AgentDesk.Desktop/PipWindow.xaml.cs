@@ -25,6 +25,8 @@ public partial class PipWindow : Window
     private readonly IpcClient _client = new() { ClientName = IpcClient.ConsoleClient };
     private bool _busy;
     private bool _loadedOnce;
+    private bool _canCapture;
+    private int _generation;
     private readonly Window? _main;
 
     public PipWindow(Window? main)
@@ -51,10 +53,17 @@ public partial class PipWindow : Window
     public void RefreshPause()
     {
         _timer.Stop();
+        _generation++;
+        _canCapture = false;
+        _loadedOnce = false;
+        Frame.Source = null;
+        Placeholder.Text = "正在启动分身…";
+        Placeholder.Visibility = Visibility.Visible;
     }
 
-    public void ShowAgain()
+    public void ShowAgain(bool activate = true)
     {
+        ShowActivated = activate;
         if (!IsVisible)
         {
             Show();
@@ -67,7 +76,10 @@ public partial class PipWindow : Window
         Topmost = false;
         Topmost = true;
 
-        Activate();
+        if (activate)
+        {
+            Activate();
+        }
 
         if (!_timer.IsEnabled)
         {
@@ -94,9 +106,16 @@ public partial class PipWindow : Window
     /// <summary>主窗口轮询到的状态顺手同步过来：谁在操作、会话还在不在。</summary>
     public void UpdateStatus(StatusDto? status)
     {
+        _canCapture = status is { State: "Running", ChildSessionId: > 0 };
         if (status is null)
         {
             SetLine("后台服务没在响应", "#FFCD4642");
+            return;
+        }
+
+        if (!_canCapture)
+        {
+            SetLine("正在启动分身…", "#FFE0A02A");
             return;
         }
 
@@ -152,11 +171,12 @@ public partial class PipWindow : Window
 
     private async Task RefreshAsync()
     {
-        if (_busy)
+        if (_busy || !_canCapture || !IsVisible)
         {
             return;
         }
 
+        var generation = _generation;
         _busy = true;
         try
         {
@@ -172,6 +192,7 @@ public partial class PipWindow : Window
                 }
             });
 
+            if (generation != _generation) return;
             string? message = null;
             var ok = true;
             try
@@ -207,6 +228,7 @@ public partial class PipWindow : Window
 
             // 先整个读进内存再解码：Agent 那边可能正在写同一张图，直接给路径会被占用。
             var bytes = await Task.Run(() => File.ReadAllBytes(_framePath));
+            if (generation != _generation) return;
             using var stream = new MemoryStream(bytes);
             var bitmap = new BitmapImage();
             bitmap.BeginInit();

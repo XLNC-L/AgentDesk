@@ -6,11 +6,11 @@
 
 <p align="center">
   <b>给 AI 一个单独的 Windows 桌面：它在那里点鼠标、打字、看屏幕，你的桌面照常干活。</b><br>
-  不抢焦点，不抢键鼠，不占剪贴板，也不偷偷把你的鼠标挪走。
+  登录后在托盘待命，AI 开始操作时显示画中画，注销分身后继续待命。
 </p>
 
 <p align="center">
-  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.7-2ea44f?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.10-2ea44f?style=for-the-badge" alt="Download"></a>
   <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20Pro-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"></a>
   <img src="https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET 8">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="MIT">
@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#下载">下载</a> ·
+  <a href="#使用">使用</a> ·
   <a href="docs/architecture.md">架构</a> ·
   <a href="docs/CLI.md">命令行</a> ·
   <a href="docs/MCP.md">MCP</a> ·
@@ -32,18 +33,26 @@
 
 ## 下载
 
-两种装法，选一个就行，装完点窗口里的「启动并连接」：
+**[下载 AgentDesk 0.1.10 安装器（Windows x64）](https://github.com/XLNC-L/AgentDesk/releases/download/v0.1.10/AgentDesk-0.1.10-setup.exe)** · [发布说明和 SHA-256](https://github.com/XLNC-L/AgentDesk/releases/tag/v0.1.10) · [更新日志](CHANGELOG.md)
 
-| | 单 exe 安装器（推荐） | zip 便携版 |
-| --- | --- | --- |
-| 文件 | `AgentDesk-0.1.7-setup.exe` | `AgentDesk-0.1.7-win-x64.zip` |
-| 怎么装 | 双击 → UAC 点「是」→ 确认目录 → 下一步 | 解压 → 双击「安装.cmd」→ 回答几个问题 |
-| 怎么卸 | 控制面板「程序和功能」→ AgentDesk | 双击「卸载.cmd」 |
-| 适合 | 大多数人 | 想看清每一步、或要自定义目录 |
+- 支持 Windows 10 / 11 专业版、企业版或教育版。家庭版缺少 Windows 子会话功能。
+- 安装器自带 .NET 运行时。默认安装到当前用户的 `%LOCALAPPDATA%\AgentDesk`，安装时无需提权。创建分身需要管理员权限。
+- 升级前先保存分身里的工作、注销分身并退出 AgentDesk。升级后重新连接 MCP 客户端，以加载新的注销工具。使用旧版规则文件的用户可在设置中更新 AgentDesk 段落。
+- 安装包未签名，Windows 可能显示未知发布者提示。请核对下载来源和发布页的 SHA-256。
 
-都去 [Releases](https://github.com/XLNC-L/AgentDesk/releases/latest) 下载。两个包装的是同一份程序（492 个文件）。安装器会先问装给谁：默认高亮「为所有用户」，装到 `C:\Program Files\AgentDesk`；选「仅为我」装到 `%LOCALAPPDATA%\AgentDesk`；zip 版就装在解压目录。三种装法都会把 `agentdesk-cli` / `agentdesk-mcp` 放进用户 PATH。
+## 0.1.10 有什么变化
 
-> 安装包目前**没有代码签名**，第一次运行会触发 SmartScreen：点「更多信息」→「仍要运行」。装这一步需要管理员账户。
+后台 Host 可以独立建会话。即使没有打开控制台，第一条截图或窗口查询也能唤起分身。托盘控制台运行时，AI 开始工作便会显示置顶画中画，省去重复的使用通知。收进托盘时仍有后台运行提示。
+
+| 操作 | 结果 |
+| --- | --- |
+| 登录后待命、单击托盘图标、查询状态 | 不创建分身 |
+| AI 首次截图、列窗口或请求启动 | Host 建立分身并启动 Agent |
+| 用户打开已有分身的控制台 | 可以看画面和接管操作 |
+| AI 或用户注销分身 | 关闭分身及其程序，收起画中画，保留后台服务 |
+| 在托盘菜单选择退出 | 注销分身并关闭后台服务和控制台 |
+
+> 分身使用你的 Windows 账户，可以访问同一账户下的文件和网络。请只接入可信的客户端。某些单实例应用可能随分身登录而切换会话。注销时，AgentDesk 会尝试恢复原本在主桌面运行、且在分身中出现过的 EarTrumpet 和 TranslucentTB。
 
 ## 为什么需要它
 
@@ -90,6 +99,7 @@ src/
   AgentDesk.Host/    提权常驻进程（IPC 服务端）
   AgentDesk.Agent/   子会话内 daemon
   AgentDesk.Desktop/ WPF 控制台：内嵌 RDP 画面、设置抽屉、环境自检
+  AgentDesk.Mcp/     通过标准输入输出为 AI 客户端提供 MCP 工具
   AgentDesk.Cli/     命令行入口 agentdesk-cli：给外部 agent 用的点击/输入/截屏
 docs/                架构、限制、ADR
 ```
@@ -110,22 +120,19 @@ dotnet build AgentDesk.sln -c Release
 
 ## 使用
 
-```powershell
-# 双击桌面快捷方式即可；主窗口会停在「桌面分身尚未启动」，点「启动并连接」才建会话
-AgentDesk.exe
-```
+**按需启动**  在控制台的设置中勾选「后台常驻 → 登录时自动在后台启动」。下次登录时，计划任务会启动托盘控制台和后台 Host，等到需要操作桌面时再建会话。想直接使用，也可以在主窗口点「启动并连接」。
 
-建会话是有代价的动作（拉起 Host、开子会话、注入 Agent，约 4–5 秒），所以控制台不背着人做：启动与注销后都停在空状态卡上，由人点按钮。
+**接入 AI**  在「设置 → AI 接入」复制 MCP 配置，添加到客户端并重新连接。默认安装的服务端位于 `%LOCALAPPDATA%\AgentDesk\app\agentdesk-mcp.exe`。详见 [MCP 配置与工具](docs/MCP.md)。
 
-Host 默认用主屏分辨率创建子会话，并在会话内拉起 `AgentDesk.Agent.exe`。
+| 任务阶段 | MCP 工具 | 命令行 |
+| --- | --- | --- |
+| 查看状态 | `agentdesk_status` | `agentdesk-cli status` |
+| 唤起并查看桌面 | `agentdesk_screenshot` | `agentdesk-cli capture --out shot.jpg` |
+| 完成后注销 | `agentdesk_logoff`，传入 `{"allowDangerous":true}` | `agentdesk-cli logoff --allow-dangerous` |
 
-**连子会话可能要你输一次 Windows 密码，也可能一次都不问。** 子会话登录不是"打开一个本地窗口"，而是一次真正的本机环回远程桌面登录（NLA / CredSSP）：RDP 控件先用当前登录会话的身份自动试一遍，试不过才弹 Windows 自己的凭据框。所以弹不弹只看一件事——**这台机器此刻的登录会话里，有没有能复用到 `localhost` 的凭据**，跟 AgentDesk 无关。
+**结束任务**  MCP 指引会要求 AI 保存结果，确认没有人工接管、其他使用者或未完成作业后，主动注销本次唤起的分身。是否调用取决于客户端。程序不会按空闲时长自动注销。如果 AI 没有执行，可以直接要求它「注销分身，保留后台服务」，或在控制台点「注销会话」。注销会关闭分身里的所有程序，未保存的内容可能丢失。
 
-- 密码登录或自动登录、本机无密码账户：通常不弹，凭据直接可用。
-- PIN / Windows Hello / 智能卡登录：会弹，会话里没有明文密码。
-- 目标账户与当前登录账户不一致、改过密码、微软账户 `MicrosoftAccount\` 拼法对不上：会弹。
-
-弹的时候框里的用户名（`机器名\账户名`）已经自动填好，你只需要输密码；框里那句「登录没有成功」是程序先自动试了一遍留下的痕迹，不用管。这是系统对话框，没有"记住我"，我们也不保存你的密码——**能免输的原因从来不是软件记住了密码，而是登录会话本身就有凭据**。同一次连接建好之后，开关窗口、进画中画、切观看模式都不会再问。
+**登录与锁屏**  Windows 可能要求输入登录密码。首次使用建议先在控制台验证能否登录。控制台可选存储子会话密码，使用 Windows DPAPI 加密后保存在本机。后台 Host 独立连接依赖 Windows 登录环境。AgentDesk 已移除周期性模拟鼠标移动，系统空闲锁屏策略仍可能生效。
 
 ## 让外部 agent 用：agentdesk-cli
 
@@ -161,11 +168,14 @@ $env:AGENTDESK_CLIENT = "Claude Code"
 
 认不出来时**动手的命令不执行**（退出码 4），并提示怎么署名——不做"随手编个名字"这种事。`--anonymous` 可以明确不署名，控制台显示"匿名调用方"。`agentdesk-cli whoami` 看这次被认成谁、凭什么。
 
-只读命令（`status` / `windows` / `env`）不更新"谁在操作"，免得中途查一次状态就把真名冲掉；`capture` 因为会出现在画面旁的动作提示里，仍算一次动作。
+控制台轮询和画中画抓帧不会覆盖外部调用方的操作记录。
 
 `--json` 把 Host 的原始响应透出来，适合脚本解析；退出码 0 成功、1 失败、2 用法错误、3 后台服务没运行。
 
 装到 PATH：`.\tools\install-cli.ps1`（打成单文件扔进 `%LOCALAPPDATA%\AgentDesk\bin`，只改当前用户的 PATH）。完整参数见 [docs/CLI.md](docs/CLI.md)，给外部 agent 直接用的技能描述在 [docs/agent-skills/claude-code/SKILL.md](docs/agent-skills/claude-code/SKILL.md)，复制到 `~/.claude/skills/agentdesk/` 即可。
+
+<details>
+<summary>展开早期版本的开发和实测记录（部分行为已变更）</summary>
 
 ### P0 实测记录（本机 Windows 11 26H2 build 26300）
 
@@ -257,6 +267,8 @@ $env:AGENTDESK_CLIENT = "Claude Code"
 ```
 
 没有做的部分（不是漏了，是这套结构下没做）：RDP 音频静音、游戏鼠标锁指针、系统组合键经 RDP 转发。画面现在确实是 RDP 原生渲染，但**键盘鼠标仍然走"Hook 消息 → IPC → `SendInput`"**，没有交给 RDP 控件的输入管道，所以这三项都缺了前提。要它们就得把输入真正交给 RDPSession，代价是输入绕一圈 RDP 协议，延迟反而更高。
+
+</details>
 
 ## 三条硬约束（写进代码，别绕）
 

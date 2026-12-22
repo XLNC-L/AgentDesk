@@ -382,7 +382,7 @@
                                        Foreground="{DynamicResource AdTextPrimary}">
                                 <TextBlock.ToolTip>
                                     <TextBlock TextWrapping="Wrap" MaxWidth="300"
-                                               Text="agent 要的是「随时能用」，而会话只能由控制台连出来。开着这一项，登录后控制台就以后台形态待命：不占桌面、不建会话，agent 一叫就建，你双击图标才看得到画面。" />
+                                               Text="登录后后台服务先待命。AI 首次操作时自动创建分身并显示画中画，注销后收起。单击托盘图标只打开控制台。" />
                                 </TextBlock.ToolTip>
                             </TextBlock>
                             <CheckBox x:Name="BackgroundCheck" Content="登录时自动在后台启动" Margin="0,2,0,0"

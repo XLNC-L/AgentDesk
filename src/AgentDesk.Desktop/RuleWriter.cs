@@ -36,6 +36,7 @@ internal static class RuleWriter
         "- 坐标是分身桌面的像素；截图默认缩到 1280，图上的点要乘回缩放比才是真坐标",
         "- 点按钮优先 `uia-click --name \"保存\"`，拿不到控件才退回 `click --x/--y`",
         "- 点完加 `--verify` 确认生效；等界面用 `wait`，不要 `sleep`",
+        "- 任务完成后保存结果，确认无人接管、没有其他人使用或未完成作业，主动用 `agentdesk_logoff {allowDangerous:true}` 或 `logoff --allow-dangerous` 注销本次唤起的分身。用户要求保留时除外。",
         "- 注销会话、退出后台服务、往系统目录写、执行脚本默认被拒，确实要做加 `--allow-dangerous`",
     });
 

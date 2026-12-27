@@ -42,12 +42,15 @@ public partial class PipWindow : Window
         _timer.Tick += async (_, _) => await RefreshAsync();
 
         PlaceBottomRight();
-        Loaded += (_, _) => _timer.Start();
-        Closed += (_, _) => _timer.Stop();
+
+        Closed += (_, _) => RefreshPause();
     }
 
-    /// <summary>小窗是「专注模式」的唯一出口：点 ×、点恢复、双击画面，都走这里回主界面。</summary>
+    /// <summary>点恢复、双击画面回主界面，点 × 只收起小窗。</summary>
     public event Action? RestoreRequested;
+    public event Action? DismissRequested;
+
+    private void OnDismissClick(object sender, RoutedEventArgs e) => DismissRequested?.Invoke();
 
     /// <summary>收起时把抓帧也停掉，别在后台空转。</summary>
     public void RefreshPause()
@@ -57,6 +60,7 @@ public partial class PipWindow : Window
         _canCapture = false;
         _loadedOnce = false;
         Frame.Source = null;
+        if (!_busy) DeleteFrame();
         Placeholder.Text = "正在启动分身…";
         Placeholder.Visibility = Visibility.Visible;
     }
@@ -81,11 +85,6 @@ public partial class PipWindow : Window
             Activate();
         }
 
-        if (!_timer.IsEnabled)
-        {
-            _timer.Start();
-        }
-
         PlaceBottomRightIfOffScreen();
 
         // 这个窗口以前出过"任务视图里有、屏幕上看不见"的问题：位置、可见性、DWM 遮蔽全都正常，
@@ -106,17 +105,30 @@ public partial class PipWindow : Window
     /// <summary>主窗口轮询到的状态顺手同步过来：谁在操作、会话还在不在。</summary>
     public void UpdateStatus(StatusDto? status)
     {
-        _canCapture = status is { State: "Running", ChildSessionId: > 0 };
-        if (status is null)
+        if (status is not { State: "Running", ChildSessionId: > 0 })
         {
-            SetLine("后台服务没在响应", "#FFCD4642");
+            if (_canCapture || _timer.IsEnabled || _loadedOnce) RefreshPause();
+            var line = status?.State switch
+            {
+                null => "后台服务未运行",
+                "Failed" => "分身连接失败，请查看控制台",
+                "LoggingOff" => "分身正在注销…",
+                "LoggedOff" => "分身已注销",
+                "Idle" when status.ChildSessionId > 0 => "分身已断开，等待重新连接",
+                "Idle" => "后台待命，等待 Agent 操作",
+                _ => "正在启动分身…"
+            };
+            Placeholder.Text = line;
+            Placeholder.Visibility = Visibility.Visible;
+            SetLine(line, "#FFE0A02A");
             return;
         }
 
-        if (!_canCapture)
+        _canCapture = true;
+        if (!_timer.IsEnabled)
         {
-            SetLine("正在启动分身…", "#FFE0A02A");
-            return;
+            _timer.Start();
+            _ = RefreshAsync();
         }
 
         if (status.WatchMode)
@@ -221,22 +233,19 @@ public partial class PipWindow : Window
                 return;
             }
 
-            if (!File.Exists(_framePath))
+            // 文件读取、WIC 解码与像素转换都在后台完成，只把冻结后的位图交给 UI。
+            var bitmap = await Task.Run(() =>
             {
-                return;
-            }
-
-            // 先整个读进内存再解码：Agent 那边可能正在写同一张图，直接给路径会被占用。
-            var bytes = await Task.Run(() => File.ReadAllBytes(_framePath));
-            if (generation != _generation) return;
-            using var stream = new MemoryStream(bytes);
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = stream;
-            bitmap.EndInit();
-            bitmap.Freeze();
-
+                using var stream = File.OpenRead(_framePath);
+                var image = new BitmapImage();
+                image.BeginInit();
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.StreamSource = stream;
+                image.EndInit();
+                image.Freeze();
+                return image;
+            });
+            if (generation != _generation || !_canCapture || !IsVisible) return;
             Frame.Source = bitmap;
             Placeholder.Visibility = Visibility.Collapsed;
             _loadedOnce = true;
@@ -247,13 +256,22 @@ public partial class PipWindow : Window
         }
         catch (Exception ex)
         {
+            if (generation != _generation) return;
             Placeholder.Text = Shorten(ex.Message) ?? "画面读不出来";
             Placeholder.Visibility = Visibility.Visible;
         }
         finally
         {
             _busy = false;
+            if (!_canCapture) DeleteFrame();
         }
+    }
+
+    private void DeleteFrame()
+    {
+        try { File.Delete(_framePath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static string? Shorten(string? text)

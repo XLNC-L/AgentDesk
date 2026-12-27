@@ -61,6 +61,11 @@ internal static class Program
         var agentChannel = new AgentChannel(Logger.Write);
         agentChannel.Start();
 
+        if (background)
+        {
+            controller.RecoverSession();
+        }
+
         var server = new IpcServer(
             controller,
             agentChannel,
@@ -126,6 +131,11 @@ internal static class Program
                 return;
             }
 
+            if (controller.State is (SessionState.Idle or SessionState.Failed or SessionState.LoggingOff) && controller.ChildSessionId != 0)
+            {
+                controller.CheckPendingLogoff();
+            }
+
             if (controller.State is not (SessionState.Running or SessionState.Ready or SessionState.Launching))
             {
                 return;
@@ -133,7 +143,8 @@ internal static class Program
 
             if (!ChildSessionApi.TryGetId(out var sessionId))
             {
-                controller.MarkLost("子会话已不存在（可能被注销或 RDP 连接已断开）");
+                // Windows 内直接注销也应走正常注销收尾。只断开 RDP 时会话仍在。
+                controller.CheckPendingLogoff();
                 return;
             }
 
@@ -197,7 +208,7 @@ internal static class Program
             agentChannel.Stop();
             try
             {
-                controller.Logoff();
+                controller.Logoff(shuttingDown: true);
             }
             catch (Exception ex)
             {
@@ -212,16 +223,13 @@ internal static class Program
     private static SessionOptions BuildOptions()
     {
         var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-        var credential = ReadSessionCredential();
 
         // 子会话尺寸必须等于主屏，否则同一用户的两个 explorer 会争同一份图标缓存，形成对刷。
         return SessionOptions.ForPrimaryDisplay(bounds.Width, bounds.Height) with
         {
             TargetPath = ResolveAgentPath(),
             TargetArguments = string.Empty,
-            Domain = credential.Domain,
-            UserName = credential.UserName,
-            Password = credential.Password,
+            ReadCredential = ReadSessionCredential,
         };
     }
 

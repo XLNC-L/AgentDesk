@@ -14,10 +14,10 @@ public partial class App : System.Windows.Application
     public static event Action? ThemeApplied;
 
     /// <summary>
-    /// 这次是被"开永久管理员权限"那句 UAC 提权重启拉起来的：窗口出来后要接着把开机任务建上。
+    /// 这次是被"切换登录任务"那句 UAC 提权重启拉起来的：窗口出来后要接着把开机任务建上。
     /// 建任务本身要管理员，所以只能等新进程（已经有权限）再落地。
     /// </summary>
-    public static bool PendingApplyAlwaysAdmin { get; set; }
+    public static bool PendingApplyLaunch { get; set; }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -30,10 +30,10 @@ public partial class App : System.Windows.Application
 
         Settings = UiSettings.Load();
 
-        // 开「永久管理员权限」时，当前这个进程自己弹 UAC 换了个管理员身份重开，
+        // 修改登录任务时，当前这个进程自己弹 UAC 换了个管理员身份重开，
         // 带的就是这个参数：窗口出来之后补建开机任务（建任务要权限，只能等这一步）。
-        PendingApplyAlwaysAdmin = e.Args.Any(arg =>
-            string.Equals(arg, "--apply-always-admin", StringComparison.OrdinalIgnoreCase));
+        PendingApplyLaunch = e.Args.Any(arg =>
+            arg is "--apply-launch" or "--apply-always-admin");
 
         // 控制台只能在用户自己的桌面上跑。落进分身会话会把那个会话占住，RDP 连不进来只得另建，
         // Agent 和画面从此分家（现场：Agent 在会话 5、画面在会话 7，抓屏全部 BitBlt 失败）。
@@ -52,7 +52,7 @@ public partial class App : System.Windows.Application
         // 这时候再拉一次只会无限循环，宁可照普通权限继续。
         if (Settings.AlwaysAdmin
             && !AdminLaunch.IsElevated()
-            && !PendingApplyAlwaysAdmin
+            && !PendingApplyLaunch
             && !e.Args.Any(arg => string.Equals(arg, "--from-task", StringComparison.OrdinalIgnoreCase))
             && AdminLaunch.IsInstalled())
         {
@@ -68,9 +68,19 @@ public partial class App : System.Windows.Application
 
         // 控制台只允许一个。第二个进程起来时先敲一下门：老实例应声就把自己亮到前台，
         // 这边立刻退出。放在提权重开之后——那条路径是自己换身份，不该被当成"重复启动"拦掉。
+        var wake = e.Args.Contains("--from-task") && AgentDesk.Core.Contract.HostWake.Requested;
         if (!SingleInstance.TryTakeOwnership())
         {
-            Log("已经有一个控制台在跑：已叫它到前台，这次退出");
+            // 普通权限控制台不能自行拉起 Host。已授权的登录任务只补后台服务，保留原界面。
+            if (wake && AdminLaunch.IsElevated() && !AgentDesk.Core.Contract.IpcClient.IsHostRunning()
+                && AgentDesk.Desktop.MainWindow.FindHostExe() is { } host)
+            {
+                using var service = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(host, "--background")
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                });
+            }
+            Log("控制台已有实例，本次退出");
             Shutdown();
             return;
         }
@@ -87,7 +97,8 @@ public partial class App : System.Windows.Application
         // 权限不再另开一扇窗挡在前面：主窗口照常出来，缺权限的提示在窗口里讲。
         // 这样有权限的人看到的就是正常界面，一次都不用多点。
         // 后台常驻要判断得早：Show 之前就得把窗口摆到屏幕外，否则开机时窗口会在眼前闪一下。
-        var background = e.Args.Any(arg => string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase));
+        var background = e.Args.Any(arg => string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
+            || wake;
 
         var window = new MainWindow();
         MainWindow = window;

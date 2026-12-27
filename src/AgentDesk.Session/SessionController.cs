@@ -77,6 +77,7 @@ public sealed class SessionController
         SessionConstraints.EnsureMatchesPrimary(_options.DesktopWidth, _options.DesktopHeight,
             Screen.PrimaryScreen?.Bounds.Width ?? 0, Screen.PrimaryScreen?.Bounds.Height ?? 0);
 
+        EnvironmentProbe.EnsureSessionPolicy(_log);
         if (!ChildSessionApi.Enable())
         {
             throw new InvalidOperationException("WTSEnableChildSessions 失败（家庭版不支持子会话）。");
@@ -139,14 +140,15 @@ public sealed class SessionController
             }
         }
 
-        _trayApps.RememberMainDesktop();
+        if (ChildSessionId == 0) _trayApps.RememberMainDesktop();
         Transition(SessionState.Connecting);
         if (needConnection && !_window.IsConnected)
         {
             _log("后台常驻：由 Host 连接子会话");
+            var credential = _options.ReadCredential?.Invoke() ?? (Domain: "", UserName: "", Password: "");
             _window.ConnectToChildSession(
                 _options.DesktopWidth, _options.DesktopHeight,
-                _options.Domain, _options.UserName, _options.Password);
+                credential.Domain, credential.UserName, credential.Password);
         }
         else if (!connectFromHost)
         {
@@ -174,7 +176,9 @@ public sealed class SessionController
         }
 
         _log($"子会话 id = {ChildSessionId}");
+        var resume = ChildSessionMarker.Read() == ChildSessionId;
         ChildSessionMarker.Write(ChildSessionId);
+        _trayApps.Bind(ChildSessionId, resume, _log);
 
         // 隐藏窗口也要关掉输入捕获，避免连接后抢走本机键鼠。
         InputBlocked = !needConnection || _window.SetInputBlocked(true);
@@ -198,17 +202,17 @@ public sealed class SessionController
     /// </para>
     /// 返回 true 表示现在没有 Host 连接占着画面（本来就没连，或者已经断开）。
     /// </summary>
-    public bool YieldSurface()
+    public bool YieldSurface(uint expectedId)
     {
+        if (_window.InvokeRequired)
+            return (bool)_window.Invoke(new Func<bool>(() => YieldSurface(expectedId)))!;
+        if (State != SessionState.Running || ChildSessionId == 0 || expectedId != ChildSessionId)
+            return false;
+
         if (!_window.IsConnected)
         {
             _log("画面本来就不在 Host 手上，无需让出");
             return true;
-        }
-
-        if (_window.InvokeRequired)
-        {
-            return (bool)_window.Invoke(new Func<bool>(YieldSurface))!;
         }
 
         var ok = _window.Disconnect();
@@ -262,25 +266,6 @@ public sealed class SessionController
         return path;
     }
 
-    /// <summary>
-    /// 会话在 Host 不知情的情况下消失（被系统注销、RDP 连接断掉等）。
-    /// 由外部健康检查调用，把状态机拉回 Failed，避免继续对外宣称 Running。
-    /// </summary>
-    public void MarkLost(string reason)
-    {
-        if (State is SessionState.Failed or SessionState.LoggingOff or SessionState.LoggedOff)
-        {
-            return;
-        }
-
-        _log($"子会话 {ChildSessionId} 已消失：{reason}");
-        LastError = reason;
-        ChildSessionId = 0;
-        ChildSessionMarker.Clear();
-        InputBlocked = false;
-        Transition(SessionState.Failed);
-    }
-
     /// <summary>随 Host 的健康检查记录已在分身中启动的托盘应用。</summary>
     public void ObserveTrayApps()
     {
@@ -290,47 +275,101 @@ public sealed class SessionController
         }
     }
 
-    /// <summary>注销会话并清理临时任务。</summary>
-    public void Logoff()
+    // 只登记已经存在、属于本应用的分身。待命时不连 RDP，也不补拉 Agent。
+    public void RecoverSession()
     {
-        if (State == SessionState.LoggingOff)
+        if (ChildSessionId != 0 || !ChildSessionApi.TryGetId(out var id) || ChildSessionApi.ConfirmedGone(id)) return;
+        using var main = System.Diagnostics.Process.GetCurrentProcess();
+        var names = ChildSessionApi.GetProcessNames(id);
+        if (!ResidualSessionPolicy.CanRecover(id, (uint)main.SessionId, ChildSessionMarker.Read(), names))
         {
+            _log($"已有子会话 {id}，未确认归属，不自动接管");
             return;
         }
 
-        Transition(SessionState.LoggingOff);
-        LastError = null;
-        if (ChildSessionId != 0)
+        ChildSessionId = id;
+        _trayApps.RememberMainDesktop();
+        _trayApps.Bind(id, true, _log);
+        _log($"恢复分身记录 {id}，保持待命");
+    }
+
+    public void CheckPendingLogoff()
+    {
+        if (ChildSessionId == 0) return;
+        if (ChildSessionApi.ConfirmedGone(ChildSessionId))
+            CompleteLogoff();
+        else
+            ObserveTrayApps();
+    }
+
+    public bool Logoff(bool shuttingDown = false)
+    {
+        // 在同一 STA 上仲裁启动与注销。等待 WTS 回收期间不占用 IPC 状态查询线程。
+        if (_window.InvokeRequired) return (bool)_window.Invoke(new Func<bool>(() => Logoff(shuttingDown)))!;
+        if (!shuttingDown && State is (SessionState.Enabling or SessionState.Connecting or SessionState.WaitingForSession
+            or SessionState.Ready or SessionState.Launching or SessionState.LoggingOff))
+            return false;
+        RecoverSession();
+        var id = ChildSessionId;
+        if (id == 0)
         {
-            var id = ChildSessionId;
-            _trayApps.ObserveChild(id);
-
-            // 只"请求"注销，然后自己轮询：WTSLogoffSession(wait:true) 要等会话里所有进程退场，
-            // 碰上不肯退的程序能卡几十秒，这段时间控制台一问状态就被拖着，画面永远在"正在连接"。
-            ChildSessionApi.Logoff(id);
-
-            var deadline = DateTime.Now + TimeSpan.FromSeconds(15);
-            while (DateTime.Now < deadline && !ChildSessionApi.IsGone(id))
-            {
-                Thread.Sleep(200);
-            }
-
-            // 超时也照样往下走：会话已经不可用了，留着状态没意义——但日志里要说清没等干净。
-            var gone = ChildSessionApi.IsGone(id);
-            if (gone)
-            {
-                _trayApps.Restore(_log);
-            }
-
-            _log(gone
-                ? $"已注销子会话 {id}"
-                : $"已请求注销子会话 {id}，15 秒后仍未完全退出（继续按已注销处理）");
+            if (ChildSessionApi.TryGetId(out var other) && !ChildSessionApi.ConfirmedGone(other))
+                return LogoffFailed($"子会话 {other} 归属未确认，已保留。");
+            var marker = ChildSessionMarker.Read();
+            if (marker != 0 && !ChildSessionApi.ConfirmedGone(marker))
+                return LogoffFailed($"暂时无法确认子会话 {marker} 的状态，未执行注销。");
+            CompleteLogoff();
+            return true;
         }
 
+        if (!ChildSessionApi.ConfirmedGone(id))
+        {
+            if (!ChildSessionApi.TryGetId(out var current) || current != id ||
+                ResidualSessionPolicy.Detect(ChildSessionApi.GetProcessNames(id)) != ResidualOwner.Unknown)
+                return LogoffFailed($"子会话 {id} 的归属发生变化，未执行注销。");
+
+            Transition(SessionState.LoggingOff);
+            _trayApps.ObserveChild(id);
+            if (!ChildSessionApi.Logoff(id) && !ChildSessionApi.ConfirmedGone(id))
+                return LogoffFailed($"Windows 未能注销分身 {id}，请稍后重试。");
+
+            var deadline = Environment.TickCount64 + 15000;
+            while (!ChildSessionApi.ConfirmedGone(id))
+            {
+                if (Environment.TickCount64 >= deadline)
+                {
+                    LastError = $"分身 {id} 仍在退出，已保留记录，稍后请用状态查询确认。";
+                    _log(LastError);
+                    return false; // 保持 LoggingOff，健康检查确认退出之前禁止按需重建。
+                }
+                Thread.Sleep(200);
+            }
+        }
+
+        CompleteLogoff();
+        return true;
+    }
+
+    private bool LogoffFailed(string error)
+    {
+        LastError = error;
+        _log(error);
+        Transition(SessionState.Failed);
+        return false;
+    }
+
+    private void CompleteLogoff()
+    {
+        if (ChildSessionId != 0)
+        {
+            _log($"已确认子会话 {ChildSessionId} 退出");
+            _trayApps.Restore(_log);
+        }
         _launcher.Delete(_taskName ?? string.Empty);
         _taskName = null;
         ChildSessionId = 0;
         ChildSessionMarker.Clear();
+        LastError = null;
         InputBlocked = false;
         Transition(SessionState.LoggedOff);
     }
@@ -352,6 +391,7 @@ public sealed class SessionController
         _log($"子会话改判：{ChildSessionId} → {sessionId}，把 Agent 挪过去");
         ChildSessionId = sessionId;
         ChildSessionMarker.Write(sessionId);
+        _trayApps.Bind(sessionId, false, _log);
         InputBlocked = true;
 
         await LaunchAsync().ConfigureAwait(true);

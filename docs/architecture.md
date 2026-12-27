@@ -94,7 +94,7 @@ Idle
 - 输入天然隔离：这些 `SendInput` 调用发生在子会话的窗口站里，事件只会进子会话的输入队列，主桌面的鼠标键盘完全不受影响。这正是普通 UIA/消息路线做不到的部分。
 - 为什么 `shell` 用 `UseShellExecute=false`：`ShellExecuteEx` 在子会话里会抛 `Operation is not valid due to the current state of the object`（找不到交互式 shell 状态），`CreateProcess` 正常。
 - 断线自愈：`AgentChannel.Send` 遇到 `IOException` / `SocketException` / `ObjectDisposedException` 就 `DisposeAgent()` 并抛错，Host 不再对外宣称"已连入"。
-- 会话存活检查：Host 每 3 秒用 `WTSGetChildSessionId` 复核，状态在 `Running/Ready/Launching` 但会话已不存在时调 `SessionController.MarkLost(...)` 回落 `Failed`，避免 UI 一直显示 Running 而画面是死的。
+- 会话存活检查：Host 每 3 秒用 `WTSGetChildSessionId` 复核，系统确认分身已注销后统一清理会话记录并通知控制台关闭画中画。RDP 短暂断线时保留分身。
 
 ## 6. 约束校验
 

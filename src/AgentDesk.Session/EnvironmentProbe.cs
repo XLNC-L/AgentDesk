@@ -25,6 +25,7 @@ public sealed class EnvironmentProbe
         new("elevated", "管理员权限"),
         new("child-session-api", "系统版本支持"),
         new("child-sessions-enabled", "子会话能力"),
+        new("single-session", "每用户会话限制"),
         new("task-launch", "计划任务拉起"),
         new("termservice", "远程桌面服务"),
         new("rdp-host", "远程桌面主机开关"),
@@ -39,6 +40,7 @@ public sealed class EnvironmentProbe
         "elevated" => CheckElevated(),
         "child-session-api" => CheckChildSessionApi(),
         "child-sessions-enabled" => CheckChildSessionsEnabled(),
+        "single-session" => CheckSingleSession(),
         "task-launch" => CheckTaskLaunch(),
         "termservice" => CheckTermService(),
         "rdp-host" => CheckRdpHost(),
@@ -71,12 +73,44 @@ public sealed class EnvironmentProbe
                     throw new InvalidOperationException("开启子会话能力失败（需要管理员权限）。");
                 }
                 return "已开启子会话能力。";
+            case "single-session":
+                EnsureSessionPolicy();
+                return "已检查本机每用户会话限制。";
             case "termservice-stopped":
                 StartTermService();
                 return "已请求启动远程桌面服务。";
             default:
                 throw new InvalidOperationException($"这项没有一键修复：{id}");
         }
+    }
+
+    private const string SingleSession = "fSingleSessionPerUser";
+
+    internal static EnvironmentItemDto SessionLimit(uint? policy, uint? local)
+    {
+        var blocked = policy == 1;
+        var repair = policy is null && local == 1;
+        return new("single-session", blocked ? "blocked" : repair ? "warning" : "ok", "每用户会话限制",
+            blocked ? "组策略限制每位用户只能有一个会话" : repair ? "本机限制了每用户会话数" : "未发现单会话限制",
+            blocked ? "请联系管理员确认远程桌面会话策略。AgentDesk 不会覆盖组策略。" :
+            repair ? "创建分身前将把本机 fSingleSessionPerUser 从 1 调整为 0。这是整台电脑的远程桌面设置。" :
+            "无需调整本机远程桌面设置。", repair);
+    }
+
+    private static EnvironmentItemDto CheckSingleSession() =>
+        SessionLimit(ReadDword(PolicyRdpKey, SingleSession), ReadDword(LocalRdpKey, SingleSession));
+
+    internal static void EnsureSessionPolicy(Action<string>? log = null)
+    {
+        var item = CheckSingleSession();
+        if (item.Level == "blocked") throw new InvalidOperationException(item.Summary + "。" + item.Detail);
+        if (!item.Fixable) return;
+        using var key = Registry.LocalMachine.OpenSubKey(LocalRdpKey, writable: true)
+            ?? throw new InvalidOperationException("无法打开远程桌面设置，请运行环境自检。");
+        if (key.GetValue(SingleSession) is not 1 || ReadDword(PolicyRdpKey, SingleSession) != null) return;
+        key.SetValue(SingleSession, 0, RegistryValueKind.DWord);
+        if (key.GetValue(SingleSession) is not 0) throw new InvalidOperationException("本机单会话限制仍然生效，请运行环境自检。");
+        log?.Invoke("本机 fSingleSessionPerUser 已从 1 调整为 0，组策略未修改");
     }
 
     // ---------------- 各项检查 ----------------

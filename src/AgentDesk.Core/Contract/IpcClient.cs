@@ -73,6 +73,9 @@ public sealed class IpcClient
     /// </summary>
     public string ClientName { get; init; } = IpcClient.ConsoleClient;
 
+    /// <summary>收发超时。长任务默认不限时，短轮询按需设置。</summary>
+    public int TimeoutMs { get; init; }
+
     /// <summary>控制台的默认客户端名，Host 用它区分"自己在轮询"和"外部 agent 在动手"。</summary>
     public const string ConsoleClient = "AgentDesk 控制台";
 
@@ -93,6 +96,7 @@ public sealed class IpcClient
                        ?? throw new InvalidOperationException("Host 未运行（找不到端点文件 host.endpoint）。");
 
         using var client = new TcpClient();
+        client.SendTimeout = client.ReceiveTimeout = TimeoutMs;
         client.Connect(IPAddress.Loopback, endpoint.Port);
 
         using var stream = client.GetStream();

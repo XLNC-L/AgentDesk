@@ -22,7 +22,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private static readonly Brush AmberDot = new SolidColorBrush(Color.FromRgb(0xE0, 0xA0, 0x2A));
     private static readonly Brush RedDot = new SolidColorBrush(Color.FromRgb(0xCD, 0x46, 0x42));
 
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
+    private readonly DispatcherTimer _timer = new(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(1200) };
     private System.Windows.Controls.Button? _maximizeCaptionButton;
     private RdpSurface? _surface;
 
@@ -92,11 +92,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>画面已被释放，等用户回来自动重连。</summary>
     private bool _surfaceReleased;
 
-    /// <summary>
-    /// 已经请后台常驻的 Host 让过一次画面了（一个子会话只接受一个 RDP 客户端）。
-    /// 只在首次连接和后续每次重连时再发，避免每秒轮询都去敲一遍门。
-    /// </summary>
-    private bool _surfaceYielded;
+    // 切换会话、收起或重建控件后，之前等待让出画面的操作不能再发起连接。
+    private int _surfaceGeneration;
 
     /// <summary>画面体检：连续几轮发现"该显示画面但格子没了"。</summary>
     private int _healthSuspect;
@@ -158,6 +155,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
+                    if (HostWake.Requested) return;
                     App.Log("第二次启动被拦下：把已有窗口亮到前台");
                     BringToFront();
                 }));
@@ -200,7 +198,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void CreateSurface()
     {
         _surface = new RdpSurface();
-        _surface.ConnectFailed += OnSurfaceConnectFailed;
+        var created = _surface;
+        _surface.ConnectFailed += reason => OnSurfaceConnectFailed(created, reason);
         SurfaceSlot.Children.Add(_surface.Host);
         _surface.Host.Visibility = Visibility.Collapsed;
     }
@@ -209,6 +208,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// 扔掉当前的 RDP 控件（不碰会话本身）。重连前必须走这条路：
     /// 控件实例经历过一次 258 之后就再也连不上了，只有换一个新实例才行。
     /// </summary>
+    private void InvalidateBackgroundSurface()
+    {
+        _surfaceGeneration++;
+        _connectRequested = false;
+        _connectFailures = 0;
+        _lastConnectAttempt = DateTime.MinValue;
+        _deskApplied = false;
+        DropSurface();
+    }
+
     private void DropSurface()
     {
         if (_surface is null)
@@ -218,15 +227,6 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         var surface = _surface;
         _surface = null;
-        try
-        {
-            surface.ConnectFailed -= OnSurfaceConnectFailed;
-        }
-        catch
-        {
-            // 解绑失败不影响后面重建。
-        }
-
         try
         {
             SurfaceSlot.Children.Remove(surface.Host);
@@ -250,10 +250,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// 连接半路断了（16 秒的 TCP 超时、被别的客户端顶掉）：不能再让界面一直转圈，
     /// 得把原因摆出来、给一个「再试一次」。断线原因在后台线程给，这里切回 UI 线程。
     /// </summary>
-    private void OnSurfaceConnectFailed(string reason)
+    private void OnSurfaceConnectFailed(RdpSurface source, string reason)
     {
         Dispatcher.BeginInvoke(new Action(async () =>
         {
+            if (!ReferenceEquals(_surface, source)) return;
             _connectRequested = false;
             _connectFailures++;
 
@@ -598,26 +599,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             App.Log("未提权：界面先照常打开，等用户点启动再请求管理员");
         }
 
-        // 刚才那次提权是「开永久管理员权限」发起的：窗口出来就把开机任务补上。
-        // 延到 Loaded 再跑，是为了让弹窗（万一失败）能盖在已经画好的界面上。
-        if (App.PendingApplyAlwaysAdmin)
+        if (App.PendingApplyLaunch)
         {
-            App.PendingApplyAlwaysAdmin = false;
-            App.Log("提权重启到位：开始补建开机任务 " + AdminLaunch.TaskName);
-            Dispatcher.InvokeAsync(async () =>
+            App.PendingApplyLaunch = false;
+            Dispatcher.InvokeAsync(() =>
             {
-                try
-                {
-                    if (await ApplyAlwaysAdminAsync())
-                    {
-                        App.Settings.Save();
-                        ActionText.Text = "永久管理员权限已开：下次开机起自动以管理员身份启动";
-                    }
-                }
-                catch (Exception ex)
-                {
-                    App.Log("补建开机任务失败：" + ex);
-                }
+                if (ApplyLaunchTasks(App.Settings))
+                    ActionText.Text = "已应用登录启动设置";
+                else
+                    App.Settings.Save(); // 失败时按任务计划程序的实际状态回写。
             }, DispatcherPriority.Loaded);
         }
     }
@@ -974,6 +964,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     // ---------------------------------------------------------------- 状态轮询
 
+    private long _nextWake;
     private async Task PollAsync()
     {
         _uiBeat++;
@@ -997,7 +988,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _hostOnline = running;
             if (!running)
             {
-                CloseSessionPreview();
+                if (_lastStatus?.BackgroundHost == true) InvalidateBackgroundSurface();
+                _lastStatus = null;
+                UpdateSessionPreview(null);
+                if (_elevated && !_askingClose && !_forceClose && !_startingUp &&
+                    Environment.TickCount64 >= _nextWake && HostWake.Requested)
+                {
+                    _nextWake = Environment.TickCount64 + 5000;
+                    await StartHostAsync(standby: true);
+                    return;
+                }
                 SetDot(GrayDot);
                 SubtitleText.Text = "没有 Agent 在操作";
                 StatusText.Text = "后台服务未运行";
@@ -1075,6 +1075,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void ApplyStatus(StatusDto status)
     {
+        if (status.BackgroundHost && (_lastSessionId != status.ChildSessionId ||
+            (_lastState == "Running" && status.State != "Running")))
+            InvalidateBackgroundSurface();
         _lastState = status.State;
         _lastSessionId = status.ChildSessionId;
         _lastStatus = status;
@@ -1227,7 +1230,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             SetDot(AmberDot);
             if (!_paused)
             {
-                ShowOverlay("后台常驻中",
+                ShowOverlay(status.ChildSessionId > 0 ? $"分身 {status.ChildSessionId} 仍在，等待重新连接" : "后台常驻中",
                     "AI 首次操作时会自动创建分身，也可以手动启动。",
                     "启动并连接", dot: AmberDot);
                 ActionText.Text = "后台常驻 · 等 agent 来活儿";
@@ -1248,6 +1251,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        // 托盘只更新状态和画中画，不给隐藏的 RDP 画面反复创建动画和布局。
+        if (status.BackgroundHost && (!IsVisible || !ShowInTaskbar)) return;
         SetDot(_surface?.IsConnected == true ? GreenDot : AmberDot);
         RestoreOverlayHint();
 
@@ -1660,60 +1665,47 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
-        // 后台常驻时 Host 自己连着子会话（它是会话的载体）。一个子会话同时只接受一个 RDP 客户端，
-        // 控制台这时候直连只会拿到 ExtendedDisconnectReason=0 的"内部错误"，然后无限重试。
-        // 连之前先请 Host 断开自己的控件：会话不注销，Agent 继续在里头干活，控制台随后接上同一个会话。
-        // 首次连接和每次重连各发一次即可（Host 那边幂等：本来没连着就直接回 true）。
-        if (status.BackgroundHost && (!_surfaceYielded || _connectFailures > 0))
-        {
-            _surfaceYielded = true;
-            try
-            {
-                var reply = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.YieldSurface));
-                App.Log("请 Host 让出画面：" + (reply.Ok ? "成功" : "没成") + " · " + reply.Message);
-                if (reply.Ok)
-                {
-                    // 断开是异步落地的：会话要从 Active 转到 Disconnected，控制台才连得上。
-                    // 这个转换耗时不定（实测 1~10 秒），盯着服务端的会话状态比死等固定秒数稳：
-                    // 一转到 Disconnected 就立刻去连，不用再撞一次"内部错误"。
-                    var deadline = DateTime.UtcNow.AddSeconds(12);
-                    while (DateTime.UtcNow < deadline)
-                    {
-                        await Task.Delay(400);
-                        try
-                        {
-                            var probe = await Task.Run(() =>
-                                new IpcClient().Send<ResponseDto>(Commands.SessionState));
-                            if (string.Equals(probe.Message, "Disconnected", StringComparison.OrdinalIgnoreCase))
-                            {
-                                App.Log("会话已转 Disconnected，开始连画面");
-                                break;
-                            }
-                        }
-                        catch
-                        {
-                            // 查不到就当它还在转，交给超时兜底。
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                App.Log("请 Host 让出画面出错：" + ex.Message);
-            }
-        }
-
+        // 在首次 await 之前占住连接位置。不要让下一次状态轮询启动并行的让出请求。
         _connecting = true;
         _lastConnectAttempt = DateTime.Now;
+        var surface = _surface;
+        var generation = _surfaceGeneration;
+        bool Current() => generation == _surfaceGeneration && ReferenceEquals(surface, _surface)
+            && !_surfaceReleased && !_paused && !_forceClose && _logoffAskedAt == default
+            && IsVisible && ShowInTaskbar && _hostOnline && _lastStatus is { State: "Running" }
+            && _lastStatus.ChildSessionId == status.ChildSessionId;
+
         try
         {
+            if (status.BackgroundHost)
+            {
+                if (!Current()) return;
+                var client = new IpcClient { TimeoutMs = 4000 };
+                var reply = await Task.Run(() => client.Send<ResponseDto>(
+                    Commands.YieldSurface, new { sessionId = status.ChildSessionId }));
+                if (!Current()) return;
+                if (!reply.Ok) throw new InvalidOperationException(reply.Message);
+                var deadline = Environment.TickCount64 + 12000;
+                while (Current())
+                {
+                    var probe = await Task.Run(() => client.Send<ResponseDto>(Commands.SessionState));
+                    if (!Current()) return;
+                    if (probe.Ok && probe.Message == "Disconnected") break;
+                    if (probe.Message == "None" || Environment.TickCount64 >= deadline)
+                        throw new TimeoutException("Host 尚未让出当前分身画面，稍后重试。");
+                    await Task.Delay(300);
+                }
+                if (!Current()) return;
+                App.Log($"会话 {status.ChildSessionId} 已转 Disconnected，开始连画面");
+            }
+
             // 自适应缩放时会话一开始就按目标档位建，之后窗口再变也不重设。
             var (connectW, connectH) = App.Settings.AdaptiveScale
                 ? FixedDesktopSize ?? (1920, 1080)
                 : (1920, 1080);
 
             // 存过子会话密码就自动登录，不用每次在画面上手输。
-            _surface.Password = App.Settings.SessionPassword;
+            surface.Password = App.Settings.SessionPassword;
 
             // RDP 连不到旧会话时会自行新建。控件初始化期间也可能发生注销，
             // 所以接已有画面前，再核对该会话里的 Agent 进程。
@@ -1723,7 +1715,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 return;
             }
 
-            var ok = _surface.Connect(connectW, connectH, out var error);
+            var ok = surface.Connect(connectW, connectH, out var error);
             _connectRequested = ok;
             _connectFailures = ok ? 0 : _connectFailures + 1;
 
@@ -1731,7 +1723,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             // 这里必须再压一次，不然界面写着"只读"、人却能在画面里点。
             if (ok)
             {
-                _surface.SetInputEnabled(!_watchMode);
+                surface.SetInputEnabled(!_watchMode);
             }
             if (!ok)
             {
@@ -1741,6 +1733,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             else
             {
                 App.Log("已发起 ConnectToChildSession");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(surface, _surface))
+            {
+                _connectRequested = false;
+                _connectFailures++;
+                App.Log("画面交接失败：" + ex.GetBaseException().Message);
             }
         }
         finally
@@ -2127,7 +2128,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>
     /// 专注模式：点「画中画」就把主窗口收起来，只留那个置顶小窗。
-    /// 小窗里点 ×、点「恢复」、双击画面都回主界面；主界面回到前台时小窗关掉。
+    /// 点 × 收起画中画，点「恢复」或双击画面回到主界面。
     /// </summary>
     private void OnPipClick(object sender, RoutedEventArgs e)
     {
@@ -2162,46 +2163,33 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ShowSessionPreview(activate: true);
     }
 
-    private bool _previewOffered;
+    private readonly PreviewPolicy _previewPolicy = new();
 
-    private void UpdateSessionPreview(StatusDto status)
+    private void UpdateSessionPreview(StatusDto? status)
     {
-        if (status.State is "Idle" or "LoggingOff" or "LoggedOff" or "Failed")
+        var action = _previewPolicy.Update(status, App.Settings.AutoPictureInPicture, _pip?.IsVisible == true);
+        if (action == PreviewAction.Close)
         {
-            CloseSessionPreview();
+            // Closed 会停止抓帧、清空引用。不要走手动「恢复」路径，以免唤起主窗口。
+            _pip?.Close();
             return;
         }
-
-        // 每轮会话只自动弹一次。用户已经打开主窗口或主动收起小窗时，不再打断。
-        if (!_previewOffered && status.BackgroundHost && _backgroundMode)
-        {
-            _previewOffered = true;
-            if (!IsVisible || !ShowInTaskbar)
-            {
-                ShowSessionPreview(activate: false);
-            }
-        }
-
-        if (_pip is { IsVisible: true })
+        if (action == PreviewAction.Show)
+            ShowSessionPreview(activate: false);
+        else if (_pip is { IsVisible: true })
         {
             _pip.UpdateStatus(status);
-            if (status.State == "Running")
-            {
-                SetPipState(true);
-            }
+            SetPipState(status?.State == "Running");
         }
     }
 
-    private void CloseSessionPreview()
+    private void DismissPreview()
     {
-        _previewOffered = false;
-        if (_pip is { IsVisible: true })
-        {
-            _pip.RefreshPause();
-            _pip.Hide();
-            SetPipState(false);
-            App.Log("分身已结束，收起画中画");
-        }
+        if (_pip is not { IsVisible: true }) return;
+        _previewPolicy.Dismiss(_lastStatus?.ChildSessionId ?? 0);
+        _pip.RefreshPause();
+        _pip.Hide();
+        SetPipState(false);
     }
 
     private void ShowSessionPreview(bool activate)
@@ -2210,6 +2198,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         {
             _pip = new PipWindow(this);
             _pip.RestoreRequested += ExitFocusMode;
+            _pip.DismissRequested += DismissPreview;
             // 窗口被别人真关掉（关闭主窗口、系统关窗、以后可能的快捷键）时，
             // 字段要跟着置空，否则下次点按钮会在一个已关闭的窗口上 Show()，直接抛异常。
             _pip.Closed += (_, _) =>
@@ -2222,6 +2211,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _pip.ShowAgain(activate);
         _pip.UpdateStatus(_lastStatus);
         SetPipState(true);
+        if (!activate) return; // 自动预览不改变控制台可见性，也不抢前台焦点。
         ActionText.Text = "已进入专注模式：鼠标移上去点「恢复」回来";
 
         // 主窗口收掉，屏幕只剩小窗。任务栏图标一起消失，别再让人以为程序挂了。
@@ -2271,14 +2261,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>把控制台收进托盘：任务栏、屏幕都腾出来，后台照跑，操作不打断。</summary>
     private void HideToTray(string note)
     {
+        _surfaceGeneration++;
         BackgroundLog.Write("收进托盘 · " + note);
-
-        if (_pip is { IsVisible: true })
-        {
-            _pip.Hide();
-            _pip.RefreshPause();
-            SetPipState(false);
-        }
 
         Hide();
         ActionText.Text = note;
@@ -2356,7 +2340,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         _connectRequested = false;
-        _connecting = false;
+        _surfaceGeneration++;
         _deskApplied = false;
         _lastConnectAttempt = DateTime.MinValue;
         _displayModeDirty = true;
@@ -2589,13 +2573,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         Topmost = true;
         Topmost = false;
 
-        if (_pip is not null)
-        {
-            _pip.Hide();
-            _pip.RefreshPause();
-        }
-
-        SetPipState(false);
+        DismissPreview();
         ActionText.Text = "已回到主界面";
 
         // 从托盘打开只恢复界面。先问 Host，避免用上次的 Running 或尚未初始化的状态建会话。
@@ -2692,6 +2670,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private UiSettings? _settingsBackup;
 
+    private void SaveRuleTargets()
+    {
+        // 规则文件修改立即生效，但不能把尚未确认的设置一起写入磁盘。
+        var saved = _settingsBackup ?? App.Settings;
+        saved.RuleTargets = new List<string>(App.Settings.RuleTargets);
+        saved.Save();
+    }
+
     // 设置抽屉开着的时候，画面相关项有没有被动过。只有动过才重排/重设会话分辨率：
     // 以前关抽屉每次都无条件"关缩放 → 重设分辨率 → 再开缩放 → 整窗重绘"，
     // 明明只是改了图标显示，画面也要白闪两下。
@@ -2704,6 +2690,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// </summary>
     private void OnSettingsClick(object sender, RoutedEventArgs e)
     {
+        if (SettingsPane.IsVisible) return;
+        App.Settings.AlwaysAdmin = AdminLaunch.IsInstalled();
+        App.Settings.BackgroundOnLogon = BackgroundLaunch.IsInstalled();
         _settingsBackup = App.Settings.Clone();
         _displayModeDirty = false;
         _displayLayoutDirty = false;
@@ -2727,9 +2716,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         CloseTrayRadio.IsChecked = App.Settings.CloseAction == "tray";
         CloseExitRadio.IsChecked = App.Settings.CloseAction == "exit";
         ReleaseCheck.IsChecked = App.Settings.ReleaseSurfaceOnTray;
+        AutoPipCheck.IsChecked = App.Settings.AutoPictureInPicture;
         AlwaysAdminCheck.IsChecked = App.Settings.AlwaysAdmin;
         // 以"系统里真有这个任务"为准：任务被人删了、被组策略清了，这里就不该还显示勾着。
-        BackgroundCheck.IsChecked = App.Settings.BackgroundOnLogon && BackgroundLaunch.IsInstalled();
+        BackgroundCheck.IsChecked = App.Settings.BackgroundOnLogon;
         SessionPasswordBox.Password = App.Settings.SessionPassword;
         SyncSurfaceOptionStates();
         RefreshRuleTargets();
@@ -2832,7 +2822,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             remove.Click += (_, _) =>
             {
                 App.Settings.RuleTargets.Remove(path);
-                App.Settings.Save();
+                SaveRuleTargets();
                 RefreshRuleTargets();
                 ActionText.Text = "已从列表移除；文件里写进去的内容还在，要撤点「一键还原」";
             };
@@ -2872,7 +2862,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             added++;
         }
 
-        App.Settings.Save();
+        SaveRuleTargets();
         RefreshRuleTargets();
         ActionText.Text = added > 0
             ? $"已添加 {added} 个文件，点「写入全部」生效"
@@ -2961,7 +2951,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // 还原成功的从列表摘掉；失败的留着，好让人知道哪个还得手工收拾。
         App.Settings.RuleTargets.RemoveAll(path => !failed.Contains(path));
-        App.Settings.Save();
+        SaveRuleTargets();
         RefreshRuleTargets();
 
         ActionText.Text = failed.Count == 0
@@ -3321,133 +3311,119 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ResCombo.SelectedIndex = 0;
     }
 
+    private bool _savingSettings;
+
     private async void OnSettingsSave(object sender, RoutedEventArgs e)
     {
-        if (!await ApplyAlwaysAdminAsync())
-        {
-            return;
-        }
-
-        // 关掉自启动时先别问，等设置落盘、抽屉收起再问，不然弹窗盖在抽屉上像出错了。
-        var askStopBackground = ApplyBackgroundService();
-
-        // 停手秒数可能还没离开输入框（直接点保存），这里再收一次。
-        CommitAutoReleaseSeconds();
-        _autoTakeover = App.Settings.AutoTakeover;
-
-        // 密码框平时不往外读，只在保存这一刻取一次；变了就顺手喂给当前控件，
-        // 下次重连直接生效，不用再关一次程序。
-        var password = SessionPasswordBox.Password;
-        if (!string.Equals(password, App.Settings.SessionPassword, StringComparison.Ordinal))
-        {
-            App.Settings.SessionPassword = password;
-            if (_surface is not null)
-            {
-                _surface.Password = password;
-            }
-
-            App.Log(string.IsNullOrEmpty(password)
-                ? "已清除子会话密码，以后连接会弹凭据框"
-                : "已保存子会话密码（DPAPI 加密），下次连接自动登录");
-        }
-
-        App.Settings.Save();
-        CloseSettings();
-        ActionText.Text = "设置已保存";
-
-        if (askStopBackground)
-        {
-            await AskStopBackgroundAsync();
-        }
-    }
-
-    /// <summary>
-    /// 「登录时自动在后台启动」落地：勾上就建登录任务（要管理员），取消就删掉。
-    /// 返回值表示"删完任务后要不要问一句正在跑的这个怎么办"。
-    /// </summary>
-    private bool ApplyBackgroundService()
-    {
-        var want = App.Settings.BackgroundOnLogon;
-        var installed = BackgroundLaunch.IsInstalled();
-
-        if (want == installed)
-        {
-            // 界面和系统对齐：任务不在就别让设置里挂着"开"。
-            App.Settings.BackgroundOnLogon = installed;
-            return false;
-        }
-
-        if (want)
-        {
-            if (!AdminLaunch.IsElevated())
-            {
-                RevertBackground();
-                ShowError("要先有管理员权限", "建登录任务是系统级授权，得用管理员身份才行。"
-                    + "先把界面提到管理员（右上角「控制中心 → 退出」后重新以管理员身份打开，或在权限卡上点「立即提权」），再来勾这一项。");
-                return false;
-            }
-
-            var exe = Environment.ProcessPath;
-            try
-            {
-                BackgroundLaunch.Install(exe!);
-                App.Log($"已建后台常驻任务 {BackgroundLaunch.TaskName}（{exe}）");
-                ActionText.Text = "后台常驻已开：下次登录起自动待命";
-
-                // 两个登录任务不能并存：一次登录会把两个控制台都拉起来，后起的那个敲一下门，
-                // 就把已经在后台的这个叫回前台——界面自己跳出来，后台常驻等于没做成。
-                // 后台任务本身已经是最高权限，那个前台任务留着纯属添乱，顺手清掉。
-                if (AdminLaunch.IsInstalled())
-                {
-                    try
-                    {
-                        AdminLaunch.Uninstall();
-                        App.Settings.AlwaysAdmin = false;
-                        AlwaysAdminCheck.IsChecked = false;
-                        App.Log($"已删掉重复的开机任务 {AdminLaunch.TaskName}（和后台常驻二选一）");
-                    }
-                    catch (Exception ex)
-                    {
-                        App.Log("删重复的开机任务失败：" + ex.GetBaseException().Message);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                App.Log("建后台常驻任务失败：" + ex);
-                RevertBackground();
-                ShowError("没建成后台启动任务", "建计划任务失败：" + ex.GetBaseException().Message
-                    + "\n\n开关已退回关闭状态，可以稍后再试，或者用「环境自检」看看任务计划程序有没有被组策略挡住。");
-                return false;
-            }
-
-            return false;
-        }
-
+        if (_savingSettings || _settingsBackup == null) return;
+        _savingSettings = true;
         try
         {
-            BackgroundLaunch.Uninstall();
-            App.Log($"已删后台常驻任务 {BackgroundLaunch.TaskName}");
-            ActionText.Text = "后台常驻已关：下次登录不再自动启动";
+            CommitAutoReleaseSeconds();
+            var settings = App.Settings.Clone();
+            settings.AutoPictureInPicture = AutoPipCheck.IsChecked == true;
+            settings.AlwaysAdmin = AlwaysAdminCheck.IsChecked == true;
+            settings.BackgroundOnLogon = BackgroundCheck.IsChecked == true;
+            if (settings.AlwaysAdmin && settings.BackgroundOnLogon)
+            {
+                settings.BackgroundOnLogon = await ShowModalAsync(
+                    "选择登录时的启动方式", "后台常驻和永久管理员权限都使用最高权限。登录时要在托盘待命，还是打开控制台？",
+                    "后台常驻", "打开控制台");
+                settings.AlwaysAdmin = !settings.BackgroundOnLogon;
+            }
+
+            var password = SessionPasswordBox.Password;
+            if (password != settings.SessionPassword)
+            {
+                settings.SessionPassword = password;
+                if (password != settings.SessionPassword)
+                {
+                    ShowError("保存失败", "无法加密分身密码，原有设置已保留。");
+                    return;
+                }
+            }
+
+            var old = _settingsBackup;
+            var launchChanged = old.BackgroundOnLogon != settings.BackgroundOnLogon ||
+                                old.AlwaysAdmin != settings.AlwaysAdmin;
+            if (launchChanged && !_elevated)
+            {
+                // 两种启动模式都先提权，再切换任务。取消 UAC 时保留原任务和设置。
+                if (!settings.Save()) { ShowError("未能保存设置", "请检查 ui.json 是否可写。"); return; }
+                if (!RunElevated("--apply-launch"))
+                {
+                    old.Save();
+                    App.Settings.CopyFrom(old);
+                    ResetLaunchChecks(old);
+                }
+                return;
+            }
+
+            if (launchChanged && !ApplyLaunchTasks(settings))
+            {
+                ResetLaunchChecks(settings);
+                return;
+            }
+
+            if (!settings.Save())
+            {
+                if (launchChanged) ApplyLaunchTasks(old);
+                ResetLaunchChecks(old);
+                ShowError("未能保存设置", "请检查 ui.json 是否可写。");
+                return;
+            }
+
+            App.Settings.CopyFrom(settings);
+            _autoTakeover = settings.AutoTakeover;
+            if (_surface != null) _surface.Password = password;
+            CloseSettings();
+            ActionText.Text = "设置已保存";
+            if (old.BackgroundOnLogon && !settings.BackgroundOnLogon && !settings.AlwaysAdmin)
+                await AskStopBackgroundAsync();
+        }
+        finally { _savingSettings = false; }
+    }
+
+    private void ResetLaunchChecks(UiSettings settings)
+    {
+        AlwaysAdminCheck.IsChecked = settings.AlwaysAdmin;
+        BackgroundCheck.IsChecked = settings.BackgroundOnLogon;
+    }
+
+    // 先建后删，失败时只撤销本次新建的任务，不能把原来的登录方式一起丢掉。
+    private bool ApplyLaunchTasks(UiSettings settings)
+    {
+        var hadBackground = BackgroundLaunch.IsInstalled();
+        var hadAdmin = AdminLaunch.IsInstalled();
+        try
+        {
+            if (!_elevated) throw new InvalidOperationException("需要管理员权限。");
+            var exe = Environment.ProcessPath ?? throw new InvalidOperationException("未找到控制台程序。");
+            if (settings.BackgroundOnLogon && !hadBackground) BackgroundLaunch.Install(exe);
+            if (settings.AlwaysAdmin && !hadAdmin) AdminLaunch.Install(exe);
+            if (settings.BackgroundOnLogon && !BackgroundLaunch.IsInstalled() ||
+                settings.AlwaysAdmin && !AdminLaunch.IsInstalled())
+                throw new InvalidOperationException("新登录任务未就绪。");
+            if (!settings.BackgroundOnLogon && hadBackground) BackgroundLaunch.Uninstall();
+            if (!settings.AlwaysAdmin && hadAdmin) AdminLaunch.Uninstall();
+            if (BackgroundLaunch.IsInstalled() != settings.BackgroundOnLogon ||
+                AdminLaunch.IsInstalled() != settings.AlwaysAdmin)
+                throw new InvalidOperationException("登录任务与设置不一致。");
+            return true;
         }
         catch (Exception ex)
         {
-            App.Log("删后台常驻任务失败：" + ex);
-            RevertBackground();
-            ShowError("没删掉后台启动任务", "删计划任务失败：" + ex.GetBaseException().Message
-                + "\n\n任务还在，下次登录仍会自动启动。可以再点一次保存，或在「任务计划程序」里删掉 "
-                + BackgroundLaunch.TaskName + "。");
+            try
+            {
+                if (!hadAdmin && AdminLaunch.IsInstalled()) AdminLaunch.Uninstall();
+                if (!hadBackground && BackgroundLaunch.IsInstalled()) BackgroundLaunch.Uninstall();
+            }
+            catch (Exception cleanup) { App.Log("回退登录任务失败：" + cleanup.Message); }
+            settings.BackgroundOnLogon = BackgroundLaunch.IsInstalled();
+            settings.AlwaysAdmin = AdminLaunch.IsInstalled();
+            ShowError("未能更新登录任务", ex.GetBaseException().Message);
             return false;
         }
-
-        return true;
-    }
-
-    /// <summary>开关退回原状，界面和内存一起回。</summary>
-    private void RevertBackground()
-    {
-        App.Settings.BackgroundOnLogon = BackgroundLaunch.IsInstalled();
-        BackgroundCheck.IsChecked = App.Settings.BackgroundOnLogon;
     }
 
     /// <summary>
@@ -3478,135 +3454,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     /// <summary>
-    /// 「永久管理员权限」落地：勾上就建登录任务（要管理员），取消就删掉。
-    /// <para>
-    /// 三种以前会"点了没反应"的情况都在这里接住了：
-    /// 1. 勾了但当前是普通权限 → 自己弹 UAC 换个管理员身份重开，新进程起来补建任务（不用人去找哪里提权）；
-    /// 2. 后台常驻已经管着开机启动 → 明说二选一，让人自己挑，不再把勾悄悄抹掉；
-    /// 3. 建/删任务失败 → 开关退回原状，不留在"设置里写着开、系统里没有"的半开状态。
-    /// </para>
-    /// </summary>
-    private async Task<bool> ApplyAlwaysAdminAsync()
-    {
-        var want = App.Settings.AlwaysAdmin;
-        var installed = AdminLaunch.IsInstalled();
-
-        if (want == installed)
-        {
-            return true;
-        }
-
-        if (want)
-        {
-            // 后台常驻拉起来的本来就是管理员身份，两个登录任务并存还会把界面弹到脸上。
-            // 以前这里是静默把勾归零——人只看到"勾了又没了"，所以改成当面问一句。
-            if (BackgroundLaunch.IsInstalled())
-            {
-                var switchOver = await ShowModalAsync(
-                    "和后台常驻二选一",
-                    "「登录时自动在后台启动」已经管着开机启动了，它拉起来的本来就是管理员身份，"
-                    + "再建一个开机任务只会把界面弹到脸上，后台常驻等于白开。\n\n"
-                    + "要改成「永久管理员权限」吗？会关掉后台常驻。",
-                    "切换过去", "保持后台常驻");
-
-                if (!switchOver)
-                {
-                    App.Settings.AlwaysAdmin = false;
-                    AlwaysAdminCheck.IsChecked = false;
-                    ActionText.Text = "保持后台常驻，永久管理员权限没有开";
-                    return true;
-                }
-
-                try
-                {
-                    BackgroundLaunch.Uninstall();
-                    App.Settings.BackgroundOnLogon = false;
-                    BackgroundCheck.IsChecked = false;
-                    App.Log($"已删后台常驻任务 {BackgroundLaunch.TaskName}（改用永久管理员权限）");
-                }
-                catch (Exception ex)
-                {
-                    App.Log("删后台常驻任务失败：" + ex);
-                    RevertAlwaysAdmin();
-                    ShowError("没切过去", "要开永久管理员权限，得先把后台常驻关掉，但删它的登录任务失败了："
-                        + ex.GetBaseException().Message
-                        + "\n\n可以先把「登录时自动在后台启动」关掉并保存，再回来勾这一项。");
-                    return false;
-                }
-            }
-
-            // 建登录任务是系统级授权。没权限时不再让人自己去找提权入口，直接弹 UAC 换身份重开，
-            // 勾选状态先落盘，新进程（已经是管理员）起来接着把任务建上。
-            if (!AdminLaunch.IsElevated())
-            {
-                App.Settings.AlwaysAdmin = true;
-                App.Settings.Save();
-                App.Log("开永久管理员权限需要提权：勾选已落盘，发起 UAC 提权重启");
-                if (RunElevated("--apply-always-admin"))
-                {
-                    return false;   // 当前这个正在退出，后面的事交给新进程
-                }
-
-                // UAC 被取消或者没起来：勾选退回去，别留个假的"已开"。
-                App.Settings.AlwaysAdmin = false;
-                App.Settings.Save();
-                RevertAlwaysAdmin();
-                ShowError("已取消提权", "建开机任务是系统级授权，得用管理员身份才行。"
-                    + "刚才的提权没有完成，所以这一项没有打开。再勾一次保存，会重新弹提权确认。");
-                return false;
-            }
-
-            var exe = Environment.ProcessPath;
-            try
-            {
-                AdminLaunch.Install(exe!);
-                App.Log($"已建开机任务 {AdminLaunch.TaskName}（{exe}）");
-                ActionText.Text = "永久管理员权限已开：下次开机起自动以管理员身份启动";
-            }
-            catch (Exception ex)
-            {
-                App.Log("建开机任务失败：" + ex);
-                RevertAlwaysAdmin();
-                ShowError("没建成开机任务", "建计划任务失败：" + ex.GetBaseException().Message
-                    + "\n\n开关已退回关闭状态，可以稍后再试，或者用「环境自检」看看任务计划程序有没有被组策略挡住。");
-                return false;
-            }
-
-            return true;
-        }
-
-        try
-        {
-            AdminLaunch.Uninstall();
-            App.Log($"已删开机任务 {AdminLaunch.TaskName}");
-            ActionText.Text = "永久管理员权限已关：下次启动照旧按需提权";
-        }
-        catch (Exception ex)
-        {
-            App.Log("删开机任务失败：" + ex);
-            ShowError("没删掉开机任务", "删计划任务失败：" + ex.GetBaseException().Message
-                + "\n\n任务还在，下次开机仍会以管理员启动。可以再点一次保存，或在「任务计划程序」里删掉 "
-                + AdminLaunch.TaskName + "。");
-            return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>开关退回原状，界面和内存一起回。</summary>
-    private void RevertAlwaysAdmin()
-    {
-        App.Settings.AlwaysAdmin = AdminLaunch.IsInstalled();
-        AlwaysAdminCheck.IsChecked = App.Settings.AlwaysAdmin;
-    }
-
-    /// <summary>
     /// 关抽屉。只有真动过画面相关的项才重排 / 重设会话分辨率，
     /// 否则只把被抽屉盖住的那条露出来，画面本身一点不动——以前无条件切一遍缩放，正好白闪两下。
     /// </summary>
     private void CloseSettings()
     {
         SettingsPane.Visibility = Visibility.Collapsed;
+        SessionPasswordBox.Clear();
         _settingsBackup = null;
 
         var mode = _displayModeDirty;
@@ -3632,6 +3486,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void OnSettingsCancel(object sender, RoutedEventArgs e)
     {
+        if (_savingSettings) return;
         if (_settingsBackup is not null)
         {
             App.Settings.CopyFrom(_settingsBackup);
@@ -3742,7 +3597,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         _badgeOn = BadgeItem.IsChecked;
         App.Settings.BadgeOn = _badgeOn;
-        App.Settings.Save();
+        if (_settingsBackup != null) _settingsBackup.BadgeOn = _badgeOn;
+        (_settingsBackup ?? App.Settings).Save();
         UpdateBadge();
     }
 
@@ -3764,7 +3620,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// 看着就像程序卡死了。
     /// </para>
     /// </summary>
-    private async Task StartHostAsync()
+    private Task? _hostStartup;
+
+    private Task StartHostAsync(bool standby = false)
+    {
+        if (_hostStartup is { IsCompleted: false }) return _hostStartup;
+        return _hostStartup = LaunchHostAsync(standby);
+    }
+
+    private async Task LaunchHostAsync(bool standby)
     {
         var clock = Stopwatch.StartNew();
 
@@ -3794,10 +3658,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             {
                 UseShellExecute = true,
                 WindowStyle = ProcessWindowStyle.Minimized,
-                Arguments = _backgroundMode ? "--background" : string.Empty,
+                Arguments = standby || _backgroundMode ? "--background" : string.Empty,
             }));
 
             ActionText.Text = "已拉起后台服务，等它就绪…";
+            for (var attempt = 0; attempt < 30; attempt++)
+            {
+                if (await Task.Run(IpcClient.IsHostRunning)) break;
+                await Task.Delay(100);
+            }
             App.Log($"已启动 Host：{path}（探测 {probeMs} ms / 找文件 {findMs} ms / 拉起 {clock.ElapsedMilliseconds - probeMs - findMs} ms）");
         }
         catch (Exception ex)
@@ -3807,7 +3676,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    private static string? FindHostExe()
+    internal static string? FindHostExe()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         for (var depth = 0; depth < 6 && directory is not null; depth++, directory = directory.Parent)
@@ -4101,7 +3970,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 return;
             case "exit":
                 // 没有分身就直接关；有分身先注销，别把会话和 Agent 留成孤儿。
-                if (!warn)
+                if (!warn && !_hostOnline)
                 {
                     _timer.Stop();
                     return;
@@ -4191,8 +4060,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return false;
         }
 
-        return status.State is "Running" or "Launching" or "Preparing" or "Connecting"
-            or "Ready" or "WaitingForSession";
+        return status.State != "LoggedOff";
     }
 
     private void SetDot(Brush brush)

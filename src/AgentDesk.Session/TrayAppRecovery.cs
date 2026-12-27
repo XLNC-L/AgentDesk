@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text.Json;
+using AgentDesk.Core;
 using AgentDesk.Session.Interop;
 
 namespace AgentDesk.Session;
@@ -18,12 +20,16 @@ internal sealed class TrayAppRecovery
     private readonly HashSet<string> _seenInChild = new();
     private uint _mainId;
 
-    public TrayAppRecovery() : this(ChildSessionApi.HasProcess, LaunchPackage) { }
+    private readonly string? _file;
+    private uint _childId;
 
-    internal TrayAppRecovery(Func<uint, string, bool> isRunning, Action<string> launch)
+    public TrayAppRecovery() : this(ChildSessionApi.HasProcess, LaunchPackage, ChildSessionMarker.FilePath + ".tray") { }
+
+    internal TrayAppRecovery(Func<uint, string, bool> isRunning, Action<string> launch, string? file = null)
     {
         _isRunning = isRunning;
         _launch = launch;
+        _file = file;
     }
 
     public void RememberMainDesktop()
@@ -32,6 +38,7 @@ internal sealed class TrayAppRecovery
         lock (_original)
         {
             _mainId = (uint)host.SessionId;
+            _childId = 0;
             _original.Clear();
             _seenInChild.Clear();
             foreach (var (name, _) in Apps)
@@ -44,6 +51,48 @@ internal sealed class TrayAppRecovery
         }
     }
 
+    // Host 被强制重启后，主桌面上可能已经找不到原来的进程。
+    private sealed record Snapshot(uint Main, uint Child, string[] Original, string[] Seen);
+
+    public void Bind(uint child, bool resume, Action<string> log)
+    {
+        lock (_original)
+        {
+            _childId = child;
+            if (resume && _file != null && File.Exists(_file))
+            {
+                try
+                {
+                    var saved = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(_file));
+                    if (saved?.Child == child && saved.Main == _mainId)
+                    {
+                        foreach (var (name, _) in Apps)
+                        {
+                            if (saved.Original?.Contains(name) != true) continue;
+                            _original.Add(name);
+                            if (saved.Seen?.Contains(name) == true) _seenInChild.Add(name);
+                        }
+                    }
+                }
+                catch (Exception ex) { log("读取托盘恢复记录失败：" + ex.Message); }
+            }
+            Save();
+        }
+        ObserveChild(child);
+    }
+
+    private void Save()
+    {
+        if (_file == null || _childId == 0) return;
+        try
+        {
+            File.WriteAllText(_file, JsonSerializer.Serialize(
+                new Snapshot(_mainId, _childId, _original.ToArray(), _seenInChild.ToArray())));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     // 有时分身里的实例先退，有时同名进程短暂重叠，不能只在注销前取一次快照。
     public void ObserveChild(uint childId)
     {
@@ -54,6 +103,7 @@ internal sealed class TrayAppRecovery
                 if (!_seenInChild.Contains(name) && _isRunning(childId, name))
                 {
                     _seenInChild.Add(name);
+                    Save();
                 }
             }
         }
@@ -75,6 +125,10 @@ internal sealed class TrayAppRecovery
         lock (_original)
         {
             displaced = _seenInChild.ToArray();
+            _childId = 0;
+            try { if (_file != null) File.Delete(_file); }
+            catch (Exception ex) { log("清理托盘恢复记录失败：" + ex.Message); }
+            _childId = 0;
             _original.Clear();
             _seenInChild.Clear();
         }

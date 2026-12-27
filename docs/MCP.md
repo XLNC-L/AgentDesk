@@ -2,6 +2,8 @@
 
 `agentdesk-mcp.exe` 是个 stdio 的 MCP 服务器，把 AgentDesk 的动作包成工具。Claude Code、Cursor、Claude Desktop 之类支持 MCP 的客户端都能接。
 
+当 Host 不在运行时，MCP 会尝试通过已有控制台或已注册的登录任务唤起后台服务。查询状态不会创建分身。若状态为 Idle 且 childSessionId 大于 0，表示 Host 恢复了原分身的记录，可以继续使用或主动注销。
+
 ## 安装
 
 使用 [Windows 安装器](https://github.com/XLNC-L/AgentDesk/releases/latest) 时，MCP 服务端位于安装目录的 `app` 文件夹。升级后重新连接客户端，刷新工具列表。若使用源码仓库的 `tools/install-cli.ps1` 单独安装，程序位于 `%LOCALAPPDATA%\AgentDesk\bin`。
@@ -40,7 +42,7 @@ v0.1.10 提供 40 个工具。后台待命时先查询状态，截图或列窗�
 | 工具 | 干什么 |
 | --- | --- |
 | `agentdesk_status` | 只查询状态，不唤起分身 |
-| `agentdesk_logoff` | 注销分身并收起画中画，需要显式传入 `allowDangerous: true` |
+| `agentdesk_logoff` | 注销分身并保留后台服务，确认注销后自动关闭画中画。需要显式传入 `allowDangerous: true` |
 | `agentdesk_screenshot` | 截图，回路径和尺寸（默认缩到 1280 宽） |
 | `agentdesk_windows` | 顶层窗口清单 |
 | `agentdesk_uia` | 控件树：类型、名字、矩形、可用动作 |

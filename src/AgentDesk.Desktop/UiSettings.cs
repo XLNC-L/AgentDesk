@@ -87,6 +87,8 @@ public sealed class UiSettings
     /// <summary>收进托盘超过 60 秒就把画面控件整个释放掉，恢复时重新连。实测省 100 多兆，代价是回来要等一下。</summary>
     public bool ReleaseSurfaceOnTray { get; set; }
 
+    public bool AutoPictureInPicture { get; set; } = true;
+
     /// <summary>
     /// 永久管理员权限：建一个登录触发的计划任务，以后每次开机都以管理员身份启动，
     /// 不再每次弹 UAC。默认关。关掉会把任务删掉。
@@ -137,7 +139,7 @@ public sealed class UiSettings
         return new UiSettings();
     }
 
-    public void Save()
+    public bool Save()
     {
         try
         {
@@ -147,19 +149,28 @@ public sealed class UiSettings
                 Directory.CreateDirectory(directory);
             }
 
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOptions));
+            var temp = FilePath + "." + Environment.ProcessId + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, JsonSerializer.Serialize(this, JsonOptions));
+                File.Move(temp, FilePath, overwrite: true);
+            }
+            finally { File.Delete(temp); }
 
             // 卸载器不解析 JSON，只认这份纯文本清单：每行一个规则文件路径。
             // 卸载时按它把写进别人文件里的 AgentDesk 段落撤掉，不留尾巴。
             if (!string.IsNullOrEmpty(directory))
             {
-                File.WriteAllLines(Path.Combine(directory, "rules-targets.txt"), RuleTargets);
+                try { File.WriteAllLines(Path.Combine(directory, "rules-targets.txt"), RuleTargets); }
+                catch (Exception ex) { App.Log("写规则文件清单失败：" + ex.Message); }
             }
         }
         catch (Exception ex)
         {
             App.Log("写入 ui.json 失败：" + ex.Message);
+            return false;
         }
+        return true;
     }
 
     public UiSettings Clone() => new()
@@ -178,6 +189,7 @@ public sealed class UiSettings
         AdaptiveScale = AdaptiveScale,
         CloseAction = CloseAction,
         ReleaseSurfaceOnTray = ReleaseSurfaceOnTray,
+        AutoPictureInPicture = AutoPictureInPicture,
         AlwaysAdmin = AlwaysAdmin,
         BackgroundOnLogon = BackgroundOnLogon,
         RuleTargets = new List<string>(RuleTargets),
@@ -199,6 +211,7 @@ public sealed class UiSettings
         AdaptiveScale = other.AdaptiveScale;
         CloseAction = other.CloseAction;
         ReleaseSurfaceOnTray = other.ReleaseSurfaceOnTray;
+        AutoPictureInPicture = other.AutoPictureInPicture;
         AlwaysAdmin = other.AlwaysAdmin;
         BackgroundOnLogon = other.BackgroundOnLogon;
         RuleTargets = new List<string>(other.RuleTargets);

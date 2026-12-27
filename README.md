@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.11-2ea44f?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.12-2ea44f?style=for-the-badge" alt="Download"></a>
   <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20Pro-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"></a>
   <img src="https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET 8">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="MIT">
@@ -33,37 +33,32 @@
 
 ## 下载
 
-**[下载 AgentDesk 0.1.11 安装器（Windows x64）](https://github.com/XLNC-L/AgentDesk/releases/download/v0.1.11/AgentDesk-0.1.11-setup.exe)** · [发布说明和 SHA-256](https://github.com/XLNC-L/AgentDesk/releases/tag/v0.1.11) · [更新日志](CHANGELOG.md)
+**[下载 AgentDesk 0.1.12 安装器（Windows x64）](https://github.com/XLNC-L/AgentDesk/releases/download/v0.1.12/AgentDesk-0.1.12-setup.exe)** · [发布说明和 SHA-256](https://github.com/XLNC-L/AgentDesk/releases/tag/v0.1.12) · [更新日志](CHANGELOG.md)
 
 - 支持 Windows 10 / 11 专业版、企业版或教育版。家庭版缺少 Windows 子会话功能。
 - 安装器自带 .NET 运行时。默认安装到当前用户的 `%LOCALAPPDATA%\AgentDesk`，安装时无需提权。创建分身需要管理员权限。
-- 升级前先保存分身里的工作、注销分身并退出 AgentDesk。升级后重新连接 MCP 客户端，以加载新的注销工具。使用旧版规则文件的用户可在设置中更新 AgentDesk 段落。
+- 升级前先保存分身里的工作、注销分身并退出 AgentDesk。升级后重新连接 MCP 客户端，以加载本版的后台唤起逻辑。使用旧版规则文件的用户可在设置中更新 AgentDesk 段落。
 - 安装包未签名，Windows 可能显示未知发布者提示。请核对下载来源和发布页的 SHA-256。
 
-## 0.1.11 有什么变化
+## 0.1.12 有什么变化
 
-这一版集中修"分身起不来"和"明明已经有权限，却还要人去点一下"这两类问题。
+- **按需启动分身。** 登录后可以只留后台服务和托盘。AI 首次截图或列窗口时，Host 自动创建分身，无需手动打开控制台。
+- **画中画跟随会话。** 可在设置里选择是否自动显示。任务暂停时小窗保持打开，手动收起后本轮不再弹出，注销完成后自动关闭。
+- **核实注销结果。** Host 重启后能找回本次分身，确认它已从 Windows 会话列表消失后才报告注销成功。
+- **修复设置和连接问题。** 切换登录任务前先验证新任务，连接时读取最新保存的凭据。控制台接管画面时会取消过期的连接请求。
 
-| 现场 | 原因 | 现在 |
-| --- | --- | --- |
-| 点启动后直接变成失败，日志报 `Value does not fall within the expected range` 或 `0x80070002` | 后台 Host 连子会话时完全没带账号密码，控件停在没人看得见的登录界面，20 秒后判定会话没起来，再去拉 Agent 必然失败 | Host 自己从设置里解出保存的密码，预填用户名后送进控件，直接进桌面 |
-| 分身永远建不出来，事件日志里 `会话 N 断开，原因代码 12` | 系统被设成"每用户只允许一个会话"（`fSingleSessionPerUser=1`），同账号第二个会话被秒断 | 启动前检查并纠正这个值 |
-| 后台常驻时打开控制台，画面一直停在"正在连接" | Host 占着会话，一个子会话同时只接受一个 RDP 客户端，控制台再连只会拿到"内部错误"并无限重试 | 控制台连之前请 Host 让出画面，会话转 Disconnected 后接管。实测 2 秒完成，AI 抓图不受影响 |
-| 勾上「永久管理员权限」点保存，勾又变回没勾 | 和后台常驻冲突时代码静默把勾抹掉，不给任何提示 | 明确问一句二选一；当前没有管理员权限时自己弹 UAC 提权重启，新进程回来补建任务 |
-| 没开控制台时，AI 一调用就报"要先点启动并连接" | 命令行只会报错，不会自救 | 自己借已注册的登录任务静默拉起（不弹 UAC），从零到就绪 11~14 秒 |
+## 后台模式
 
-另外清理了历史遗留的 14 个 `AgentDesk-Launch-*` 计划任务。
+后台 Host 可以独立创建分身。CLI 和 MCP 在服务未运行时会尝试通过已打开的控制台或已注册的登录任务唤起服务。
 
-## 0.1.10 有什么变化
-
-后台 Host 可以独立建会话。即使没有打开控制台，第一条截图或窗口查询也能唤起分身。控制台收在托盘时，AI 唤起分身会自动显示置顶画中画。每次会话只自动显示一次，手动收起后不会反复弹出。打开主窗口时可以直接查看画面。收进托盘时仍有后台运行提示，AI 操作期间不再重复通知。
+**设置 → 后台常驻 → Agent 操作时自动显示画中画** 默认开启。Agent 首次操作时，小窗会置顶显示，不抢焦点。暂停或短暂断线时小窗保持打开，确认注销分身后自动关闭。点 × 可提前收起小窗，同一轮会话不会反复弹出。点「恢复」或双击画面可回到控制台。关闭自动显示后仍可手动打开画中画。
 
 | 操作 | 结果 |
 | --- | --- |
 | 登录后待命、单击托盘图标、查询状态 | 不创建分身 |
 | AI 首次截图、列窗口或请求启动 | Host 建立分身并启动 Agent |
 | 用户打开已有分身的控制台 | 可以看画面和接管操作 |
-| AI 或用户注销分身 | 关闭分身及其程序，收起画中画，保留后台服务 |
+| AI 或用户注销分身 | Windows 确认注销后自动关闭画中画，保留托盘和后台服务 |
 | 在托盘菜单选择退出 | 注销分身并关闭后台服务和控制台 |
 
 > 分身使用你的 Windows 账户，可以访问同一账户下的文件和网络。请只接入可信的客户端。某些单实例应用可能随分身登录而切换会话。注销时，AgentDesk 会尝试恢复原本在主桌面运行、且在分身中出现过的 EarTrumpet 和 TranslucentTB。
@@ -133,6 +128,8 @@ dotnet build AgentDesk.sln -c Release
 控制台本身**不**在清单里强要管理员（`asInvoker`）：双击后主窗口直接出来，有管理员令牌就是正常界面，什么都不弹；没有令牌时窗口内才弹一层权限提示，讲清为什么要管理员、不给会怎样，点「以管理员身份启动」才 `runas` 自己，在 UAC 上点「否」就留在界面里并说明结果。为什么要管理员：建子会话、把 RDP 控件跨会话嵌进窗口，这些都由系统按令牌校验，普通权限一律被拒。提权之后 `AgentDesk.Host` 由控制台直接继承管理员令牌拉起，不再弹第二次 UAC。
 
 ## 使用
+
+**系统设置**  建分身前会检查每用户会话限制。若本机的 `fSingleSessionPerUser` 为 1，且没有组织策略指定该值，Host 会把本机值改为 0。这项调整影响整台电脑。若组策略限制每用户只能有一个会话，AgentDesk 会保留策略并提示原因。
 
 **按需启动**  在控制台的设置中勾选「后台常驻 → 登录时自动在后台启动」。下次登录时，计划任务会启动托盘控制台和后台 Host，等到需要操作桌面时再建会话。想直接使用，也可以在主窗口点「启动并连接」。
 

@@ -41,6 +41,11 @@ public static class ResidualSessionPolicy
         return ResidualOwner.Unknown;
     }
 
+    // 必须是 Windows 当前报告的子会话，同时有 AgentDesk 的归属证据。
+    internal static bool CanRecover(uint id, uint main, uint marker, IReadOnlyList<string> names) =>
+        id is not (0 or uint.MaxValue) && id != main && Detect(names) == ResidualOwner.Unknown &&
+        (marker == id || names.Contains("AgentDesk.Agent", StringComparer.OrdinalIgnoreCase));
+
     /// <summary>生成给用户看的提示文案。</summary>
     public static string Describe(ResidualOwner owner, uint sessionId)
     {

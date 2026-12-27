@@ -241,10 +241,11 @@ public sealed class RdpHostWindow : Form
     /// </summary>
     private bool ApplyPassword(object ocx, string? password)
     {
-        if (string.IsNullOrWhiteSpace(password))
+        if (string.IsNullOrEmpty(password))
         {
-            Log?.Invoke("没有可用的子会话密码，退回凭据框（这个窗口在屏幕外，没人看得见它）");
-            return false;
+            // 同一控件可能复用于下一次登录。删除密码后须清掉控件内的旧凭据。
+            try { Invoke(ocx, "ResetPassword"); } catch { }
+            password = string.Empty;
         }
 
         var written = 0;
@@ -275,6 +276,7 @@ public sealed class RdpHostWindow : Form
             }
         }
 
+        if (password.Length == 0) return false;
         Log?.Invoke(written > 0
             ? $"已带上子会话密码（写入 {written} 处）"
             : "密码没能写进控件，退回凭据框");

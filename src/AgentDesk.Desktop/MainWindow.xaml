@@ -382,9 +382,11 @@
                                        Foreground="{DynamicResource AdTextPrimary}">
                                 <TextBlock.ToolTip>
                                     <TextBlock TextWrapping="Wrap" MaxWidth="300"
-                                               Text="登录后后台服务先待命。AI 首次操作时自动创建分身并显示画中画，注销后收起。单击托盘图标只打开控制台。" />
+                                               Text="登录后后台服务先待命。AI 首次操作时创建分身。单击托盘图标只打开控制台。" />
                                 </TextBlock.ToolTip>
                             </TextBlock>
+                            <CheckBox x:Name="AutoPipCheck" Content="Agent 操作时自动显示画中画" Margin="0,2,0,0"
+                                      ToolTip="每次分身会话自动显示一次，不抢焦点。注销分身后自动关闭，点 × 可提前收起。" />
                             <CheckBox x:Name="BackgroundCheck" Content="登录时自动在后台启动" Margin="0,2,0,0"
                                       Checked="OnBackgroundCheckChanged" Unchecked="OnBackgroundCheckChanged">
                                 <CheckBox.ToolTip>

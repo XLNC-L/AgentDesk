@@ -251,7 +251,8 @@ public sealed record StatusDto(
     int LastTakeoverSeconds = 0,
     bool LastTakeoverAuto = false,
     string? LastTakeoverNote = null,
-    bool BackgroundHost = false);
+    bool BackgroundHost = false,
+    bool AgentActive = false);
 
 /// <summary>一次性响应。</summary>
 public sealed record ResponseDto(bool Ok, string? Message);

@@ -62,6 +62,23 @@ public static class ChildSessionApi
         return NativeMethods.WTSLogoffSession(IntPtr.Zero, sessionId, wait);
     }
 
+    // 单次 WTS 查询失败（包括权限或服务异常）不能作为注销成功的证据。
+    public static bool ConfirmedGone(uint id)
+    {
+        if (id is 0 or uint.MaxValue || !Wts.WTSEnumerateSessions(IntPtr.Zero, 0, 1, out var list, out var count))
+            return false;
+        try
+        {
+            if (count == 0 || list == IntPtr.Zero) return false;
+            for (int i = 0; i < count; i++)
+            {
+                if ((uint)Marshal.ReadInt32(list, i * Marshal.SizeOf<Wts.SessionInfo>()) == id) return false;
+            }
+            return true;
+        }
+        finally { Wts.WTSFreeMemory(list); }
+    }
+
     /// <summary>会话是不是已经没了（注销完成或本来就查不到）。</summary>
     public static bool IsGone(uint sessionId)
     {
@@ -237,6 +254,18 @@ public static class ChildSessionApi
     private static class Wts
     {
         public const int ConnectState = 8;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SessionInfo
+        {
+            public uint SessionId;
+            public IntPtr WinStation;
+            public int State;
+        }
+
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool WTSEnumerateSessions(IntPtr server, int reserved, int version,
+            out IntPtr sessions, out int count);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct ProcessInfo

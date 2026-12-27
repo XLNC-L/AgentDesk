@@ -43,8 +43,8 @@
 
                     <ui:Button Grid.Column="2" AutomationProperties.Name="关闭画中画"
                                Style="{StaticResource AdAnimButtonAccent}" Appearance="Transparent"
-                               Height="22" Width="22" Padding="0" Click="OnRestoreClick"
-                               ToolTip="回到主界面">
+                               Height="22" Width="22" Padding="0" Click="OnDismissClick"
+                               ToolTip="收起画中画，保留分身和后台服务">
                         <ui:Button.Icon>
                             <ui:SymbolIcon Symbol="Dismiss24" FontSize="12" />
                         </ui:Button.Icon>

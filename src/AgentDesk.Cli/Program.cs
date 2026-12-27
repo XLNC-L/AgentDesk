@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -134,10 +133,10 @@ internal static class Program
             // 会话重建时控制台会重启 Host，端点文件会有一两秒的空档——
             // 这时候直接判"没在运行"会让正在跑的 agent 以为后台塌了，所以先等一小会儿。
             // 等不到就自己去拉：借登录任务静默起来，agent 不必等人来点"启动并连接"。
-            if (!WakeHost(15000))
+            if (!HostWake.Ensure())
             {
                 Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
-                Console.Error.WriteLine("机器上也没有可用的开机任务（设置里「登录时自动在后台启动」是关的？），"
+                Console.Error.WriteLine("未能通过控制台或登录任务唤起服务，"
                     + "先在控制台里点「启动并连接」，或者在设置里把后台常驻打开。");
                 return ExitNoHost;
             }
@@ -148,7 +147,7 @@ internal static class Program
         {
             // Host 没起来时这里是唯一会抛 InvalidOperationException 的地方（端点文件不存在）。
             // 别急着报错：先借登录任务把它静默拉起来，这条命令原样再走一次。
-            if (!WakeHost(15000))
+            if (!HostWake.Ensure())
             {
                 Console.Error.WriteLine(ex.Message);
                 Console.Error.WriteLine("后台服务没在运行，也没能自己拉起来：检查设置里「登录时自动在后台启动」是不是关着。");
@@ -794,7 +793,7 @@ internal static class Program
         var wantUiaId = line.Get("automation-id") ?? line.Get("id");
         if (wantUia is not null || wantUiaId is not null)
         {
-            if (!WakeHost(15000))
+            if (!HostWake.Ensure())
             {
                 Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
                 return ExitNoHost;
@@ -850,7 +849,7 @@ internal static class Program
 
         IpcClient Ipc() => new() { ClientName = client };
 
-        if (!WakeHost(15000))
+        if (!HostWake.Ensure())
         {
             Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
             return ExitNoHost;
@@ -1014,110 +1013,6 @@ internal static class Program
     /// 抓一张图并和基准比。<c>--since 基准.png</c> 给基准；不给就只抓这一张当基准，
     /// 顺带把路径打出来，下次用它。
     /// </summary>
-    /// <summary>
-    /// 幂等"确保就绪"：Host 在跑、会话在、Agent 已连。已经好了就立刻返回，
-    /// 没起会话就请求重建，然后等到超时。给 agent 的第一步用，省得自己写三段判断。
-    /// </summary>
-    /// <summary>
-    /// 等后台服务可用，最多等 <paramref name="milliseconds"/> 毫秒。
-    /// 会话重建会重启 Host，端点文件有一两秒空档，直接判"没在运行"是误报。
-    /// </summary>
-    private static bool WaitHost(int milliseconds)
-    {
-        if (IpcClient.IsHostRunning())
-        {
-            return true;
-        }
-
-        var deadline = DateTime.UtcNow.AddMilliseconds(milliseconds);
-        while (DateTime.UtcNow < deadline)
-        {
-            Thread.Sleep(150);
-            if (IpcClient.IsHostRunning())
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// 后台服务没跑的时候自己去拉一把，别让 agent 卡在"得有人先去控制台点一下启动"。
-    /// <para>
-    /// 借的是设置里已经注册好的登录任务：任务本身就是最高权限，<c>schtasks /Run</c> 不弹 UAC，
-    /// 所以整个过程不用人守着屏幕。优先后台常驻形态（窗口摆在屏幕外、只留托盘）；
-    /// 机器上只有「永久管理员权限」那个任务时也能用，代价是会露出一扇控制台窗口——能用总比不能用强。
-    /// </para>
-    /// </summary>
-    private static bool WakeHost(int waitMs)
-    {
-        if (IpcClient.IsHostRunning())
-        {
-            return true;
-        }
-
-        (string Name, string Note)[] tasks =
-        {
-            ("AgentDesk-Background", "已用「后台常驻」任务静默拉起（不显示窗口）"),
-            ("AgentDesk-Elevated", "没有后台常驻任务，改用「永久管理员权限」任务拉起（会显示控制台窗口）"),
-        };
-
-        foreach (var (name, note) in tasks)
-        {
-            if (!RunScheduledTask(name))
-            {
-                continue;
-            }
-
-            Console.Error.WriteLine("后台服务没在运行：" + note + "，等它就绪…");
-            if (WaitHost(waitMs))
-            {
-                return true;
-            }
-        }
-
-        return IpcClient.IsHostRunning();
-    }
-
-    /// <summary>
-    /// <c>schtasks /Run</c> 一个已注册的任务（任务自己带最高权限，不弹 UAC）。
-    /// 没这个任务、或者任务跑不起来，都返回 false，交给下一个候选。
-    /// </summary>
-    private static bool RunScheduledTask(string taskName)
-    {
-        try
-        {
-            var info = new ProcessStartInfo("schtasks.exe", $"/Run /TN \"{taskName}\"")
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-
-            using var process = Process.Start(info);
-            if (process is null)
-            {
-                return false;
-            }
-
-            // 输出很小，读完再等退出：不读会把管道塞满，进程卡在写里。
-            _ = process.StandardOutput.ReadToEnd();
-            _ = process.StandardError.ReadToEnd();
-            if (!process.WaitForExit(4000))
-            {
-                return false;
-            }
-
-            return process.ExitCode == 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     /// <summary>这条异常是"Host 正在重启/已退出"，不是命令本身出错——等一会儿再看。</summary>
     private static bool IsHostRestarting(Exception ex)
     {
@@ -1143,10 +1038,10 @@ internal static class Program
         var started = DateTime.UtcNow;
         var deadline = started.AddSeconds(timeout);
 
-        if (!WaitHost(2500) && !WakeHost(25000))
+        if (!HostWake.Ensure(Math.Min(timeout * 1000, 25000)))
         {
             Console.Error.WriteLine("后台服务没在运行，而且没能自己拉起来。");
-            Console.Error.WriteLine("机器上没有可用的开机任务（设置里「登录时自动在后台启动」是关的？），"
+            Console.Error.WriteLine("未能通过控制台或登录任务唤起服务，"
                 + "先在控制台里点「启动并连接」，或者在设置里把后台常驻打开。");
             return ExitNoHost;
         }
@@ -1434,7 +1329,7 @@ internal static class Program
                           ?? Path.Combine(Path.GetTempPath(), $"agentdesk-diff-{DateTime.Now:HHmmss}.png");
         var maxWidth = line.Has("max-width") ? line.GetInt("max-width", 0) : 0;
 
-        if (!WakeHost(15000))
+        if (!HostWake.Ensure())
         {
             Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
             return ExitNoHost;
@@ -2196,8 +2091,10 @@ internal static class Program
 
     private static void PrintStatus(JsonElement root)
     {
-        Console.Out.WriteLine($"状态      {StateText(Text(root, "state"))}");
         var sessionId = Text(root, "childSessionId");
+        var state = Text(root, "state");
+        var stateText = state == "Idle" && sessionId is not ("0" or "") ? "待命（已有分身，可继续连接或注销）" : StateText(state);
+        Console.Out.WriteLine($"状态      {stateText}");
         Console.Out.WriteLine(sessionId is "0" or ""
             ? "分身会话  无"
             : $"分身会话  {sessionId}（Windows 会话号：这台机器上给分身单独开的那个登录会话）");

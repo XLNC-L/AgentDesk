@@ -659,9 +659,10 @@ internal sealed class RdpSurface : IDisposable
     /// </summary>
     private bool ApplyPassword(object ocx)
     {
-        if (string.IsNullOrWhiteSpace(Password))
+        if (string.IsNullOrEmpty(Password))
         {
-            return false;
+            try { ocx.GetType().InvokeMember("ResetPassword", BindingFlags.InvokeMethod, null, ocx, null); }
+            catch { /* 旧控件还会通过下方 ClearTextPassword 清空。 */ }
         }
 
         var written = 0;
@@ -683,7 +684,7 @@ internal sealed class RdpSurface : IDisposable
             try
             {
                 target.GetType().InvokeMember(
-                    "ClearTextPassword", BindingFlags.SetProperty, null, target, new object[] { Password });
+                    "ClearTextPassword", BindingFlags.SetProperty, null, target, new object[] { Password ?? string.Empty });
                 written++;
             }
             catch
@@ -692,6 +693,7 @@ internal sealed class RdpSurface : IDisposable
             }
         }
 
+        if (string.IsNullOrEmpty(Password)) return false;
         App.Log(written > 0
             ? $"已带上保存的子会话密码（写入 {written} 处），这次不弹凭据框"
             : "保存的密码没能写进控件，退回弹凭据框手输");

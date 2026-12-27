@@ -550,7 +550,7 @@ internal static class Tools
 
     private static bool StatusIs(string caller, string wanted)
     {
-        if (!IpcClient.IsHostRunning())
+        if (!HostWake.Ensure())
         {
             return false;
         }
@@ -563,7 +563,7 @@ internal static class Tools
 
     private static bool WindowPresent(string caller, string titleFragment)
     {
-        if (!IpcClient.IsHostRunning())
+        if (!HostWake.Ensure())
         {
             return false;
         }
@@ -764,9 +764,9 @@ internal static class Tools
             return ("find_click 需要 text：界面上要点的文字。", true);
         }
 
-        if (!IpcClient.IsHostRunning())
+        if (!HostWake.Ensure())
         {
-            return ("后台服务没在运行。让用户在 AgentDesk 控制台点「启动并连接」。", true);
+            return ("未能通过控制台或登录任务唤起后台服务，请检查后台常驻设置。", true);
         }
 
         var ipc = new IpcClient { ClientName = caller };
@@ -929,9 +929,9 @@ internal static class Tools
 
     private static (string Text, bool Failed) Send(string caller, string command, object? arguments)
     {
-        if (!IpcClient.IsHostRunning())
+        if (!HostWake.Ensure())
         {
-            return ("后台服务没在运行。让用户在 AgentDesk 控制台点「启动并连接」。", true);
+            return ("未能通过控制台或登录任务唤起后台服务，请检查后台常驻设置。", true);
         }
 
         string raw;
@@ -964,9 +964,9 @@ internal static class Tools
     /// <summary>status 的响应是结构化字段、没有 message，这里翻成人话。</summary>
     private static (string Text, bool Failed) Status(string caller)
     {
-        if (!IpcClient.IsHostRunning())
+        if (!HostWake.Ensure())
         {
-            return ("后台服务没在运行。让用户在 AgentDesk 控制台点「启动并连接」。", true);
+            return ("未能通过控制台或登录任务唤起后台服务，请检查后台常驻设置。", true);
         }
 
         var raw = new IpcClient { ClientName = caller }.SendRaw(Commands.Status);
@@ -981,6 +981,7 @@ internal static class Tools
         {
             "Running" => $"会话在跑（子会话 {sessionId}），可以开始操作。",
             "LoggingOff" => "正在注销分身，后台服务将继续待命。",
+            _ when standby && sessionId > 0 => $"后台服务待命，分身 {sessionId} 仍存在。可继续使用或明确注销。",
             _ when standby => "后台服务待命。直接调用 agentdesk_screenshot 或 agentdesk_windows 即可启动分身，任务完成后用 agentdesk_logoff 注销。",
             "Enabling" or "Connecting" or "WaitingForSession" or "Ready" or "Launching" => $"会话正在准备（{state}），稍等一下再动手。",
             _ => $"会话状态是 {state}，现在动不了。让用户在控制台点「启动并连接」。",

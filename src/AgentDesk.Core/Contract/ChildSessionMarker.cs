@@ -53,7 +53,10 @@ public static class ChildSessionMarker
                 return 0;
             }
 
-            return uint.TryParse(File.ReadAllText(FilePath).Trim(), out var id) ? id : 0;
+            // Windows 重启后可能复用会话号。上次开机留下的标记没有归属证明作用。
+            if (File.GetLastWriteTimeUtc(FilePath) < DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64))
+                return 0;
+            return uint.TryParse(File.ReadAllText(FilePath).Trim(), out var id) && id != uint.MaxValue ? id : 0;
         }
         catch (IOException)
         {

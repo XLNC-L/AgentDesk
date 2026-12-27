@@ -233,6 +233,7 @@ internal sealed class IpcServer
 
     /// <summary>后台常驻模式：会话没在跑时，收到命令先把它建出来再执行。</summary>
     private readonly bool _onDemandSession;
+    private volatile bool _agentActive;
 
     /// <summary>这些命令只查状态、或本身就管会话生死，不需要先有会话。</summary>
     private static readonly HashSet<string> SessionFree = new(StringComparer.Ordinal)
@@ -273,6 +274,11 @@ internal sealed class IpcServer
         _shutdown = shutdown;
         _shotDirectory = shotDirectory;
         _onDemandSession = onDemandSession;
+        controller.StateChanged += state =>
+        {
+            if (state is SessionState.LoggingOff or SessionState.LoggedOff or SessionState.Failed)
+                _agentActive = false;
+        };
         _audit = new AuditLog(
             Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -1423,6 +1429,19 @@ internal sealed class IpcServer
                 risk + " 这是危险动作，确认要执行就加 --allow-dangerous（MCP / HTTP：allowDangerous=true）。两种方式都会记进审计日志。"), JsonOptions);
         }
 
+        // 只有实际使用分身才触发预览。控制台的轮询、抓帧和手动启动不算 AI 操作。
+        if (caller != IpcClient.ConsoleClient && (command == Commands.Start || !SessionFree.Contains(command)))
+        {
+            if (!_agentActive && _onDemandSession)
+            {
+                _ = Task.Run(() =>
+                {
+                    try { HostWake.RestoreBackgroundConsole(); }
+                    catch (Exception ex) { _log("恢复托盘失败：" + ex.Message); }
+                });
+            }
+            _agentActive = true;
+        }
         return ExecuteSerialized(command, arguments, caller);
     }
 
@@ -1565,7 +1584,8 @@ internal sealed class IpcServer
                     LastTakeoverSeconds: _lastTakeoverSeconds,
                     LastTakeoverAuto: _lastTakeoverAuto,
                     LastTakeoverNote: _lastTakeoverNote,
-                    BackgroundHost: _onDemandSession);
+                    BackgroundHost: _onDemandSession,
+                    AgentActive: _agentActive);
                 return JsonSerializer.Serialize(status, JsonOptions);
 
             case Commands.WatchMode:
@@ -1820,7 +1840,7 @@ internal sealed class IpcServer
             case Commands.Logoff:
                 if (_controller.State == SessionState.LoggingOff)
                 {
-                    return JsonSerializer.Serialize(new ResponseDto(true, "分身正在注销。"), JsonOptions);
+                    return JsonSerializer.Serialize(new ResponseDto(false, "分身正在注销，尚未确认退出。"), JsonOptions);
                 }
 
                 if (_controller.State is SessionState.Enabling or SessionState.Connecting
@@ -1829,8 +1849,9 @@ internal sealed class IpcServer
                     return JsonSerializer.Serialize(new ResponseDto(false, "分身正在启动，等启动完成再注销。"), JsonOptions);
                 }
 
-                _controller.Logoff();
-                return JsonSerializer.Serialize(new ResponseDto(true, "已注销"), JsonOptions);
+                var loggedOff = _controller.Logoff();
+                return JsonSerializer.Serialize(new ResponseDto(loggedOff, loggedOff ? "已注销" :
+                    _controller.LastError ?? "会话状态已变化，注销尚未完成。"), JsonOptions);
 
             case Commands.Shutdown:
                 _shutdown();
@@ -1924,7 +1945,10 @@ internal sealed class IpcServer
             case Commands.YieldSurface:
             {
                 // 控制台要画面了：Host 松开自己的控件，会话转 Disconnected，控制台才连得上。
-                var yielded = _controller.YieldSurface();
+                var expectedId = arguments.ValueKind == JsonValueKind.Object &&
+                    arguments.TryGetProperty("sessionId", out var expected) && expected.TryGetUInt32(out var expectedSession)
+                    ? expectedSession : _controller.ChildSessionId;
+                var yielded = _controller.YieldSurface(expectedId);
                 return JsonSerializer.Serialize(new ResponseDto(yielded, yielded
                     ? "画面已让出，控制台可以连了。"
                     : "画面没让出来，控制台可能还是连不上（看 host.log）。"), JsonOptions);

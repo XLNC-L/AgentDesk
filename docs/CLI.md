@@ -6,7 +6,7 @@
 
 ## 前置
 
-后台服务（`AgentDesk.Host`）要在跑，并且有子会话：
+先查询状态。CLI 会尝试通过控制台或已注册的登录任务唤起 Host，查询本身不创建分身。
 
 ```powershell
 agentdesk-cli status
@@ -226,7 +226,7 @@ agentdesk-cli shell --path cmd.exe --args "/c dir" --wait 3000   # 退出码 + s
 | 观看模式下动手 | `输入命令被拒绝（这是只看不动的状态）…要交回给 agent 操作，先 agentdesk-cli watch --off` |
 | 会话没起来 / 已注销 | `子会话还没就绪，Agent 没连进来。先 agentdesk-cli start…` / `Agent 连接已断开（子会话可能已注销）…` |
 | 会话已经在跑还去 start | 不报错：`会话已经在跑（子会话 17），直接用就行，不用重建。` |
-| 控制台没开就 start | 报失败、退出码 1：`控制台没在跑，这条请求没人接。先把 AgentDesk 控制台打开（收在托盘里也算），再 start。` 子会话只能由控制台建，后台服务自己起不来；`ensure` 遇到这条会立刻收手（约 0.1 秒）而不是白等超时 |
+| 控制台没开就 start | 后台 Host 可以独立创建分身。若 Host 未启动，CLI 会尝试通过已注册的登录任务唤起服务。 |
 | 会话正在启动中又 start | 不重建，只回：`会话正在启动中（Connecting），别重复请求。用 status 看进度` |
 | `type` 的落点 | 回执带落点窗口：`已输入 4 个字符 → 「控制面板」`；前台是桌面时明说 `大概率一个字都没进去，先 window --action activate` |
 

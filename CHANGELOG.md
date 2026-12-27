@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-27
+
+### Added
+
+- 命令行在后台服务没跑时会自己借已注册的登录任务静默拉起（`schtasks /Run`，不弹 UAC），不再要求有人先去控制台点「启动并连接」。实测从零到就绪 11~14 秒。
+- 内部命令 `yieldSurface` / `sessionState`：控制台与后台 Host 之间的画面所有权协调。
+
+### Fixed
+
+- 子会话一直起不来（`Value does not fall within the expected range` / `0x80070002`）：后台 Host 连子会话时没有下发账号密码，控件停在登录界面，20 秒后判定"未检测到 explorer"，再去拉起 Agent 时目标会话已经不可用。现在 Host 从 `ui.json` 解出 DPAPI 保存的密码，预填用户名并送进控件。
+- 系统把 `fSingleSessionPerUser` 设成 1 时，同账号的第二个会话被系统立即断开（事件日志"原因代码 12"），分身永远建不出来。启动前检查并纠正。
+- 后台常驻时打开控制台看不到画面：Host 自己占着子会话，而一个子会话同时只接受一个 RDP 客户端，控制台再连只会得到 `ExtendedDisconnectReason=0` 并无限重试。现在控制台连之前先让 Host 断开自己的控件，会话转 Disconnected 后接管；抓图走 Agent 通道，不受影响。
+- 「永久管理员权限」勾选后保存没有反应：后台常驻已开时代码会静默把勾去掉。改成明确询问二选一，并在没有管理员权限时自己弹 UAC 提权重启、由新进程补建登录任务。
+- `PromptForCredentials` 在 MsRdpClient10 上不存在，直接设置会抛 `DISP_E_UNKNOWNNAME` 打断整条连接。改成设不上只记日志。
+- 清理历史遗留的 14 个 `AgentDesk-Launch-*` 计划任务。
+
 ## [0.1.10] - 2026-12-22
 
 ### Added

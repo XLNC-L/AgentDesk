@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.10-2ea44f?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.11-2ea44f?style=for-the-badge" alt="Download"></a>
   <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20Pro-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"></a>
   <img src="https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET 8">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="MIT">
@@ -33,12 +33,26 @@
 
 ## 下载
 
-**[下载 AgentDesk 0.1.10 安装器（Windows x64）](https://github.com/XLNC-L/AgentDesk/releases/download/v0.1.10/AgentDesk-0.1.10-setup.exe)** · [发布说明和 SHA-256](https://github.com/XLNC-L/AgentDesk/releases/tag/v0.1.10) · [更新日志](CHANGELOG.md)
+**[下载 AgentDesk 0.1.11 安装器（Windows x64）](https://github.com/XLNC-L/AgentDesk/releases/download/v0.1.11/AgentDesk-0.1.11-setup.exe)** · [发布说明和 SHA-256](https://github.com/XLNC-L/AgentDesk/releases/tag/v0.1.11) · [更新日志](CHANGELOG.md)
 
 - 支持 Windows 10 / 11 专业版、企业版或教育版。家庭版缺少 Windows 子会话功能。
 - 安装器自带 .NET 运行时。默认安装到当前用户的 `%LOCALAPPDATA%\AgentDesk`，安装时无需提权。创建分身需要管理员权限。
 - 升级前先保存分身里的工作、注销分身并退出 AgentDesk。升级后重新连接 MCP 客户端，以加载新的注销工具。使用旧版规则文件的用户可在设置中更新 AgentDesk 段落。
 - 安装包未签名，Windows 可能显示未知发布者提示。请核对下载来源和发布页的 SHA-256。
+
+## 0.1.11 有什么变化
+
+这一版集中修"分身起不来"和"明明已经有权限，却还要人去点一下"这两类问题。
+
+| 现场 | 原因 | 现在 |
+| --- | --- | --- |
+| 点启动后直接变成失败，日志报 `Value does not fall within the expected range` 或 `0x80070002` | 后台 Host 连子会话时完全没带账号密码，控件停在没人看得见的登录界面，20 秒后判定会话没起来，再去拉 Agent 必然失败 | Host 自己从设置里解出保存的密码，预填用户名后送进控件，直接进桌面 |
+| 分身永远建不出来，事件日志里 `会话 N 断开，原因代码 12` | 系统被设成"每用户只允许一个会话"（`fSingleSessionPerUser=1`），同账号第二个会话被秒断 | 启动前检查并纠正这个值 |
+| 后台常驻时打开控制台，画面一直停在"正在连接" | Host 占着会话，一个子会话同时只接受一个 RDP 客户端，控制台再连只会拿到"内部错误"并无限重试 | 控制台连之前请 Host 让出画面，会话转 Disconnected 后接管。实测 2 秒完成，AI 抓图不受影响 |
+| 勾上「永久管理员权限」点保存，勾又变回没勾 | 和后台常驻冲突时代码静默把勾抹掉，不给任何提示 | 明确问一句二选一；当前没有管理员权限时自己弹 UAC 提权重启，新进程回来补建任务 |
+| 没开控制台时，AI 一调用就报"要先点启动并连接" | 命令行只会报错，不会自救 | 自己借已注册的登录任务静默拉起（不弹 UAC），从零到就绪 11~14 秒 |
+
+另外清理了历史遗留的 14 个 `AgentDesk-Launch-*` 计划任务。
 
 ## 0.1.10 有什么变化
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentDesk.Core;
 using AgentDesk.Core.Contract;
 using AgentDesk.Host.Agent;
@@ -211,13 +212,66 @@ internal static class Program
     private static SessionOptions BuildOptions()
     {
         var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
+        var credential = ReadSessionCredential();
 
         // 子会话尺寸必须等于主屏，否则同一用户的两个 explorer 会争同一份图标缓存，形成对刷。
         return SessionOptions.ForPrimaryDisplay(bounds.Width, bounds.Height) with
         {
             TargetPath = ResolveAgentPath(),
             TargetArguments = string.Empty,
+            Domain = credential.Domain,
+            UserName = credential.UserName,
+            Password = credential.Password,
         };
+    }
+
+    /// <summary>
+    /// 读控制台存下来的子会话登录凭据（<c>ui.json</c> 里的 SessionPasswordCipher，DPAPI 当前用户加密）。
+    /// <para>
+    /// 后台常驻时是 Host 自己去连子会话，控制台那时候可能根本没开。Host 不送凭据，
+    /// 控件就停在登录界面干等——没有 explorer、20 秒后被判"会话没起来"、拉 Agent 也拉不进去。
+    /// 现场症状就是窗口一直"正在准备子会话…"、画面全黑、桌面起不来。
+    /// </para>
+    /// 读不到就退回空凭据，行为与改动前一致（让系统的凭据框出来）。
+    /// </summary>
+    private static (string Domain, string UserName, string Password) ReadSessionCredential()
+    {
+        var userName = Environment.UserName;
+        var domain = Environment.UserDomainName;
+        if (string.IsNullOrWhiteSpace(domain) || domain == userName)
+        {
+            domain = Environment.MachineName;
+        }
+
+        try
+        {
+            var uiFile = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentDesk", "ui.json");
+            if (!File.Exists(uiFile))
+            {
+                Logger.Write("没找到 ui.json，子会话凭据为空（会退回凭据框）");
+                return (domain, userName, string.Empty);
+            }
+
+            using var document = JsonDocument.Parse(File.ReadAllText(uiFile));
+            if (!document.RootElement.TryGetProperty("SessionPasswordCipher", out var cipherNode)
+                || cipherNode.ValueKind != JsonValueKind.String)
+            {
+                Logger.Write("ui.json 里没有 SessionPasswordCipher，子会话凭据为空");
+                return (domain, userName, string.Empty);
+            }
+
+            var password = Secret.Unprotect(cipherNode.GetString() ?? string.Empty);
+            Logger.Write(string.IsNullOrEmpty(password)
+                ? "ui.json 里的子会话密码解不开（换了用户或换了机器），退回凭据框"
+                : $"已取到子会话登录密码（{domain}\\{userName}）");
+            return (domain, userName, password);
+        }
+        catch (Exception ex)
+        {
+            Logger.Write("读取子会话凭据失败：" + ex.GetBaseException().Message);
+            return (domain, userName, string.Empty);
+        }
     }
 
     private static string ResolveAgentPath()

@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace AgentDesk.Desktop;
+namespace AgentDesk.Core;
 
 /// <summary>
 /// 用 Windows 自带的 DPAPI（CryptProtectData）加解密一段字符串，作用域是当前用户。
@@ -10,8 +10,12 @@ namespace AgentDesk.Desktop;
 /// DPAPI 的密钥绑在本机当前用户的登录凭据上：换个用户、换台机器都解不开，
 /// 拷走 ui.json 也拿不到明文。
 /// </para>
+/// <para>
+/// 放在 Core 里是因为两个进程都要用：控制台读出来送进自己的 RDP 控件，
+/// Host 读出来送进它自己那个后台 RDP 控件。同一个用户的 DPAPI 密钥，两边解得开同一份密文。
+/// </para>
 /// </summary>
-internal static class Secret
+public static class Secret
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct DataBlob

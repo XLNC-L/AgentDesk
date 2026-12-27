@@ -13,6 +13,12 @@ public partial class App : System.Windows.Application
     /// <summary>主题换了（自己切或跟着系统变）时通知窗口刷一下跟主题绑不了的东西。</summary>
     public static event Action? ThemeApplied;
 
+    /// <summary>
+    /// 这次是被"开永久管理员权限"那句 UAC 提权重启拉起来的：窗口出来后要接着把开机任务建上。
+    /// 建任务本身要管理员，所以只能等新进程（已经有权限）再落地。
+    /// </summary>
+    public static bool PendingApplyAlwaysAdmin { get; set; }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -23,6 +29,11 @@ public partial class App : System.Windows.Application
         AppDomain.CurrentDomain.UnhandledException += (_, args) => Log("未处理异常：" + args.ExceptionObject);
 
         Settings = UiSettings.Load();
+
+        // 开「永久管理员权限」时，当前这个进程自己弹 UAC 换了个管理员身份重开，
+        // 带的就是这个参数：窗口出来之后补建开机任务（建任务要权限，只能等这一步）。
+        PendingApplyAlwaysAdmin = e.Args.Any(arg =>
+            string.Equals(arg, "--apply-always-admin", StringComparison.OrdinalIgnoreCase));
 
         // 控制台只能在用户自己的桌面上跑。落进分身会话会把那个会话占住，RDP 连不进来只得另建，
         // Agent 和画面从此分家（现场：Agent 在会话 5、画面在会话 7，抓屏全部 BitBlt 失败）。
@@ -41,6 +52,7 @@ public partial class App : System.Windows.Application
         // 这时候再拉一次只会无限循环，宁可照普通权限继续。
         if (Settings.AlwaysAdmin
             && !AdminLaunch.IsElevated()
+            && !PendingApplyAlwaysAdmin
             && !e.Args.Any(arg => string.Equals(arg, "--from-task", StringComparison.OrdinalIgnoreCase))
             && AdminLaunch.IsInstalled())
         {

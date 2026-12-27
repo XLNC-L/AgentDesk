@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -132,10 +133,12 @@ internal static class Program
             // 端点文件可能是上一次 Host 被强杀留下来的，先真连一下，好给出"服务没起"而不是"连接被拒"。
             // 会话重建时控制台会重启 Host，端点文件会有一两秒的空档——
             // 这时候直接判"没在运行"会让正在跑的 agent 以为后台塌了，所以先等一小会儿。
-            if (!WaitHost(1600))
+            // 等不到就自己去拉：借登录任务静默起来，agent 不必等人来点"启动并连接"。
+            if (!WakeHost(15000))
             {
                 Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
-                Console.Error.WriteLine("先在控制台里点「启动并连接」，或者直接启动 AgentDesk 后台服务。");
+                Console.Error.WriteLine("机器上也没有可用的开机任务（设置里「登录时自动在后台启动」是关的？），"
+                    + "先在控制台里点「启动并连接」，或者在设置里把后台常驻打开。");
                 return ExitNoHost;
             }
 
@@ -144,9 +147,23 @@ internal static class Program
         catch (InvalidOperationException ex)
         {
             // Host 没起来时这里是唯一会抛 InvalidOperationException 的地方（端点文件不存在）。
-            Console.Error.WriteLine(ex.Message);
-            Console.Error.WriteLine("先在控制台里点「启动并连接」，或者直接启动 AgentDesk 后台服务。");
-            return ExitNoHost;
+            // 别急着报错：先借登录任务把它静默拉起来，这条命令原样再走一次。
+            if (!WakeHost(15000))
+            {
+                Console.Error.WriteLine(ex.Message);
+                Console.Error.WriteLine("后台服务没在运行，也没能自己拉起来：检查设置里「登录时自动在后台启动」是不是关着。");
+                return ExitNoHost;
+            }
+
+            try
+            {
+                raw = new IpcClient { ClientName = client }.SendRaw(command, payload);
+            }
+            catch (Exception retry)
+            {
+                Console.Error.WriteLine("后台服务刚拉起来，但这条命令没接上：" + retry.Message);
+                return ExitNoHost;
+            }
         }
         catch (Exception ex)
         {
@@ -777,7 +794,7 @@ internal static class Program
         var wantUiaId = line.Get("automation-id") ?? line.Get("id");
         if (wantUia is not null || wantUiaId is not null)
         {
-            if (!IpcClient.IsHostRunning())
+            if (!WakeHost(15000))
             {
                 Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
                 return ExitNoHost;
@@ -833,7 +850,7 @@ internal static class Program
 
         IpcClient Ipc() => new() { ClientName = client };
 
-        if (!IpcClient.IsHostRunning())
+        if (!WakeHost(15000))
         {
             Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
             return ExitNoHost;
@@ -1025,6 +1042,82 @@ internal static class Program
         return false;
     }
 
+    /// <summary>
+    /// 后台服务没跑的时候自己去拉一把，别让 agent 卡在"得有人先去控制台点一下启动"。
+    /// <para>
+    /// 借的是设置里已经注册好的登录任务：任务本身就是最高权限，<c>schtasks /Run</c> 不弹 UAC，
+    /// 所以整个过程不用人守着屏幕。优先后台常驻形态（窗口摆在屏幕外、只留托盘）；
+    /// 机器上只有「永久管理员权限」那个任务时也能用，代价是会露出一扇控制台窗口——能用总比不能用强。
+    /// </para>
+    /// </summary>
+    private static bool WakeHost(int waitMs)
+    {
+        if (IpcClient.IsHostRunning())
+        {
+            return true;
+        }
+
+        (string Name, string Note)[] tasks =
+        {
+            ("AgentDesk-Background", "已用「后台常驻」任务静默拉起（不显示窗口）"),
+            ("AgentDesk-Elevated", "没有后台常驻任务，改用「永久管理员权限」任务拉起（会显示控制台窗口）"),
+        };
+
+        foreach (var (name, note) in tasks)
+        {
+            if (!RunScheduledTask(name))
+            {
+                continue;
+            }
+
+            Console.Error.WriteLine("后台服务没在运行：" + note + "，等它就绪…");
+            if (WaitHost(waitMs))
+            {
+                return true;
+            }
+        }
+
+        return IpcClient.IsHostRunning();
+    }
+
+    /// <summary>
+    /// <c>schtasks /Run</c> 一个已注册的任务（任务自己带最高权限，不弹 UAC）。
+    /// 没这个任务、或者任务跑不起来，都返回 false，交给下一个候选。
+    /// </summary>
+    private static bool RunScheduledTask(string taskName)
+    {
+        try
+        {
+            var info = new ProcessStartInfo("schtasks.exe", $"/Run /TN \"{taskName}\"")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+
+            using var process = Process.Start(info);
+            if (process is null)
+            {
+                return false;
+            }
+
+            // 输出很小，读完再等退出：不读会把管道塞满，进程卡在写里。
+            _ = process.StandardOutput.ReadToEnd();
+            _ = process.StandardError.ReadToEnd();
+            if (!process.WaitForExit(4000))
+            {
+                return false;
+            }
+
+            return process.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>这条异常是"Host 正在重启/已退出"，不是命令本身出错——等一会儿再看。</summary>
     private static bool IsHostRestarting(Exception ex)
     {
@@ -1050,10 +1143,11 @@ internal static class Program
         var started = DateTime.UtcNow;
         var deadline = started.AddSeconds(timeout);
 
-        if (!WaitHost(2500))
+        if (!WaitHost(2500) && !WakeHost(25000))
         {
-            Console.Error.WriteLine("后台服务没在运行。");
-            Console.Error.WriteLine("ensure 不会自己拉 Host（它要以管理员启动）。先在控制台点「启动并连接」。");
+            Console.Error.WriteLine("后台服务没在运行，而且没能自己拉起来。");
+            Console.Error.WriteLine("机器上没有可用的开机任务（设置里「登录时自动在后台启动」是关的？），"
+                + "先在控制台里点「启动并连接」，或者在设置里把后台常驻打开。");
             return ExitNoHost;
         }
 
@@ -1340,7 +1434,7 @@ internal static class Program
                           ?? Path.Combine(Path.GetTempPath(), $"agentdesk-diff-{DateTime.Now:HHmmss}.png");
         var maxWidth = line.Has("max-width") ? line.GetInt("max-width", 0) : 0;
 
-        if (!IpcClient.IsHostRunning())
+        if (!WakeHost(15000))
         {
             Console.Error.WriteLine("后台服务没在运行（端点文件可能是旧的）。");
             return ExitNoHost;
@@ -2257,7 +2351,7 @@ agentdesk-cli —— 在 AgentDesk 的子会话里点击、输入、截屏
   status                              看会话与 Agent 状态（含 Host 占用、Agent 往返、上条命令耗时）
   whoami                              看这次调用被认成谁、凭什么
   ensure  [--timeout 40]              幂等就绪：Host 在跑、会话在、Agent 已连；没好就等到超时
-                                      （Host 没起不会自己拉——它要管理员权限，得人在控制台点「启动并连接」）
+                                      （Host 没起会自己借登录任务静默拉起，不需要人先去点启动）
   capture [--out 路径] [--max-width N] [--rect "x,y,w,h"] [--annotated] [--window "标题"]
                                       抓一张子会话画面（--rect 只截一块；--annotated 给可点控件编号）
   annotated [--out 路径] [--window "标题"] [--limit 24]

@@ -144,7 +144,9 @@ public sealed class SessionController
         if (needConnection && !_window.IsConnected)
         {
             _log("后台常驻：由 Host 连接子会话");
-            _window.ConnectToChildSession(_options.DesktopWidth, _options.DesktopHeight);
+            _window.ConnectToChildSession(
+                _options.DesktopWidth, _options.DesktopHeight,
+                _options.Domain, _options.UserName, _options.Password);
         }
         else if (!connectFromHost)
         {
@@ -186,6 +188,46 @@ public sealed class SessionController
 
         await LaunchAsync(waitForDesktop: connectFromHost).ConfigureAwait(true);
     }
+
+    /// <summary>
+    /// 把画面让给控制台：断开 Host 自己的 RDP 控件，让子会话变成 Disconnected。
+    /// <para>
+    /// 后台常驻时 Host 是会话的载体，一直连着；一个子会话同时只接受一个 RDP 客户端，
+    /// 控制台这时候连同一个会话只会撞"内部错误"。这里断开的只是连接，会话不注销，
+    /// Agent 继续在里头干活，抓屏本来就走 Agent 通道，不受影响。
+    /// </para>
+    /// 返回 true 表示现在没有 Host 连接占着画面（本来就没连，或者已经断开）。
+    /// </summary>
+    public bool YieldSurface()
+    {
+        if (!_window.IsConnected)
+        {
+            _log("画面本来就不在 Host 手上，无需让出");
+            return true;
+        }
+
+        if (_window.InvokeRequired)
+        {
+            return (bool)_window.Invoke(new Func<bool>(YieldSurface))!;
+        }
+
+        var ok = _window.Disconnect();
+
+        // 断开是异步落地：这里**不能**循环等待。RDP 控件要靠 UI 线程的消息泵才能把断开做完，
+        // 在 UI 线程上 Sleep 等着，等于把断开自己也卡住（现场：立刻返回变成拖了 20 秒才转 Disconnected）。
+        // 所以只发出请求就回话，由控制台那边按需多等一会儿。
+        _log(ok
+            ? $"Host 画面已让出（子会话 {ChildSessionId} 正在转 Disconnected）"
+            : "Host 断开控件失败");
+        return ok;
+    }
+
+    /// <summary>
+    /// 子会话在 Windows 侧的状态名（Active / Disconnected / None）。
+    /// 让出画面之后控制台靠这个判断"现在能不能连了"。
+    /// </summary>
+    public string SessionStateName =>
+        ChildSessionId == 0 ? "None" : ChildSessionApi.GetStateName(ChildSessionId);
 
     /// <summary>
     /// 隐藏窗口始终屏蔽输入。可见画面的输入由控制台自己处理。

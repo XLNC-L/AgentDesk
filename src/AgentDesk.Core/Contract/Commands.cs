@@ -171,6 +171,27 @@ public static class Commands
     public const string KickOccupant = "kickOccupant";
 
     /// <summary>
+    /// 把画面让给控制台。参数：无。
+    /// <para>
+    /// 后台常驻时是 Host 自己连着子会话（控件是会话的载体）。一个子会话同时只接受一个 RDP 客户端，
+    /// 控制台这时候直接连会撞"内部错误"（<c>ExtendedDisconnectReason=0</c>）并无限重试。
+    /// 所以控制台连之前先发这条：Host 断开自己的控件，会话转成 Disconnected，
+    /// 控制台再接上同一个会话。会话本身不动，Agent 照常在里头干活。
+    /// </para>
+    /// </summary>
+    public const string YieldSurface = "yieldSurface";
+
+    /// <summary>
+    /// 子会话在 Windows 侧的状态名（<c>Active</c> / <c>Disconnected</c> / <c>None</c>）。参数：无。
+    /// <para>
+    /// 让出画面之后，会话要从 Active 转到 Disconnected，控制台才连得上。
+    /// 这个转换是异步的、耗时不定（实测 1~10 秒），光靠固定等待不可靠，
+    /// 所以控制台用这条命令盯着状态，一转到 Disconnected 就立刻去连。
+    /// </para>
+    /// </summary>
+    public const string SessionState = "sessionState";
+
+    /// <summary>
     /// 子会话里那个「agent 鼠标」指示圈。参数：<c>{"size":80,"enabled":true}</c>，两项都可省。
     /// <para>
     /// 它只是画给人看的：agent 每次移动 / 点击都会在目标位置亮一个洋红圆环。

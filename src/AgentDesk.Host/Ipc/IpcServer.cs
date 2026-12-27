@@ -136,6 +136,9 @@ internal sealed class IpcServer
         // occupant 是控制台自己查"谁占着 RDP"的内部探针：不算 agent 干了什么。
         // 不排掉的话，控制台一启动顶栏就变成「AgentDesk Agent · 正在执行 occupant」。
         Commands.Occupant,
+        // yieldSurface 同理：控制台要画面时的内部协调，不是 agent 的动作。
+        Commands.YieldSurface,
+        Commands.SessionState,
         Commands.AgentPs,
         Commands.AgentJobList,
         Commands.AgentJobOutput,
@@ -245,6 +248,10 @@ internal sealed class IpcServer
         Commands.EnvironmentFix,
         Commands.Occupant,
         Commands.KickOccupant,
+        // 让画面只跟"现有连接"有关，不该为了它去建会话。
+        Commands.YieldSurface,
+        // 只是查一下会话状态，当然也不该先把会话建出来。
+        Commands.SessionState,
         Commands.Audit,
         Commands.Lease,
         Commands.Takeover,
@@ -1913,6 +1920,20 @@ internal sealed class IpcServer
                 var (kicked, kickMessage) = SessionOccupancy.Kick(targetPid);
                 return JsonSerializer.Serialize(new ResponseDto(kicked, kickMessage), JsonOptions);
             }
+
+            case Commands.YieldSurface:
+            {
+                // 控制台要画面了：Host 松开自己的控件，会话转 Disconnected，控制台才连得上。
+                var yielded = _controller.YieldSurface();
+                return JsonSerializer.Serialize(new ResponseDto(yielded, yielded
+                    ? "画面已让出，控制台可以连了。"
+                    : "画面没让出来，控制台可能还是连不上（看 host.log）。"), JsonOptions);
+            }
+
+            case Commands.SessionState:
+                // 状态名直接放在 message 里：调用方只关心那一个字符串，不值得再定义一个 DTO。
+                return JsonSerializer.Serialize(
+                    new ResponseDto(true, _controller.SessionStateName), JsonOptions);
 
             case Commands.EnvironmentPlan:
                 return JsonSerializer.Serialize(EnvironmentProbe.Plan, JsonOptions);

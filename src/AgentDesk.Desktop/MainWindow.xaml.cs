@@ -92,6 +92,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     /// <summary>画面已被释放，等用户回来自动重连。</summary>
     private bool _surfaceReleased;
 
+    /// <summary>
+    /// 已经请后台常驻的 Host 让过一次画面了（一个子会话只接受一个 RDP 客户端）。
+    /// 只在首次连接和后续每次重连时再发，避免每秒轮询都去敲一遍门。
+    /// </summary>
+    private bool _surfaceYielded;
+
     /// <summary>画面体检：连续几轮发现"该显示画面但格子没了"。</summary>
     private int _healthSuspect;
     /// <summary>上次给画面做重建修复的时刻，防止把重连做成循环。</summary>
@@ -590,6 +596,29 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (!_elevated)
         {
             App.Log("未提权：界面先照常打开，等用户点启动再请求管理员");
+        }
+
+        // 刚才那次提权是「开永久管理员权限」发起的：窗口出来就把开机任务补上。
+        // 延到 Loaded 再跑，是为了让弹窗（万一失败）能盖在已经画好的界面上。
+        if (App.PendingApplyAlwaysAdmin)
+        {
+            App.PendingApplyAlwaysAdmin = false;
+            App.Log("提权重启到位：开始补建开机任务 " + AdminLaunch.TaskName);
+            Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    if (await ApplyAlwaysAdminAsync())
+                    {
+                        App.Settings.Save();
+                        ActionText.Text = "永久管理员权限已开：下次开机起自动以管理员身份启动";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    App.Log("补建开机任务失败：" + ex);
+                }
+            }, DispatcherPriority.Loaded);
         }
     }
 
@@ -1581,7 +1610,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     // 只允许从 ApplyStatus 进入。托盘还原、控件重建都不能凭缓存发起 RDP。
-    private void EnsureSurfaceConnected(StatusDto status)
+    private async void EnsureSurfaceConnected(StatusDto status)
     {
         // 画面在托盘里被释放了：别偷偷重建重连。
         // 轮询一秒一次，不拦住的话刚释放就立刻又建一个，等于白省一轮内存。
@@ -1603,9 +1632,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         // 断开状态隔一会儿才重试一次，避免抖动式重连。
-        // 连不上时逐次拉长间隔（6 → 12 → 24 → 30 秒封顶）：等凭据框的那段时间里，
-        // 每 6 秒硬连一次都会抛一个异常，日志和界面都被刷得看不出真问题。
-        var retrySeconds = _connectFailures <= 0 ? 6 : Math.Min(30, 10 + _connectFailures * 5);
+        // 连不上时逐次拉长间隔：等凭据框的那段时间里，每 6 秒硬连一次都会抛一个异常，
+        // 日志和界面都被刷得看不出真问题。
+        // 后台常驻例外：这时对面要先松手才连得上，前几次失败是正常等待，间隔压短（3~8 秒）。
+        var retrySeconds = _connectFailures <= 0
+            ? 6
+            : status.BackgroundHost
+                ? Math.Min(8, 3 + _connectFailures)
+                : Math.Min(30, 10 + _connectFailures * 5);
         if (_lastConnectAttempt != DateTime.MinValue && (DateTime.Now - _lastConnectAttempt).TotalSeconds < retrySeconds)
         {
             return;
@@ -1624,6 +1658,49 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (_surface is null)
         {
             return;
+        }
+
+        // 后台常驻时 Host 自己连着子会话（它是会话的载体）。一个子会话同时只接受一个 RDP 客户端，
+        // 控制台这时候直连只会拿到 ExtendedDisconnectReason=0 的"内部错误"，然后无限重试。
+        // 连之前先请 Host 断开自己的控件：会话不注销，Agent 继续在里头干活，控制台随后接上同一个会话。
+        // 首次连接和每次重连各发一次即可（Host 那边幂等：本来没连着就直接回 true）。
+        if (status.BackgroundHost && (!_surfaceYielded || _connectFailures > 0))
+        {
+            _surfaceYielded = true;
+            try
+            {
+                var reply = await Task.Run(() => new IpcClient().Send<ResponseDto>(Commands.YieldSurface));
+                App.Log("请 Host 让出画面：" + (reply.Ok ? "成功" : "没成") + " · " + reply.Message);
+                if (reply.Ok)
+                {
+                    // 断开是异步落地的：会话要从 Active 转到 Disconnected，控制台才连得上。
+                    // 这个转换耗时不定（实测 1~10 秒），盯着服务端的会话状态比死等固定秒数稳：
+                    // 一转到 Disconnected 就立刻去连，不用再撞一次"内部错误"。
+                    var deadline = DateTime.UtcNow.AddSeconds(12);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        await Task.Delay(400);
+                        try
+                        {
+                            var probe = await Task.Run(() =>
+                                new IpcClient().Send<ResponseDto>(Commands.SessionState));
+                            if (string.Equals(probe.Message, "Disconnected", StringComparison.OrdinalIgnoreCase))
+                            {
+                                App.Log("会话已转 Disconnected，开始连画面");
+                                break;
+                            }
+                        }
+                        catch
+                        {
+                            // 查不到就当它还在转，交给超时兜底。
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Log("请 Host 让出画面出错：" + ex.Message);
+            }
         }
 
         _connecting = true;
@@ -1751,14 +1828,20 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private void OnElevationNowClick(object sender, RoutedEventArgs e) => RunElevated();
 
     /// <summary>以管理员身份重开一个自己，然后把当前这个（没权限的）关掉。</summary>
-    private void RunElevated()
+    private void RunElevated() => RunElevated("--manual");
+
+    /// <summary>
+    /// 带参数版的提权重启。返回 true 表示新进程已经发出、当前这个正在退出；
+    /// false 表示没成（UAC 被取消、或者启动失败），调用方要把状态退回去。
+    /// </summary>
+    private bool RunElevated(string arguments)
     {
         var exe = Environment.ProcessPath;
         if (string.IsNullOrEmpty(exe))
         {
             ElevationError.Text = "找不到自身路径，没法提权重启。从资源管理器里再双击一次吧。";
             ElevationError.Visibility = Visibility.Visible;
-            return;
+            return false;
         }
 
         try
@@ -1770,11 +1853,16 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 WorkingDirectory = System.IO.Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
                 // 提权只是换个权限跑界面，不代表用户要开分身：带上开关，
                 // 新进程起来先停在"等你点启动"，不自己接管会话。
-                Arguments = "--manual",
+                Arguments = arguments,
             };
             System.Diagnostics.Process.Start(startInfo);
-            App.Log("已请求以管理员身份重启");
+            App.Log("已请求以管理员身份重启" + (arguments == "--manual" ? "" : "（" + arguments + "）"));
+
+            // 这次退出是"换个身份继续"，不是用户要关程序：别让收进托盘 / 注销分身那套流程插进来。
+            _forceClose = true;
+            _timer.Stop();
             System.Windows.Application.Current.Shutdown();
+            return true;
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -1783,12 +1871,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             ElevationError.Text = "已取消提权。没有管理员权限就建不出子会话，所以分身不会启动——随时可以再试。";
             ElevationError.Visibility = Visibility.Visible;
             ShowElevationOverlay();
+            return false;
         }
         catch (Exception ex)
         {
             App.Log("提权重启失败：" + ex);
             ElevationError.Text = "提权失败：" + ex.Message;
             ElevationError.Visibility = Visibility.Visible;
+            return false;
         }
     }
 
@@ -3233,7 +3323,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private async void OnSettingsSave(object sender, RoutedEventArgs e)
     {
-        if (!ApplyAlwaysAdmin())
+        if (!await ApplyAlwaysAdminAsync())
         {
             return;
         }
@@ -3389,35 +3479,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     /// <summary>
     /// 「永久管理员权限」落地：勾上就建登录任务（要管理员），取消就删掉。
-    /// 建不成（没权限、COM 被策略挡住）时把开关退回原状、留在设置里让人看见原因，
-    /// 不做"半开"——设置里写着开、系统里没有任务，下次开机还是普通权限，最坑人。
+    /// <para>
+    /// 三种以前会"点了没反应"的情况都在这里接住了：
+    /// 1. 勾了但当前是普通权限 → 自己弹 UAC 换个管理员身份重开，新进程起来补建任务（不用人去找哪里提权）；
+    /// 2. 后台常驻已经管着开机启动 → 明说二选一，让人自己挑，不再把勾悄悄抹掉；
+    /// 3. 建/删任务失败 → 开关退回原状，不留在"设置里写着开、系统里没有"的半开状态。
+    /// </para>
     /// </summary>
-    private bool ApplyAlwaysAdmin()
+    private async Task<bool> ApplyAlwaysAdminAsync()
     {
         var want = App.Settings.AlwaysAdmin;
         var installed = AdminLaunch.IsInstalled();
-
-        // 后台常驻开着的时候这个开关没有意义：登录拉起的就是管理员身份的后台实例。
-        // 两个登录任务并存会把界面弹到脸上，所以这里直接把设置归位，不弹错、也不留任务。
-        if (want && BackgroundLaunch.IsInstalled())
-        {
-            App.Settings.AlwaysAdmin = false;
-            AlwaysAdminCheck.IsChecked = false;
-            if (installed)
-            {
-                try
-                {
-                    AdminLaunch.Uninstall();
-                    App.Log($"后台常驻顶着，已删开机任务 {AdminLaunch.TaskName}（二选一）");
-                }
-                catch (Exception ex)
-                {
-                    App.Log("删重复开机任务失败：" + ex.GetBaseException().Message);
-                }
-            }
-
-            return true;
-        }
 
         if (want == installed)
         {
@@ -3426,11 +3498,61 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         if (want)
         {
+            // 后台常驻拉起来的本来就是管理员身份，两个登录任务并存还会把界面弹到脸上。
+            // 以前这里是静默把勾归零——人只看到"勾了又没了"，所以改成当面问一句。
+            if (BackgroundLaunch.IsInstalled())
+            {
+                var switchOver = await ShowModalAsync(
+                    "和后台常驻二选一",
+                    "「登录时自动在后台启动」已经管着开机启动了，它拉起来的本来就是管理员身份，"
+                    + "再建一个开机任务只会把界面弹到脸上，后台常驻等于白开。\n\n"
+                    + "要改成「永久管理员权限」吗？会关掉后台常驻。",
+                    "切换过去", "保持后台常驻");
+
+                if (!switchOver)
+                {
+                    App.Settings.AlwaysAdmin = false;
+                    AlwaysAdminCheck.IsChecked = false;
+                    ActionText.Text = "保持后台常驻，永久管理员权限没有开";
+                    return true;
+                }
+
+                try
+                {
+                    BackgroundLaunch.Uninstall();
+                    App.Settings.BackgroundOnLogon = false;
+                    BackgroundCheck.IsChecked = false;
+                    App.Log($"已删后台常驻任务 {BackgroundLaunch.TaskName}（改用永久管理员权限）");
+                }
+                catch (Exception ex)
+                {
+                    App.Log("删后台常驻任务失败：" + ex);
+                    RevertAlwaysAdmin();
+                    ShowError("没切过去", "要开永久管理员权限，得先把后台常驻关掉，但删它的登录任务失败了："
+                        + ex.GetBaseException().Message
+                        + "\n\n可以先把「登录时自动在后台启动」关掉并保存，再回来勾这一项。");
+                    return false;
+                }
+            }
+
+            // 建登录任务是系统级授权。没权限时不再让人自己去找提权入口，直接弹 UAC 换身份重开，
+            // 勾选状态先落盘，新进程（已经是管理员）起来接着把任务建上。
             if (!AdminLaunch.IsElevated())
             {
+                App.Settings.AlwaysAdmin = true;
+                App.Settings.Save();
+                App.Log("开永久管理员权限需要提权：勾选已落盘，发起 UAC 提权重启");
+                if (RunElevated("--apply-always-admin"))
+                {
+                    return false;   // 当前这个正在退出，后面的事交给新进程
+                }
+
+                // UAC 被取消或者没起来：勾选退回去，别留个假的"已开"。
+                App.Settings.AlwaysAdmin = false;
+                App.Settings.Save();
                 RevertAlwaysAdmin();
-                ShowError("要先有管理员权限", "建开机任务是系统级授权，得用管理员身份才行。"
-                    + "先把界面提到管理员（右上角「控制中心 → 退出」后重新以管理员身份打开，或在权限卡上点「立即提权」），再来勾这一项。");
+                ShowError("已取消提权", "建开机任务是系统级授权，得用管理员身份才行。"
+                    + "刚才的提权没有完成，所以这一项没有打开。再勾一次保存，会重新弹提权确认。");
                 return false;
             }
 

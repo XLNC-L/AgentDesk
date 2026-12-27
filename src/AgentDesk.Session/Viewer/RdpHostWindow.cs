@@ -123,7 +123,10 @@ public sealed class RdpHostWindow : Form
     /// <summary>
     /// 连接本机子会话。必须在 UI 线程调用。
     /// </summary>
-    public void ConnectToChildSession(int desktopWidth, int desktopHeight)
+    /// <param name="domain">登录域/机器名，留空用当前进程用户的域。</param>
+    /// <param name="userName">登录用户名，留空用当前进程用户。</param>
+    /// <param name="password">登录密码；留空则退回系统凭据框（后台窗口上没人能看见它）。</param>
+    public void ConnectToChildSession(int desktopWidth, int desktopHeight, string? domain = null, string? userName = null, string? password = null)
     {
         _rdp.CreateControl();
         var ocx = _rdp.Ocx ?? throw new InvalidOperationException("RDP 控件未初始化（COM 对象为空）。");
@@ -171,6 +174,17 @@ public sealed class RdpHostWindow : Form
             Set(advanced, "SmartSizing", false);
         });
 
+        // 连 localhost 时控件会去要凭据。用户名可以先填上；密码有就主动送进去。
+        // 这一段必须放在 Connect 之前：控件一旦开始连，凭据就定死了。
+        PreFillCredentials(ocx, domain, userName);
+        var hasPassword = ApplyPassword(ocx, password);
+
+        // 没有密码时必须让系统的凭据框能弹出来，否则控件会拿当前令牌硬试、试不通就把状态打回 0。
+        // 但这个窗口摆在屏幕外，那个框等于没人能看见——所以正常部署一定要有密码。
+        // 这个属性不是所有控件版本都有（实测 MsRdpClient10 上就是 DISP_E_UNKNOWNNAME），
+        // 所以走 Step：设不上也不能让整条连接断在这儿。
+        Step("PromptForCredentials", () => Set(ocx, "PromptForCredentials", !hasPassword));
+
         // 这是必需属性，失败时不能退化成普通的 localhost 远程桌面连接。
         if (ocx is not IMsRdpExtendedSettings extended)
         {
@@ -196,6 +210,78 @@ public sealed class RdpHostWindow : Form
     private static extern bool ReleaseCapture();
 
     /// <summary>
+    /// 给控件的凭据框预填用户名。RDP 控件没有"只填用户名"的开关，
+    /// 但 UserName / Domain 是连接前就能设的，控件弹框时会带出来。
+    /// </summary>
+    private void PreFillCredentials(object ocx, string? domain, string? userName)
+    {
+        try
+        {
+            var user = string.IsNullOrWhiteSpace(userName) ? Environment.UserName : userName!;
+            var dom = string.IsNullOrWhiteSpace(domain) ? Environment.UserDomainName : domain!;
+            if (string.IsNullOrWhiteSpace(dom) || dom == user)
+            {
+                dom = Environment.MachineName;
+            }
+
+            Set(ocx, "Domain", dom);
+            Set(ocx, "UserName", user);
+            Log?.Invoke($"凭据已预填 {dom}\\{user}");
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("预填凭据失败：" + ex.GetBaseException().Message);
+        }
+    }
+
+    /// <summary>
+    /// 把子会话密码送进 RDP 控件。mstscax 收密码的路子有好几条
+    /// （顶层 ClearTextPassword、AdvancedSettings2/7、NonScriptable），
+    /// 不同版本认的对象不一样，所以都试一遍，写进去一处就够。
+    /// </summary>
+    private bool ApplyPassword(object ocx, string? password)
+    {
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            Log?.Invoke("没有可用的子会话密码，退回凭据框（这个窗口在屏幕外，没人看得见它）");
+            return false;
+        }
+
+        var written = 0;
+        object?[] targets =
+        {
+            ocx,
+            Get(ocx, "AdvancedSettings2"),
+            Get(ocx, "AdvancedSettings7"),
+            Get(ocx, "NonScriptable"),
+        };
+
+        foreach (var target in targets)
+        {
+            if (target is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                target.GetType().InvokeMember(
+                    "ClearTextPassword", BindingFlags.SetProperty, null, target, new object[] { password });
+                written++;
+            }
+            catch
+            {
+                // 这个对象不认 ClearTextPassword，换下一个。
+            }
+        }
+
+        Log?.Invoke(written > 0
+            ? $"已带上子会话密码（写入 {written} 处）"
+            : "密码没能写进控件，退回凭据框");
+        return written > 0;
+    }
+
+    /// <summary>
     /// 逐项设置属性，单项失败只记日志，不中断整个连接流程。
     /// （不同 Windows 版本的 RDP 控件暴露的属性集合并不一致。）
     /// </summary>
@@ -209,6 +295,36 @@ public sealed class RdpHostWindow : Form
         catch (Exception ex)
         {
             Log?.Invoke($"属性跳过：{name}（{ex.GetBaseException().Message}）");
+        }
+    }
+
+    /// <summary>
+    /// 断开自己的 RDP 连接，把画面让给控制台。必须在 UI 线程调用。
+    /// <para>
+    /// 一个子会话同时只接受一个 RDP 客户端：Host 连着的时候控制台再连，
+    /// 控件会停在 Connecting 然后以"内部错误"退出（现场 <c>ExtendedDisconnectReason=0</c>），
+    /// 无限重试也连不上。这里只是断开，不注销会话——会话转成 Disconnected 还在，
+    /// Agent 继续在里头干活，控制台随后就能接上同一个会话。
+    /// </para>
+    /// </summary>
+    public bool Disconnect()
+    {
+        try
+        {
+            var ocx = _rdp.Ocx;
+            if (ocx is null)
+            {
+                return false;
+            }
+
+            Invoke(ocx, "Disconnect");
+            Log?.Invoke("已断开 Host 的 RDP 控件（画面让给控制台，会话保留）");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("断开 Host 的 RDP 控件失败：" + ex.GetBaseException().Message);
+            return false;
         }
     }
 

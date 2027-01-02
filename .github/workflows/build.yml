@@ -35,5 +35,7 @@ jobs:
           path: |
             src/AgentDesk.Host/bin/Release/**
             src/AgentDesk.Agent/bin/Release/**
-            src/AgentDesk.App/bin/Release/**
-          if-no-files-found: warn
+            src/AgentDesk.Desktop/bin/Release/**
+            src/AgentDesk.Cli/bin/Release/**
+            src/AgentDesk.Mcp/bin/Release/**
+          if-no-files-found: error

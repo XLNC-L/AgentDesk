@@ -26,8 +26,10 @@ internal static partial class AgentOps
         public int Pid { get; set; }
         public Process? Process { get; set; }
         public StringBuilder Output { get; } = new();
-        public string Status { get; set; } = "running";
+        public volatile string Status = "running";
+        public string? StopReason { get; set; }
         public int? ExitCode { get; set; }
+        public long CompletionOrder;
         public DateTime? EndedAt { get; set; }
         public bool Truncated { get; set; }
         public object Gate { get; } = new();
@@ -35,6 +37,7 @@ internal static partial class AgentOps
 
     private static readonly ConcurrentDictionary<int, JobState> Jobs = new();
     private static int _lastJobId;
+    private static long _completionOrder;
 
     /// <summary>
     /// 子进程输出按系统 OEM 代码页解（中文系统就是 936）。ping、ipconfig、tasklist 这些
@@ -112,51 +115,7 @@ internal static partial class AgentOps
         state.Pid = process.Id;
         Jobs[id] = state;
 
-        _ = Task.Run(() => Pump(state, process.StandardOutput, null));
-        _ = Task.Run(() => Pump(state, process.StandardError, "[err] "));
-
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                process.WaitForExit();
-                state.ExitCode = process.ExitCode;
-            }
-            catch (Exception)
-            {
-                // 被别的途径收走了，退出码拿不到就不写
-            }
-
-            state.EndedAt = DateTime.Now;
-            if (state.Status == "running")
-            {
-                state.Status = "exited";
-            }
-        });
-
-        if (timeoutSeconds > 0)
-        {
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(TimeSpan.FromSeconds(timeoutSeconds)).ConfigureAwait(false);
-                if (state.Status != "running")
-                {
-                    return;
-                }
-
-                state.Status = "timeout";
-                try
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-                catch (Exception)
-                {
-                    // 已经自己退了
-                }
-
-                Append(state, $"! {timeoutSeconds} 秒到了还没结束，已连同子进程一起收掉");
-            });
-        }
+        _ = Task.Run(() => ObserveJobAsync(state, process, timeoutSeconds));
 
         return (true,
             $"已起作业 {id}（pid={state.Pid}）：{Path.GetFileName(state.Path)}。"
@@ -179,49 +138,45 @@ internal static partial class AgentOps
             return (false, $"没有作业 {id}。job list 看现在有哪些（Agent 重启过的话，之前的作业号就没了）。", null);
         }
 
-        string text;
-        bool truncated;
         lock (state.Gate)
         {
-            text = state.Output.ToString();
-            truncated = state.Truncated;
+            var total = state.Output.Length;
+            var truncated = state.Truncated;
+            offset = Math.Clamp(offset, 0, total);
+            tail = tail <= 0 ? 8000 : Math.Min(tail, 200_000);
+            var take = Math.Min(tail, total - offset);
+            var chunk = state.Output.ToString(offset, take);
+
+            var data = new
+            {
+                id = state.Id,
+                status = state.Status,
+                exitCode = state.ExitCode,
+                text = chunk,
+                offset = offset + take,
+                total,
+                more = offset + take < total,
+                truncated,
+            };
+
+            var head = $"作业 {id} {StatusText(state)}，输出 {offset}–{offset + take}/{total} 字符";
+            if (chunk.Length == 0)
+            {
+                head += offset == 0 ? "（还没有输出）" : "（没有新输出）";
+            }
+
+            if (offset + take < total)
+            {
+                head += "；还有没取完的，用新 offset 再取一次";
+            }
+
+            if (truncated && offset + take >= total)
+            {
+                head += "；后面超出上限的部分没留";
+            }
+
+            return (true, head, data);
         }
-
-        var total = text.Length;
-        offset = Math.Clamp(offset, 0, total);
-        tail = tail <= 0 ? 8000 : Math.Min(tail, 200_000);
-        var take = Math.Min(tail, total - offset);
-        var chunk = text.Substring(offset, take);
-
-        var data = new
-        {
-            id = state.Id,
-            status = state.Status,
-            exitCode = state.ExitCode,
-            text = chunk,
-            offset = offset + take,
-            total,
-            more = offset + take < total,
-            truncated,
-        };
-
-        var head = $"作业 {id} {StatusText(state)}，输出 {offset}–{offset + take}/{total} 字符";
-        if (chunk.Length == 0)
-        {
-            head += offset == 0 ? "（还没有输出）" : "（没有新输出）";
-        }
-
-        if (offset + take < total)
-        {
-            head += "；还有没取完的，用新 offset 再取一次";
-        }
-
-        if (truncated && offset + take >= total)
-        {
-            head += "；后面超出上限的部分没留";
-        }
-
-        return (true, head, data);
     }
 
     /// <summary>取消作业（连同子进程）。</summary>
@@ -232,75 +187,127 @@ internal static partial class AgentOps
             return (false, $"没有作业 {id}。job list 看现在有哪些。");
         }
 
-        if (state.Status != "running")
-        {
-            return (false, $"作业 {id} 已经{StatusText(state)}，不用取消。");
-        }
-
-        state.Status = "cancelled";
-        try
-        {
-            state.Process?.Kill(entireProcessTree: true);
-        }
-        catch (Exception ex)
-        {
-            return (false, $"作业 {id} 标成取消了，但结束进程时出错：{ex.Message}");
-        }
-
-        Append(state, "! 已按请求取消");
-        return (true, $"已取消作业 {id}（pid={state.Pid}，连同子进程）。");
+        return StopJob(state, "cancelled");
     }
 
-    private static async Task Pump(JobState state, StreamReader reader, string? prefix)
-    {
-        try
-        {
-            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
-            {
-                Append(state, prefix is null ? line : prefix + line);
-            }
-        }
-        catch (Exception)
-        {
-            // 进程被杀时管道会断，不算错误
-        }
-    }
-
-    private static void Append(JobState state, string line)
+    private static (bool Ok, string Message) StopJob(JobState state, string reason)
     {
         lock (state.Gate)
         {
-            if (state.Output.Length >= JobOutputLimit)
+            if (state.Process is not { } process || state.StopReason != null)
+                return (false, $"作业 {state.Id} 已结束或正在停止。");
+            try
             {
-                state.Truncated = true;
-                return;
+                if (process.HasExited) return (false, "进程已退出，正在收取剩余输出。");
+                process.Kill(entireProcessTree: true);
+                state.StopReason = reason;
+                return (true, $"已请求结束作业 {state.Id}（pid={state.Pid}）。");
             }
+            catch (Exception ex)
+            {
+                var message = $"作业 {state.Id} 结束失败，可重试：{ex.Message}";
+                Append(state, message + "\n");
+                return (false, message);
+            }
+        }
+    }
 
-            state.Output.Append(line).Append('\n');
+    private const int RetainedJobs = 32;
+
+    private static async Task ObserveJobAsync(JobState state, Process process, int timeoutSeconds)
+    {
+        using var drain = new CancellationTokenSource();
+        using var timer = new CancellationTokenSource();
+        using var registration = timer.Token.Register(() => StopJob(state, "timeout"));
+        if (timeoutSeconds > 0)
+            timer.CancelAfter(TimeSpan.FromSeconds(Math.Min(timeoutSeconds, 4294967)));
+
+        var output = Pump(state, process.StandardOutput, null, drain.Token);
+        var error = Pump(state, process.StandardError, "[err] ", drain.Token);
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        timer.CancelAfter(Timeout.Infinite);
+        // 后代进程可能继承管道，不能无限等 EOF。
+        drain.CancelAfter(3000);
+        await Task.WhenAll(output, error).ConfigureAwait(false);
+        lock (state.Gate)
+        {
+            state.ExitCode = process.ExitCode;
+            state.EndedAt = DateTime.Now;
+            state.Process = null;
+            process.Dispose();
+            state.CompletionOrder = Interlocked.Increment(ref _completionOrder);
+            state.Status = state.StopReason ?? "exited";
+        }
+
+        foreach (var old in Jobs.Values.Where(job => job.Status != "running")
+                     .OrderByDescending(job => job.CompletionOrder).Skip(RetainedJobs))
+            Jobs.TryRemove(old.Id, out _);
+    }
+
+    private static async Task Pump(JobState state, StreamReader reader, string? prefix, CancellationToken token)
+    {
+        var buffer = new char[4096];
+        var lineStart = true;
+        try
+        {
+            while (true)
+            {
+                var count = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
+                if (count == 0) break;
+                lock (state.Gate)
+                {
+                    if (state.Truncated) continue;
+                    for (var i = 0; i < count; i++)
+                    {
+                        var ch = buffer[i];
+                        if (ch == '\r') continue;
+                        if (lineStart && prefix != null) Append(state, prefix);
+                        if (state.Output.Length >= JobOutputLimit)
+                        {
+                            state.Truncated = true;
+                            break;
+                        }
+                        state.Output.Append(ch);
+                        lineStart = ch == '\n';
+                    }
+                }
+            }
+            if (!lineStart) Append(state, "\n");
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
+        {
+            lock (state.Gate) state.Truncated = true;
+        }
+    }
+
+    private static void Append(JobState state, string text)
+    {
+        lock (state.Gate)
+        {
+            var count = Math.Min(text.Length, JobOutputLimit - state.Output.Length);
+            state.Output.Append(text, 0, count);
+            state.Truncated |= count < text.Length;
         }
     }
 
     private static object Describe(JobState state)
     {
-        int chars;
         lock (state.Gate)
         {
-            chars = state.Output.Length;
+            return new
+            {
+                id = state.Id,
+                path = state.Path,
+                args = state.Arguments,
+                pid = state.Pid,
+                status = state.Status,
+                exitCode = state.ExitCode,
+                startedAt = state.StartedAt.ToString("yyyy-MM-dd HH:mm:ss"),
+                endedAt = state.EndedAt?.ToString("yyyy-MM-dd HH:mm:ss"),
+                outputChars = state.Output.Length,
+                truncated = state.Truncated,
+            };
         }
-
-        return new
-        {
-            id = state.Id,
-            path = state.Path,
-            args = state.Arguments,
-            pid = state.Pid,
-            status = state.Status,
-            exitCode = state.ExitCode,
-            startedAt = state.StartedAt.ToString("yyyy-MM-dd HH:mm:ss"),
-            endedAt = state.EndedAt?.ToString("yyyy-MM-dd HH:mm:ss"),
-            outputChars = chars,
-            truncated = state.Truncated,
-        };
     }
 
     private static string StatusText(JobState state) => state.Status switch

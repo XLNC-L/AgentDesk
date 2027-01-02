@@ -73,8 +73,23 @@ public sealed class IpcClient
     /// </summary>
     public string ClientName { get; init; } = IpcClient.ConsoleClient;
 
-    /// <summary>收发超时。长任务默认不限时，短轮询按需设置。</summary>
+    /// <summary>整个请求的超时，包含连接、发送及读取。</summary>
     public int TimeoutMs { get; init; }
+    public DateTime? DeadlineUtc { get; init; }
+
+    public static int RemainingMs(DateTime deadline) =>
+        (int)Math.Clamp(Math.Ceiling((deadline - DateTime.UtcNow).TotalMilliseconds), 0, int.MaxValue);
+
+    private int Budget(string command)
+    {
+        var limit = TimeoutMs > 0 ? TimeoutMs : command switch
+        {
+            Commands.Status => 5000,
+            Commands.Takeover => 15000,
+            _ => 240000 // 冷启动和最长 180 秒的 shell 命令
+        };
+        return DeadlineUtc is { } end ? Math.Min(limit, RemainingMs(end)) : limit;
+    }
 
     /// <summary>控制台的默认客户端名，Host 用它区分"自己在轮询"和"外部 agent 在动手"。</summary>
     public const string ConsoleClient = "AgentDesk 控制台";
@@ -95,23 +110,50 @@ public sealed class IpcClient
         var endpoint = IpcEndpointStore.Load()
                        ?? throw new InvalidOperationException("Host 未运行（找不到端点文件 host.endpoint）。");
 
-        using var client = new TcpClient();
-        client.SendTimeout = client.ReceiveTimeout = TimeoutMs;
-        client.Connect(IPAddress.Loopback, endpoint.Port);
+        return ExchangeAsync(endpoint, command, arguments).GetAwaiter().GetResult();
+    }
 
-        using var stream = client.GetStream();
-        var request = JsonSerializer.Serialize(new
+    public static async Task<StatusDto?> PollStatusAsync()
+    {
+        if (IpcEndpointStore.Load() is not { } endpoint) return null;
+        try
         {
-            token = endpoint.Token,
-            command,
-            arguments,
-            client = ClientName,
-        }, JsonOptions);
+            var raw = await new IpcClient().ExchangeAsync(endpoint, Commands.Status, null).ConfigureAwait(false);
+            return JsonSerializer.Deserialize<StatusDto>(raw, JsonOptions);
+        }
+        catch (SocketException) when (!IsHostRunning())
+        {
+            return null;
+        }
+    }
 
-        var payload = Encoding.UTF8.GetBytes(request + "\n");
-        stream.Write(payload, 0, payload.Length);
+    internal async Task<string> ExchangeAsync(IpcEndpoint endpoint, string command, object? arguments)
+    {
+        var budget = Budget(command);
+        if (budget == 0) throw new TimeoutException("请求期限已过。");
+        using var timeout = new CancellationTokenSource(budget);
+        using var client = new TcpClient();
+        try
+        {
+            await client.ConnectAsync(IPAddress.Loopback, endpoint.Port, timeout.Token).ConfigureAwait(false);
+            using var stream = client.GetStream();
+            var request = JsonSerializer.Serialize(new
+            {
+                token = endpoint.Token,
+                command,
+                arguments,
+                client = ClientName,
+            }, JsonOptions);
 
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        return reader.ReadLine() ?? "{\"ok\":false,\"message\":\"Host 无响应\"}";
+            var payload = Encoding.UTF8.GetBytes(request + "\n");
+            await stream.WriteAsync(payload, timeout.Token).ConfigureAwait(false);
+
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false) ?? "{\"ok\":false,\"message\":\"Host 无响应\"}";
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Host 请求 {command} 超过 {budget} 毫秒，执行结果未知。");
+        }
     }
 }

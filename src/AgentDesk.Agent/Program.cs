@@ -159,6 +159,7 @@ internal static class Program
                                 data = new
                                 {
                                     path = shot.Path,
+                                    preview = shot.Preview,
                                     width = shot.Width,
                                     height = shot.Height,
                                     desktopWidth = shot.DesktopWidth,

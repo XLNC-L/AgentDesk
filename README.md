@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.12-2ea44f?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Download-v0.1.13-2ea44f?style=for-the-badge" alt="Download"></a>
   <a href="https://github.com/XLNC-L/AgentDesk/releases/latest"><img src="https://img.shields.io/badge/Windows-10%2F11%20Pro-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows"></a>
   <img src="https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white" alt=".NET 8">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="MIT">
@@ -33,19 +33,20 @@
 
 ## 下载
 
-**[下载 AgentDesk 0.1.12 安装器（Windows x64）](https://github.com/XLNC-L/AgentDesk/releases/download/v0.1.12/AgentDesk-0.1.12-setup.exe)** · [发布说明和 SHA-256](https://github.com/XLNC-L/AgentDesk/releases/tag/v0.1.12) · [更新日志](CHANGELOG.md)
+**[下载 AgentDesk 0.1.13 安装器（Windows x64）](https://github.com/XLNC-L/AgentDesk/releases/download/v0.1.13/AgentDesk-0.1.13-setup.exe)** · [发布说明和 SHA-256](https://github.com/XLNC-L/AgentDesk/releases/tag/v0.1.13) · [更新日志](CHANGELOG.md)
 
 - 支持 Windows 10 / 11 专业版、企业版或教育版。家庭版缺少 Windows 子会话功能。
 - 安装器自带 .NET 运行时。默认安装到当前用户的 `%LOCALAPPDATA%\AgentDesk`，安装时无需提权。创建分身需要管理员权限。
 - 升级前先保存分身里的工作、注销分身并退出 AgentDesk。升级后重新连接 MCP 客户端，以加载本版的后台唤起逻辑。使用旧版规则文件的用户可在设置中更新 AgentDesk 段落。
 - 安装包未签名，Windows 可能显示未知发布者提示。请核对下载来源和发布页的 SHA-256。
 
-## 0.1.12 有什么变化
+[Privacy Policy / 隐私政策](PRIVACY.md) · 接入 AI 客户端前，请了解截图、操作记录和凭据的处理方式。
 
-- **按需启动分身。** 登录后可以只留后台服务和托盘。AI 首次截图或列窗口时，Host 自动创建分身，无需手动打开控制台。
-- **画中画跟随会话。** 可在设置里选择是否自动显示。任务暂停时小窗保持打开，手动收起后本轮不再弹出，注销完成后自动关闭。
-- **核实注销结果。** Host 重启后能找回本次分身，确认它已从 Windows 会话列表消失后才报告注销成功。
-- **修复设置和连接问题。** 切换登录任务前先验证新任务，连接时读取最新保存的凭据。控制台接管画面时会取消过期的连接请求。
+## 0.1.13 有什么变化
+
+- 后台按需创建 RDP 控件，确认注销后释放，降低待命内存占用。
+- 画中画改为内存传帧，改善混合缩放显示器上的定位和专注模式恢复。
+- 改进注销、等待超时、作业取消与输出回收。控制台、Host 和 Agent 请一起升级。
 
 ## 后台模式
 

@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -13,7 +12,7 @@ namespace AgentDesk.Desktop;
 /// 画中画：一个置顶的小窗，主窗口最小化也看得见，随时知道 agent 在子会话里干什么。
 /// <para>
 /// 画面用 Agent 抓帧（约 2 fps）而不是另开一条 RDP —— 同一个子会话只允许一条 RDP 连接，
-/// 开第二条会把主窗口的画面踢掉。固定覆盖同一张 jpg，不攒垃圾。
+/// 开第二条会把主窗口的画面踢掉。JPEG 随 IPC 响应返回。
 /// </para>
 /// </summary>
 public partial class PipWindow : Window
@@ -21,8 +20,7 @@ public partial class PipWindow : Window
     private const int FrameIntervalMs = 550;
 
     private readonly DispatcherTimer _timer;
-    private readonly string _framePath;
-    private readonly IpcClient _client = new() { ClientName = IpcClient.ConsoleClient };
+    private readonly IpcClient _client = new() { ClientName = IpcClient.ConsoleClient, TimeoutMs = 10000 };
     private bool _busy;
     private bool _loadedOnce;
     private bool _canCapture;
@@ -33,10 +31,6 @@ public partial class PipWindow : Window
     {
         InitializeComponent();
         _main = main;
-
-        _framePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "AgentDesk", "shots", "pip.jpg");
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(FrameIntervalMs) };
         _timer.Tick += async (_, _) => await RefreshAsync();
@@ -50,17 +44,22 @@ public partial class PipWindow : Window
     public event Action? RestoreRequested;
     public event Action? DismissRequested;
 
+    /// <summary>窗口 DPI 和所在屏一致时才会真的被合成出来；不一致就得丢掉重建。</summary>
+    public bool DpiMatchesMonitor => DpiGuard.Matches(DpiGuard.Handle(this));
+
+    public string DpiText() => DpiGuard.Describe(DpiGuard.Handle(this));
+
     private void OnDismissClick(object sender, RoutedEventArgs e) => DismissRequested?.Invoke();
 
     /// <summary>收起时把抓帧也停掉，别在后台空转。</summary>
     public void RefreshPause()
     {
         _timer.Stop();
+        _timer.Interval = TimeSpan.FromMilliseconds(FrameIntervalMs);
         _generation++;
         _canCapture = false;
         _loadedOnce = false;
         Frame.Source = null;
-        if (!_busy) DeleteFrame();
         Placeholder.Text = "正在启动分身…";
         Placeholder.Visibility = Visibility.Visible;
     }
@@ -89,14 +88,15 @@ public partial class PipWindow : Window
 
         // 这个窗口以前出过"任务视图里有、屏幕上看不见"的问题：位置、可见性、DWM 遮蔽全都正常，
         // 但 WPF 走 AllowsTransparency 提交的分层位图是全透明的。现在已改成普通不透明窗口。
-        // 再出问题先看这行日志里的坐标是不是落在屏幕外。
-        App.Log($"画中画已显示：{Left},{Top} {ActualWidth}x{ActualHeight} 可见={IsVisible} 激活={IsActive}");
+        // 再出问题先看这行日志：坐标、可见性、以及 DPI 档位（窗口和屏幕不一致时 DWM 不合成任何像素）。
+        App.Log($"画中画已显示：{Left},{Top} {ActualWidth}x{ActualHeight} 可见={IsVisible} 激活={IsActive} DPI（{DpiText()}）");
 
         // 首帧真正布局完再校正一次：Show 的瞬间 ActualWidth 还是 0，
         // 这时候算出来的位置虽然是常量 480/300，但控件层可能尚未挂上，
         // 留一次延迟校正兜底。
         Dispatcher.BeginInvoke(new Action(() =>
         {
+            if (!IsVisible) return;
             PlaceBottomRightIfOffScreen();
             App.Log($"画中画布局后：{Left},{Top} {ActualWidth}x{ActualHeight} 状态={WindowState} 置顶={Topmost}");
         }), System.Windows.Threading.DispatcherPriority.Loaded);
@@ -192,51 +192,10 @@ public partial class PipWindow : Window
         _busy = true;
         try
         {
-            var raw = await Task.Run(() =>
-            {
-                try
-                {
-                    return _client.SendRaw(Commands.AgentCapture, new { path = _framePath, maxWidth = 640 });
-                }
-                catch (Exception ex)
-                {
-                    return "{\"ok\":false,\"message\":\"" + ex.Message.Replace("\"", "'") + "\"}";
-                }
-            });
-
-            if (generation != _generation) return;
-            string? message = null;
-            var ok = true;
-            try
-            {
-                using var document = JsonDocument.Parse(raw);
-                ok = !(document.RootElement.TryGetProperty("ok", out var okValue)
-                       && okValue.ValueKind == JsonValueKind.False);
-                if (!ok && document.RootElement.TryGetProperty("message", out var messageValue))
-                {
-                    message = messageValue.GetString();
-                }
-            }
-            catch (JsonException)
-            {
-                ok = false;
-            }
-
-            if (!ok)
-            {
-                if (!_loadedOnce)
-                {
-                    Placeholder.Text = Shorten(message) ?? "画面还没接上";
-                    Placeholder.Visibility = Visibility.Visible;
-                }
-
-                return;
-            }
-
-            // 文件读取、WIC 解码与像素转换都在后台完成，只把冻结后的位图交给 UI。
             var bitmap = await Task.Run(() =>
             {
-                using var stream = File.OpenRead(_framePath);
+                var raw = _client.SendRaw(Commands.AgentCapture, new { inlinePreview = true, maxWidth = 640 });
+                using var stream = new MemoryStream(PreviewFrame.Decode(raw), writable: false);
                 var image = new BitmapImage();
                 image.BeginInit();
                 image.CacheOption = BitmapCacheOption.OnLoad;
@@ -249,29 +208,20 @@ public partial class PipWindow : Window
             Frame.Source = bitmap;
             Placeholder.Visibility = Visibility.Collapsed;
             _loadedOnce = true;
-        }
-        catch (IOException)
-        {
-            // 抓帧文件正好被写，等下一拍。
+            _timer.Interval = TimeSpan.FromMilliseconds(FrameIntervalMs);
         }
         catch (Exception ex)
         {
             if (generation != _generation) return;
+            if (_timer.Interval.TotalMilliseconds == FrameIntervalMs) App.Log("预览失败：" + ex.Message);
+            _timer.Interval = TimeSpan.FromSeconds(2);
             Placeholder.Text = Shorten(ex.Message) ?? "画面读不出来";
             Placeholder.Visibility = Visibility.Visible;
         }
         finally
         {
             _busy = false;
-            if (!_canCapture) DeleteFrame();
         }
-    }
-
-    private void DeleteFrame()
-    {
-        try { File.Delete(_framePath); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 
     private static string? Shorten(string? text)
@@ -291,14 +241,17 @@ public partial class PipWindow : Window
 
     private void PlaceBottomRight()
     {
-        var area = SystemParameters.WorkArea;
-        Left = area.Right - Width - 24;
-        Top = area.Bottom - Height - 24;
+        // 用主屏自己的 DPI 换算工作区，别用 SystemParameters.WorkArea：
+        // 后者在混合 DPI 下按"系统 DPI"算，算出来的点可能落到竖屏上，
+        // 窗口就会被创建成竖屏的 150% 档位，再摆回主屏时 DWM 干脆不合成。
+        var area = DpiGuard.PrimaryWorkAreaDip();
+        Left = Math.Max(area.Left, area.Right - Width - 24);
+        Top = Math.Max(area.Top, area.Bottom - Height - 24);
     }
 
     private void PlaceBottomRightIfOffScreen()
     {
-        var area = SystemParameters.WorkArea;
+        var area = DpiGuard.PrimaryWorkAreaDip();
         var off = Left < area.Left - 40 || Top < area.Top - 40
                   || Left > area.Right - 80 || Top > area.Bottom - 80;
         if (off || double.IsNaN(Left) || double.IsNaN(Top))

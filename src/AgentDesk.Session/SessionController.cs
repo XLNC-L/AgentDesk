@@ -371,6 +371,8 @@ public sealed class SessionController
         ChildSessionMarker.Clear();
         LastError = null;
         InputBlocked = false;
+        // 只在 Windows 已确认注销后释放。让出画面或暂时断连时保留会话。
+        _window.ReleaseViewer();
         Transition(SessionState.LoggedOff);
     }
 

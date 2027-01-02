@@ -43,7 +43,7 @@ internal sealed class RdpControl : AxHost
 /// </summary>
 public sealed class RdpHostWindow : Form
 {
-    private readonly RdpControl _rdp = new();
+    private RdpControl? _rdp;
 
     /// <summary>日志出口。</summary>
     public Action<string>? Log { get; set; }
@@ -77,24 +77,42 @@ public sealed class RdpHostWindow : Form
 
         ClientSize = new Size(1024, 576);
         BackColor = Color.Black;
-        _rdp.Dock = DockStyle.Fill;
-        _rdp.BackColor = Color.Black;
-        Controls.Add(_rdp);
     }
 
-    /// <summary>RDP 控件窗口句柄（屏蔽输入、抓画面都用它）。</summary>
-    public IntPtr ControlHandle
+    // 后台待命只需要 Form 的 STA 消息循环，建立连接时才加载 ActiveX。
+    private RdpControl EnsureViewer()
     {
-        get
+        if (_rdp != null) return _rdp;
+        var control = new RdpControl { Dock = DockStyle.Fill, BackColor = Color.Black };
+        try
         {
-            if (!_rdp.IsHandleCreated)
-            {
-                _rdp.CreateControl();
-            }
-
-            return _rdp.Handle;
+            Controls.Add(control);
+            control.CreateControl();
+            return _rdp = control;
+        }
+        catch
+        {
+            control.Dispose();
+            throw;
         }
     }
+
+    internal void ReleaseViewer()
+    {
+        if (_rdp is not { } control) return;
+        _rdp = null;
+        try
+        {
+            control.Dispose();
+            Log?.Invoke("已释放 Host RDP 控件");
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke("释放 Host RDP 控件失败：" + ex.GetBaseException().Message);
+        }
+    }
+
+    public IntPtr ControlHandle => _rdp is { IsHandleCreated: true } control ? control.Handle : IntPtr.Zero;
 
     /// <summary>已连接或连接中，此时不能再发起 Connect。</summary>
     public bool IsConnected
@@ -103,7 +121,7 @@ public sealed class RdpHostWindow : Form
         {
             try
             {
-                var ocx = _rdp.Ocx;
+                var ocx = _rdp?.Ocx;
                 if (ocx is null)
                 {
                     return false;
@@ -128,8 +146,8 @@ public sealed class RdpHostWindow : Form
     /// <param name="password">登录密码；留空则退回系统凭据框（后台窗口上没人能看见它）。</param>
     public void ConnectToChildSession(int desktopWidth, int desktopHeight, string? domain = null, string? userName = null, string? password = null)
     {
-        _rdp.CreateControl();
-        var ocx = _rdp.Ocx ?? throw new InvalidOperationException("RDP 控件未初始化（COM 对象为空）。");
+        var control = EnsureViewer();
+        var ocx = control.Ocx ?? throw new InvalidOperationException("RDP 控件未初始化（COM 对象为空）。");
 
         Set(ocx, "Server", "localhost");
         Set(ocx, "DesktopWidth", desktopWidth);
@@ -193,7 +211,7 @@ public sealed class RdpHostWindow : Form
 
         object connectToChildSession = true;
         extended.SetProperty("ConnectToChildSession", ref connectToChildSession);
-        _rdp.Enabled = false;
+        control.Enabled = false;
         Invoke(ocx, "Connect");
         Log?.Invoke("已发起 ConnectToChildSession");
 
@@ -313,7 +331,7 @@ public sealed class RdpHostWindow : Form
     {
         try
         {
-            var ocx = _rdp.Ocx;
+            var ocx = _rdp?.Ocx;
             if (ocx is null)
             {
                 return false;
@@ -337,6 +355,7 @@ public sealed class RdpHostWindow : Form
     public bool SetInputBlocked(bool blocked)
     {
         var handle = ControlHandle;
+        if (handle == IntPtr.Zero) return false;
         var input = NativeMethods.FindInputCaptureWindow(handle);
         if (input == IntPtr.Zero)
         {
@@ -357,6 +376,7 @@ public sealed class RdpHostWindow : Form
     public Bitmap? Snapshot()
     {
         var handle = ControlHandle;
+        if (_rdp == null || handle == IntPtr.Zero) return null;
         var width = _rdp.Width;
         var height = _rdp.Height;
         if (width <= 0 || height <= 0)

@@ -4,4 +4,7 @@
     <TargetFramework>net8.0</TargetFramework>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="AgentDesk.Tests" />
+  </ItemGroup>
 </Project>

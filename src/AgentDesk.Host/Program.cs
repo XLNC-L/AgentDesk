@@ -13,7 +13,6 @@ namespace AgentDesk.Host;
 
 internal static class Program
 {
-    private const string MutexName = @"Global\AgentDesk.Host.SingleInstance";
 
     [STAThread]
     private static int Main(string[] args)
@@ -37,7 +36,7 @@ internal static class Program
             return 1;
         }
 
-        using var mutex = new Mutex(initiallyOwned: true, MutexName, out var created);
+        using var mutex = new Mutex(initiallyOwned: true, HostLifetime.MutexName, out var created);
         if (!created)
         {
             Logger.Write("已有一个 AgentDesk.Host 在运行，本次退出");
@@ -105,9 +104,15 @@ internal static class Program
         var lastSessionState = string.Empty;
         var lastRecover = DateTime.MinValue;
         var lastRetarget = DateTime.MinValue;
+        var standby = new StandbyMemory();
         var guard = new System.Windows.Forms.Timer { Interval = 3000 };
         guard.Tick += async (_, _) =>
         {
+            var idle = controller.ChildSessionId == 0 &&
+                controller.State is SessionState.Idle or SessionState.LoggedOff;
+            if (standby.ShouldRelease(idle, Environment.TickCount64))
+                StandbyMemory.Release(Logger.Write);
+
             // 上一轮等会话超时，只有会话确实出现了才恢复，避免用残留 id 反复重连。
             if (controller.State == SessionState.Failed
                 && controller.LastError is { } error

@@ -13,6 +13,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\AgentDesk.Agent\AgentOps.Jobs.cs" Link="AgentOps.Jobs.cs" />
+    <Compile Include="..\..\src\AgentDesk.Desktop\DpiPolicy.cs" Link="DpiPolicy.cs" />
     <ProjectReference Include="..\..\src\AgentDesk.Session\AgentDesk.Session.csproj" />
   </ItemGroup>
 

@@ -87,7 +87,7 @@ internal static partial class AgentOps
     /// <paramref name="jpeg"/> 为真时按 JPEG 编码（控制台预览要的是"够快"，不是无损）。
     /// </summary>
     /// <summary>一张抓好的图：文件多大、桌面多大、缩到几分之一。</summary>
-    public readonly record struct Shot(string Path, int Width, int Height, int DesktopWidth, int DesktopHeight, double Brightness, byte[]? Fingerprint = null)
+    public readonly record struct Shot(string Path, int Width, int Height, int DesktopWidth, int DesktopHeight, double Brightness, byte[]? Fingerprint = null, byte[]? Preview = null)
     {
         public double Scale => DesktopWidth <= 0 ? 1 : Width / (double)DesktopWidth;
 
@@ -121,14 +121,14 @@ internal static partial class AgentOps
         return CaptureCore(path, maxWidth, jpeg, fingerprint);
     }
 
-    private static Shot CaptureCore(string path, int maxWidth, bool jpeg, bool fingerprint)
+    private static Shot CaptureCore(string path, int maxWidth, bool jpeg, bool fingerprint, bool preview = false)
     {
         var left = GetSystemMetrics(SmXVirtualScreen);
         var top = GetSystemMetrics(SmYVirtualScreen);
         var width = Math.Max(1, GetSystemMetrics(SmCxVirtualScreen));
         var height = Math.Max(1, GetSystemMetrics(SmCyVirtualScreen));
 
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!preview) Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
         using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
         using (var graphics = Graphics.FromImage(bitmap))
@@ -167,6 +167,14 @@ internal static partial class AgentOps
 
         try
         {
+            if (preview)
+            {
+                using var stream = new MemoryStream();
+                target.Save(stream, ImageFormat.Jpeg);
+                return new Shot("", target.Width, target.Height, width, height, AverageBrightness(target),
+                    Preview: stream.ToArray());
+            }
+
             // 预览时会用固定路径反复覆盖，可能撞上读取方持有文件；重试三次足够。
             for (var attempt = 1; attempt <= 3; attempt++)
             {
@@ -675,6 +683,9 @@ internal static partial class AgentOps
                    || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
                    || (arguments.TryGetProperty("format", out var formatArg)
                        && string.Equals(formatArg.GetString(), "jpeg", StringComparison.OrdinalIgnoreCase));
+
+        if (arguments.TryGetProperty("inlinePreview", out var inline) && inline.ValueKind == JsonValueKind.True)
+            return (true, "预览", CaptureCore("", 640, true, false, preview: true));
 
         var shot = Rected(arguments) is { } rect
             ? CaptureRegion(path, maxWidth, jpeg, rect.X, rect.Y, rect.W, rect.H)

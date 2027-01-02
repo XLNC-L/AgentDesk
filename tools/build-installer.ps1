@@ -30,8 +30,8 @@ if (-not $SkipPublish) {
         Write-Host "  $p"
         & dotnet publish (Join-Path $repo "src\$p\$p.csproj") `
             -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=false -p:ArtifactsPath="$pubRoot" 2>&1 |
-            Select-String 'error' | ForEach-Object { throw $_ }
+            -p:PublishSingleFile=false -p:ArtifactsPath="$pubRoot"
+        if ($LASTEXITCODE -ne 0) { throw "发布 $p 失败，退出码 $LASTEXITCODE" }
     }
     Ok "产物在 $pubRoot\publish"
 } else {
@@ -41,7 +41,7 @@ if (-not $SkipPublish) {
 
 # --- 2. 暂存 ------------------------------------------------------------------
 Step '暂存安装内容'
-$stage = Join-Path $repo 'artifacts\stage-setup'
+$stage = Join-Path $repo "artifacts\stage-setup-$Version"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory "$stage\app" -Force | Out-Null
 foreach ($p in $projects) {
